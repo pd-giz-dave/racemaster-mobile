@@ -40,6 +40,11 @@ object HelpTopics {
                 "— now naming which account it's logged in as (\"Online — name\"), or \"Not " +
                 "logged in\" / \"Login expired\" if it isn't; if the last-seen time looks " +
                 "stale, something's stopped.",
+            "Below that, three status rows flag anything that could quietly break things " +
+                "mid-race: \"Keep screen on\" (the screen can sleep without it), Bluetooth " +
+                "(Mule Mode can't scan, host, or sync without it), and Notifications (API 33+ " +
+                "only — the ongoing sync notification just won't update text without it). Each " +
+                "shows Grant if missing, or Revoke to re-test the grant by hand.",
         ),
     )
 
@@ -67,6 +72,17 @@ object HelpTopics {
                 "each other and of Mule Mode.",
             "Force sync now triggers an immediate push (and pull, if muling); Stop/Resume " +
                 "auto-sync pauses or resumes the automatic background cycle.",
+            "Fast peer sync is a separate on/off switch for Count/Bibs Mode's same-race " +
+                "pairing feature — on by default. Turn it off only to rule out peer-sync " +
+                "itself while troubleshooting; it stops both the pairing/picker UI and merging " +
+                "with a nearby same-mode phone.",
+            "Bluetooth logging is off by default — turn it on only while actively chasing a " +
+                "connection problem. The recorded trace (connects, collisions, advertising) " +
+                "shows up as a file in Race History to view, share, or delete once you're done.",
+            "Speak bibs aloud reads each digit of a recorded bib out loud instead of just " +
+                "beeping — useful at a quiet checkpoint, not recommended at a busy finish line. " +
+                "Pick Male/Female voice once it's on; \"Fix text-to-speech\" appears if the " +
+                "phone's own speech engine is disabled and needs enabling in system settings.",
             "\"Skip races older than\" and the heartbeat interval are tuning knobs — the " +
                 "defaults are fine for most races.",
         ),
@@ -83,8 +99,9 @@ object HelpTopics {
                 "the right place.",
             "Disabled while a race is already active — Reset it first, or use Progress's own " +
                 "\"Resume\" if it was stopped by accident.",
-            "Move (Bibs Mode's own top bar) edits name/location/mode mid-race — location " +
-                "can change any time, name locks once the race has started.",
+            "Move (\"This Race\" in Bibs, Count, and Close Mode's own top bar) edits " +
+                "name/location/mode mid-race — location can change any time, name locks once " +
+                "the race has started. Time Mode has no Move of its own.",
             "Moving to a location already visited picks up exactly where it left off, " +
                 "instead of starting over.",
         ),
@@ -155,6 +172,16 @@ object HelpTopics {
             "\"Resume\" brings back a race that's still active but isn't this device's current " +
                 "one (e.g. after switching away without resetting first).",
             "Deleting a race removes it everywhere — here, the server, any Mule, and the web app.",
+            "A same-mode peer's own activity (what Count/Bibs Mode's Bluetooth pairing has " +
+                "taught this device from another phone) lists separately, one row per peer — " +
+                "a read-only diagnostic view with its own delete, not part of any race's own " +
+                "history.",
+            "If Bluetooth logging is turned on (Options), its connection-trace file appears " +
+                "here too once something's actually been recorded — view, share, or delete it " +
+                "from here.",
+            "\"Delete stale\" (top bar, shown only when there's something to sweep) bulk-" +
+                "removes every race or Mule-pulled source untouched long enough to already be " +
+                "skipped from server sync — a routine cleanup, not a sign anything's wrong.",
         ),
     )
 
@@ -179,6 +206,10 @@ object HelpTopics {
             "A run of consecutive Pings that all share the same colour collapses into one row " +
                 "spanning the whole run — \"L010 - L014\" and the first and last Ping's own " +
                 "times — rather than listing every identical heartbeat separately.",
+            "A same-mode peer's own activity (Race History's \"Peers\" list) shows a simpler " +
+                "read-only line instead — just the time, the action, and its beacon/bib number, " +
+                "with no line number, colour, or \"Synced to\" of its own; it's someone else's " +
+                "record relayed here, not this device's own history.",
         ),
     )
 
@@ -255,19 +286,21 @@ object HelpTopics {
         tips = listOf(
             "Lists every beacon currently in range, nearest first. Tap one to connect, read its " +
                 "battery, and power it off — the result is logged here and syncs to the server " +
-                "the same way any other recorded entry does, so anyone still holding a beacon " +
-                "shows up in \"Outstanding\" below.",
+                "the same way any other recorded entry does.",
             "A beacon already closed this race still shows up if it's heard again (\"closed " +
                 "×N\") — e.g. a runner who went straight to this station without crossing the " +
-                "finish line first. Closing it again is fine; it just adds another record.",
+                "finish line first. Closing it again is fine; it just adds another record. " +
+                "Everything closed so far lists separately below the nearby list, with a " +
+                "running \"N of M closed\" count shown up top.",
             "Set up as its own Setup Race mode, location fixed to \"Close\" — lets a dedicated " +
                 "close-station phone be told apart from every other device in the web app's own " +
                 "device list, since it never logs a Bib or Time entry of its own.",
-            "The top bar's \"Stop\" clears this race's mode (already-closed beacons stay " +
-                "recorded) so a different mode can be set up for it — the only way to leave " +
-                "Close Mode, since it has no Reset. Also reachable without a race in Close " +
-                "mode at all via the Beacons hub's own \"Close\" shortcut, in which case Stop " +
-                "stays disabled.",
+            "\"This Race\" in the top bar opens Move — rename, relocate, or switch this race's " +
+                "mode without stopping, the same screen Bibs/Count Mode's own Move opens. " +
+                "STOP, at the bottom of the screen, is the only way to actually leave Close " +
+                "Mode, since it has no Reset. Also reachable without a race in Close mode at " +
+                "all via the Beacons hub's own \"Close\" shortcut, in which case STOP stays " +
+                "disabled unless the race that's genuinely active right now is Close.",
         ),
     )
 
@@ -283,14 +316,19 @@ object HelpTopics {
             "Only close-range beacons count, and each one only once — a beacon that's already " +
                 "been seen doesn't add to the total again, so lingering near the phone is " +
                 "harmless.",
+            "A seen beacon can be ejected (tap it, confirm) if it shouldn't count — e.g. " +
+                "withdrawn before the gun. An ejected beacon that's still detected nearby is " +
+                "bolded as a cue it's back and ready to un-eject (tap, confirm again); either " +
+                "way it carries the same red/orange/green sync colour as the Seen list below it.",
             "Set up as its own Setup Race mode, location fixed to \"Pen\" — lets a dedicated " +
                 "headcount phone be told apart from every other device in the web app's own " +
                 "device list, since it never logs a Bib or Time entry of its own.",
-            "The top bar's \"Stop\" clears this race's mode (beacons already seen stay " +
-                "recorded, and still count if Count is set up again later) so a different mode " +
-                "can be set up for it. \"Reset\", at the bottom of the screen, also clears the " +
-                "running tally itself — restarting Count genuinely starts from zero rather than " +
-                "resuming it — and leaves this screen the same way Stop does.",
+            "\"This Race\" in the top bar opens Move — rename, relocate, or switch this race's " +
+                "mode without stopping. STOP and RESET sit side by side as buttons at the " +
+                "bottom of the screen instead: STOP clears this race's mode (beacons already " +
+                "seen stay recorded, and still count if Count is set up again later); RESET " +
+                "additionally clears the running tally itself, so restarting genuinely starts " +
+                "from zero rather than resuming — both return to Mode Picker.",
             "Unlike Close, there's no standing shortcut to this screen from the Beacons hub — " +
                 "Count only ever makes sense against a race already set up for it, so the " +
                 "Beacons hub's own \"Count\" button just points you back to Setup Race instead.",
@@ -299,8 +337,14 @@ object HelpTopics {
                 "working; \"Nearby: <name>\" means a same-race phone is in range but not yet " +
                 "confirmed. With three or more such phones nearby, every one of them shows a " +
                 "picker — tap the ONE phone to pair with; a phone left out gets a clear notice " +
-                "and returns to Mode Picker. Leaving this screen (Home, Back, or Stop), or " +
-                "walking out of range, un-pairs automatically.",
+                "and returns to Mode Picker. Leaving this screen (Home, Back, Stop, or Reset), " +
+                "or walking out of range, un-pairs automatically.",
+            "Starting Count Mode with 2 or more same-race phones already nearby assumes " +
+                "they're already paired with each other and won't even start scanning — " +
+                "\"Already too many phones here\" sends you back to Mode Picker to ask one of " +
+                "them to exit first, then retry. And if this phone goes quiet — no peer, no " +
+                "beacons seen, for a while — it offers \"Left the pen?\" to exit cleanly rather " +
+                "than carry on unattended.",
         ),
     )
 

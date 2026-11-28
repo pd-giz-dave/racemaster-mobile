@@ -715,11 +715,19 @@ In outline the 'beacon plan' consists of:
 ## More Tweaks
 
 - [ ] implement the nearby peer sync mechanism for all modes except close
-- [ ] add the race name as a feedback line to the setup device screen
+- [ ] add the race name as a feedback line to the setup device screen,
+      and the server url and logged-in user (blank user if not logged-in)
 - [ ] need a battery health check on the phone - one of the XCover4 is a bit dodgy
 - [ ] make min api level 26 not 24 (and remove the fallback for <26)
-- [ ] if the phone name is of the form "RM##" (where ## is 00..99) use that as the device name
-      rather than the invented word1-word2
+- [ ] add the 'move' feature to time mode to mimic that in bibs mode, this then 
+      allows any mode and/or location to be moved to from anywhere
+- [ ] when time mode is selected in the 'Move' variant of the 'Setup Race' screen it should
+      hide the location just like setup race, do not duplicate code, these 2 variants should be
+      the same code
+- [ ] the mode picker screen should show the feedback card even when no mode selected
+- [ ] The "Last polled by BT ..." line is confusing, its really last polled by a Mule (the
+      web-app BT polling is due for removal, a later ToDo task)
+- [ ] 
 
 ## Factor out all the BLe stuff so there is a single source of truth
 
@@ -727,10 +735,10 @@ In outline the 'beacon plan' consists of:
       Other modes use BLE to detect nearby peers and to update the mule,
       Document how all this hangs together so a niaive code reader can work out what is going on
 - [ ] when not in beacon timing mode only 1 phone is allowed to be active in bibs mode at the
-      finish and only 1 in time mode
+      start or finish and only 1 in time mode
 - [ ] any phone starting in any mode must first determine it has no nearby peers before beginning
       to perform its function, any phone starting in any mode with a nearby peer must either
-      do the pairing rig-ma-role (if in beacon timing mode) or abandon the start (if not in
+      do the pairing rig-ma-role (if in beacon timing mode) or abandon the mode start (if not in
       beacon timing mode) and tell the user why
 
 ## Count mode
@@ -743,10 +751,6 @@ In outline the 'beacon plan' consists of:
       be expected at the close station, this is irrespective of the timing method
 - [ ] the propagated ejected lines should follow the same colour scheme as the rest,
       red->orange->green to follow their sync status
-- [ ] when an 'extra' count mode phone opens when there are "too many nearby phones" it must not do
-      any beacon detection (otherwise it might see an ejected one and wrongly report it as seen)
-      and its historical seen/ejected list must not be shown or reported up-stream
-- [ ] 
 
 ## Start line
 
