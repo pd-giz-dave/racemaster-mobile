@@ -119,6 +119,24 @@ class PeerSyncEngine(
     private val hasSameGroupPeerNearbyFlow = MutableStateFlow(false)
     val hasSameGroupPeerNearby: StateFlow<Boolean> = hasSameGroupPeerNearbyFlow.asStateFlow()
 
+    // This device's own last-requested LOW_LATENCY scan state — see startDetectionLoop's own
+    // `wantsLowLatencyScanning` doc; tracked separately from hasSameGroupPeerNearbyFlow since the
+    // two conditions (nearby vs. active) differ now.
+    @Volatile
+    private var lowLatencyScanRequested = false
+
+    // How long this device's own CURRENT pick has been completely absent from nearbyIds — null
+    // whenever it isn't missing at all (seen this very tick, or there's no pick to begin with).
+    // See recomputeOwnPick's own doc for why this exists: a scanner that's genuinely still
+    // nearby can still report a tick with zero matching peers at all (confirmed live — see
+    // PICK_MISSING_GRACE_PERIOD's own doc), and without this, that single tick would otherwise
+    // immediately wipe an already-confirmed pick/pairing, flickering the operator-facing "Paired
+    // with..." status (see RaceProgressSummary.pairedPeerNames' own doc) even while the
+    // underlying confirmed-pair sync (which tracks its target via the separate, sticky
+    // lastKnownPartnerIdFlow instead) keeps working the whole time.
+    @Volatile
+    private var pickMissingSinceMillis: Long? = null
+
     // Same-group peers' own full device names (e.g. "swift-puffin"), for on-screen display
     // (CountModeScreen/EntryModeHeaderInfo). Sorted/distinct purely for stable, de-duplicated
     // display — nothing here depends on ordering.
@@ -140,28 +158,73 @@ class PeerSyncEngine(
     // own key choice, stable across a peer's advertised BLE address rotating.
     private val ownPickFlow = MutableStateFlow<Long?>(null)
 
-    // This device's own current pick, read by PeripheralSyncService when building its own
-    // DeviceInfo response (see MuleGattProfile.DeviceInfo.peerPickedShortDeviceId's own doc) —
-    // the mechanism that lets every other nearby peer learn this device's pick via a DeviceInfo
-    // read it already performs for other reasons, with no dedicated characteristic or extra
-    // connect of its own needed.
+    // Whether some mode screen is actually the one driving this device's peer-sync
+    // participation right now — see setActive's own doc. Defaults FALSE, not true: confirmed
+    // live as a real bug with the previous true default — a phone sitting on Mode Picker, having
+    // never opened Count/Bibs Mode at all this app session (so neither setActive(true) nor
+    // setActive(false) has ever run), still has a persisted settingsRepository.activeRaceId/
+    // appMode from a race set up earlier — plenty for buildScanResponseData to compute a
+    // matching, real group identity from — and a `true` default meant it got treated as "a
+    // screen IS actively driving this" despite no screen ever having opened, so it kept
+    // advertising as a normal pairing candidate to every other nearby phone. Defaulting false
+    // means a phone genuinely has to open a mode screen (which calls setActive(true) as the very
+    // first thing it does) before it's ever treated as actively participating.
+    // Public so PeripheralSyncService's own advertised-identity computation can react to it too
+    // (see screenActive's own doc below) — setActive alone only ever stopped THIS device's own
+    // auto-pick; it never changed what this device broadcasts, so a phone that exited its mode
+    // screen via Home/Back (settingsRepository.appMode/activeRaceId deliberately left untouched,
+    // resumable) kept advertising the identical group identity and so kept showing up as a
+    // pairing CANDIDATE in every other nearby device's own picker — confirmed live as a real bug,
+    // not just a theoretical one.
+    private val screenActiveFlow = MutableStateFlow(false)
+    val screenActive: StateFlow<Boolean> = screenActiveFlow.asStateFlow()
+
+    // This device's own current pick, broadcast via the advertised identity's own pickHint field
+    // (see MuleGattProfile.pickHint's own doc) — the mechanism that lets every other nearby peer
+    // learn this device's pick with no connect of its own needed. Exposed both as a plain getter
+    // (PeripheralSyncService reads this synchronously when building each scan-response payload)
+    // and as a StateFlow (so it can also trigger a prompt advertising refresh the moment it
+    // changes — see PeripheralSyncService.observeOwnPick's own doc for why this can't just wait
+    // for some other signal to happen to refresh it too).
     val ownPickedPeerId: Long? get() = ownPickFlow.value
+    val ownPick: StateFlow<Long?> = ownPickFlow.asStateFlow()
 
-    // Every nearby same-group peer's own last-reported pick (from its own
-    // DeviceInfo.peerPickedShortDeviceId), used to resolve whether a confirmed, MUTUAL pair
-    // exists — see resolvePairingOutcome. A null value means that peer reported no pick (or
-    // hasn't been read yet). Refreshed by startPairingDiscoveryLoop while undecided, and — at
-    // zero extra connect cost — by pullFromPeerIfNeeded's own regular read once this device is
-    // actually paired with whoever it's tracking here.
-    private val peerPicksFlow = MutableStateFlow<Map<Long, Long?>>(emptyMap())
-
-    // The two-sided, confirmed result of the above — see PairingOutcome's own doc.
+    // The two-sided, confirmed result of comparing picks — see PairingOutcome's own doc. Every
+    // nearby peer's own pick is read straight off its broadcast advertisement every detection
+    // tick (see pickHint's own doc) — no separately-maintained flow needed for it any more.
     private val pairingOutcomeFlow = MutableStateFlow<PairingOutcome>(PairingOutcome.Undecided)
 
     // This device's own confirmed sync partner, once resolved — the only thing startPullLoop
     // actually acts on (never the raw, one-sided ownPickFlow above, which the other side hasn't
-    // necessarily reciprocated yet).
+    // necessarily reciprocated yet). Also exposed publicly so PeripheralSyncService can tell
+    // "genuinely mid-connect, steady-state Paired" apart from "still Undecided/negotiating" — see
+    // its own recomputeSuppression doc for why that distinction, not merely active+nearby, is
+    // what should actually protect this device's BLE address from churning.
     private val confirmedPartnerIdFlow = MutableStateFlow<Long?>(null)
+    val confirmedPartnerId: StateFlow<Long?> = confirmedPartnerIdFlow.asStateFlow()
+
+    // Sticky across a pairing being lost (NOT cleared just because resolvePairingOutcome has
+    // already stopped reporting Paired) — see partnerLastSeenAtMillis's own doc for why this
+    // needs to outlive the pairing itself. Overwritten the moment a DIFFERENT partner is
+    // confirmed; cleared only by setActive(false)/stop() (a genuine new episode).
+    private val lastKnownPartnerIdFlow = MutableStateFlow<Long?>(null)
+
+    // The last time this device actually received a BLE advertisement from
+    // lastKnownPartnerIdFlow's own peer — updated every detection tick straight from
+    // nearbyPeersFlow's own NearbyPeer.lastSeenAtMillis, deliberately NOT gated behind
+    // nearbyPeersFlow's own pruning (PEER_PRESENCE_TIMEOUT/PRUNE_INTERVAL, up to ~20s —
+    // generous on purpose, for MESH-reshuffling stability, see those constants' own docs). A
+    // consumer that needs a much FASTER "is my partner actually still around" signal (TODO.md's
+    // "walked away from the pen" presumption, confirmed live as too slow when built against
+    // selectedPeerNames/the mesh's own pairing-outcome transition instead) can measure staleness
+    // directly off this raw timestamp — it already reflects the true last-sighting instant,
+    // frozen the moment advertisements actually stop arriving, with no extra latency layered on
+    // top by this engine. Stays at its last known value (not reset to null) once that peer's own
+    // nearbyPeersFlow entry is eventually pruned — by then several times this feature's own
+    // detection threshold has already passed, so the frozen value is exactly what's wanted; only
+    // a genuinely fresh sighting (or setActive(false)/stop()/a new partner) ever changes it again.
+    private val partnerLastSeenAtMillisFlow = MutableStateFlow<Long?>(null)
+    val partnerLastSeenAtMillis: StateFlow<Long?> = partnerLastSeenAtMillisFlow.asStateFlow()
 
     // The subset of nearbyPeerNames this device is actually syncing with (at most one, now that
     // a pair is mesh-wide rather than a per-device fan-out) — what every mode screen's
@@ -200,16 +263,58 @@ class PeerSyncEngine(
         ownPickFlow.value = if (selected) shortDeviceId else null
     }
 
-    // A peer's full device name, as read from its own DeviceInfo during a GATT pull (see
-    // pullFromPeerIfNeeded) — keyed by AdvertisedIdentity.shortDeviceId rather than
-    // nearbyPeersFlow's own volatile BLE-address key, so it survives that address rotating (see
-    // shortDeviceId's own doc) and stays matchable against whatever's currently in
-    // nearbyPeersFlow. The advertised identity's own deviceName is truncated to
-    // MuleGattProfile.ADVERTISED_NAME_MAX_BYTES (5 bytes) to fit the legacy 31-byte scan-response
-    // budget — "swift-puffin" arrives as "swift" — so nearbyPeerNamesFlow below prefers this full
-    // name once a GATT pull has actually read it, falling back to the truncated advertised one
-    // only until that first successful read happens.
+    /** Lets a mode screen's own ViewModel mark whether it's actually the one currently driving
+     *  peer sync for this device — TODO.md's "one of the pair exiting the count mode screen must
+     *  implicitly un-pair itself". Setting false immediately releases this device's own pick (so
+     *  a still-nearby former partner stops being resynced with) and, via [screenActiveFlow],
+     *  prevents [startDetectionLoop]'s own auto-pick from silently reclaiming it the very next
+     *  tick — merely clearing [ownPickFlow] alone wouldn't be enough, since [recomputeOwnPick]
+     *  would just re-pick the same still-nearby peer again if it's the only one around. Setting
+     *  true (e.g. a mode screen's own `init {}`) re-enables normal auto-pick/picker behavior from
+     *  a clean slate, same as a first encounter. */
+    fun setActive(active: Boolean) {
+        screenActiveFlow.value = active
+        if (!active) {
+            ownPickFlow.value = null
+            // A genuinely new episode starts the next time this is set true (a fresh init{}) —
+            // don't let a stale partner/timestamp from the mode just exited leak into whatever
+            // comes next.
+            lastKnownPartnerIdFlow.value = null
+            partnerLastSeenAtMillisFlow.value = null
+        }
+    }
+
+    // A peer's full device name, learned two ways — keyed by AdvertisedIdentity.shortDeviceId
+    // rather than nearbyPeersFlow's own volatile BLE-address key, so it survives that address
+    // rotating (see shortDeviceId's own doc) and stays matchable against whatever's currently in
+    // nearbyPeersFlow. The advertised identity's own deviceName is abbreviated (see
+    // MuleGattProfile.abbreviateDeviceName's own doc) to fit the scan-response budget —
+    // "mighty-bunting" arrives as "myb" — so nearbyPeerNamesFlow below prefers a full name from
+    // here once one's actually been learned, falling back to the abbreviated advertised one until
+    // then. Learned either (a) on this device's own CENTRAL side, from the peer's DeviceInfo read
+    // at the top of pullFromPeerIfNeeded, or (b) on this device's own PERIPHERAL side, via
+    // recordFullDeviceName below — the only way a peripheral ever learns anything about who just
+    // connected to it, since BLE's own central/peripheral asymmetry means it can never dial out
+    // and read the other side's DeviceInfo itself (see recordFullDeviceName's own doc for the
+    // PeerHello write that actually carries this).
     private val fullDeviceNamesFlow = MutableStateFlow<Map<Long, String>>(emptyMap())
+
+    /** Learns one peer's full device name from the PERIPHERAL side of a confirmed pair's own
+     *  connection — called by [mobile.racemaster.data.mule.PeripheralSyncService] the moment it
+     *  decodes an inbound [mobile.racemaster.data.mule.PeerHello] write, regardless of whether
+     *  that connection's own push payload turns out to carry any new records (the common
+     *  steady-state case, confirmed live: "found=0" on nearly every cycle once both sides are
+     *  already caught up) — merging the name only when [mobile.racemaster.data.mule.PeripheralSyncService.mergePeerPushPayload]
+     *  also has new records to merge left the PERIPHERAL side of a pair permanently stuck showing
+     *  the abbreviated advertised name ("zyb") instead of the real one ("zingy-brook"), since that
+     *  path almost never actually runs. A `PeerHello` write only ever arrives over an already
+     *  fully-established GATT connection in the first place, so successfully reaching here is
+     *  itself already proof the connection is live and working — no separate ping/pong needed on
+     *  top of it. No-op if [deviceName] is blank (nothing learned yet, or a malformed hello). */
+    fun recordFullDeviceName(shortDeviceId: Long, deviceName: String) {
+        if (deviceName.isBlank()) return
+        fullDeviceNamesFlow.update { it + (shortDeviceId to deviceName) }
+    }
 
     // This device's own same-group peer connects are bounded app-wide by
     // MulePullClient.sharedConnectSemaphore now, not by anything this engine owns itself —
@@ -247,7 +352,6 @@ class PeerSyncEngine(
         started = true
         startDiscoveryLoop()
         startDetectionLoop()
-        startPairingDiscoveryLoop()
         startPullLoop()
     }
 
@@ -263,13 +367,17 @@ class PeerSyncEngine(
         discoveryScanJob = null
         nearbyPeersFlow.value = emptyMap()
         hasSameGroupPeerNearbyFlow.value = false
+        lowLatencyScanRequested = false
+        pickMissingSinceMillis = null
         nearbyPeerNamesFlow.value = emptyList()
         fullDeviceNamesFlow.value = emptyMap()
         peerBackoffState.clear()
         ownPickFlow.value = null
-        peerPicksFlow.value = emptyMap()
+        screenActiveFlow.value = false
         pairingOutcomeFlow.value = PairingOutcome.Undecided
         confirmedPartnerIdFlow.value = null
+        lastKnownPartnerIdFlow.value = null
+        partnerLastSeenAtMillisFlow.value = null
         selectedPeerNamesFlow.value = emptyList()
         peerChoicesFlow.value = emptyList()
         excludedNoticeFlow.value = null
@@ -378,14 +486,18 @@ class PeerSyncEngine(
         val peers: Map<String, NearbyPeer>,
         val fullNames: Map<Long, String>,
         val ownPick: Long?,
-        val peerPicks: Map<Long, Long?>,
+        val active: Boolean,
     )
 
     private fun startDetectionLoop() {
         engineScope.launch {
-            combine(computeOwnContextFlow(), nearbyPeersFlow, fullDeviceNamesFlow, ownPickFlow, peerPicksFlow) { context, peers, fullNames, ownPick, peerPicks ->
-                DetectionTick(context, peers, fullNames, ownPick, peerPicks)
-            }.collect { (context, peers, fullNames, ownPick, peerPicks) ->
+            combine(
+                combine(computeOwnContextFlow(), nearbyPeersFlow, fullDeviceNamesFlow, ownPickFlow) { context, peers, fullNames, ownPick ->
+                    DetectionTick(context, peers, fullNames, ownPick, active = true)
+                },
+                screenActiveFlow,
+            ) { tick, active -> tick.copy(active = active) }
+                .collect { (context, peers, fullNames, ownPick, active) ->
                     ownContextFlow.value = context
                     val decodedByKey = peers.mapValues { (_, peer) -> peer.decoded }
                     val matchingKeys = peerGroupDetector.sameGroupPeerKeys(context.groupKey, decodedByKey)
@@ -393,16 +505,20 @@ class PeerSyncEngine(
                     if (hasSameGroupPeerNearbyFlow.value != nearby) {
                         Log.i(TAG, "same-group peer nearby: $nearby (ownGroupKey=${context.groupKey})")
                         hasSameGroupPeerNearbyFlow.value = nearby
-                        muleRepository.setLowLatencyScanning(nearby)
                     }
-                    nearbyPeerNamesFlow.value = matchingKeys
-                        .mapNotNull { key ->
-                            val decoded = peers[key]?.decoded ?: return@mapNotNull null
-                            (fullNames[decoded.shortDeviceId] ?: decoded.deviceName).takeIf { it.isNotBlank() }
-                        }
-                        .distinct()
-                        .sorted()
-
+                    // Also switches to LOW_LATENCY scanning the moment a mode screen actively
+                    // wants to find a peer at all, not only once `nearby` above has actually gone
+                    // true, to speed up first-detection itself rather than only post-match
+                    // tracking. A live session chasing a real "not detecting nearby peers" report
+                    // mistakenly attributed to this and reverted it, then confirmed on-device (via
+                    // ble-connection-log.txt — see bleConnectionLog.log's own doc) that pairing
+                    // actually completes fine with this widened trigger; the real fault that day
+                    // was a stuck BLE/software state from a long-running process, not this.
+                    val wantsLowLatencyScanning = nearby || active
+                    if (lowLatencyScanRequested != wantsLowLatencyScanning) {
+                        lowLatencyScanRequested = wantsLowLatencyScanning
+                        muleRepository.setLowLatencyScanning(wantsLowLatencyScanning)
+                    }
                     // Part 1 — exactly one mesh-wide, mutually-agreed pair, never a per-device
                     // fan-out: one matching peer per shortDeviceId (matchingKeys can hold several
                     // BLE-address keys for the same logical peer across an address rotation —
@@ -410,35 +526,58 @@ class PeerSyncEngine(
                     // resolvePairingOutcome's own id-based logic meaningful).
                     val matchingPeerByShortId = matchingKeys.mapNotNull { key -> peers[key]?.decoded }.associateBy { it.shortDeviceId }
                     val nearbyIds = matchingPeerByShortId.keys
-                    val newOwnPick = recomputeOwnPick(ownPick, nearbyIds)
+                    val now = System.currentTimeMillis()
+                    val pickMissingDurationMillis = if (ownPick != null && ownPick !in nearbyIds) {
+                        now - (pickMissingSinceMillis ?: now.also { pickMissingSinceMillis = it })
+                    } else {
+                        pickMissingSinceMillis = null
+                        0L
+                    }
+                    val newOwnPick = recomputeOwnPick(ownPick, nearbyIds, active, pickMissingDurationMillis)
                     if (newOwnPick != ownPick) {
                         ownPickFlow.value = newOwnPick
+                        // Whatever this was tracking (the now-superseded previous pick) is moot
+                        // the moment the pick itself changes, whether to a fresh candidate or to
+                        // null outright (the grace period just expired) — either way there's a
+                        // new/no pick to evaluate fresh on the next tick.
+                        pickMissingSinceMillis = null
                     }
-                    // Drops any cached pick for a peer no longer nearby — stale data would
-                    // otherwise let resolvePairingOutcome "confirm" a pair against a peer that's
-                    // since gone out of range.
-                    val prunedPeerPicks = peerPicks.filterKeys { it in nearbyIds }
-                    if (prunedPeerPicks != peerPicks) {
-                        peerPicksFlow.value = prunedPeerPicks
-                    }
+                    // Every nearby same-group peer's own broadcast pick — see pickHint's own doc
+                    // for why this is a hash, not the real id, and resolvePairingOutcome's own doc
+                    // for how it's matched. Derived fresh from `peers` every tick (already filtered
+                    // to currently-nearby matches above), so — unlike the old GATT-read-populated
+                    // peerPicksFlow this replaces — there's nothing here to separately prune: a
+                    // peer no longer nearby simply isn't in matchingPeerByShortId at all anymore.
+                    val peerPickHints = matchingPeerByShortId.mapValues { (_, decoded) -> decoded.pickHint }
                     fun nameFor(id: Long): String {
                         val decoded = matchingPeerByShortId[id]
                         return (decoded?.let { fullNames[it.shortDeviceId] ?: it.deviceName }).takeUnless { it.isNullOrBlank() } ?: id.toString()
                     }
-                    val outcome = resolvePairingOutcome(ownShortDeviceId(), newOwnPick, prunedPeerPicks)
+                    val outcome = resolvePairingOutcome(ownShortDeviceId(), newOwnPick, peerPickHints)
                     // Behind the same Setup Options "Bluetooth logging" toggle every other routine
                     // BLE trace line in this file already uses (see bleConnectionLog.log's own
                     // doc) — confirms whether this device's own pairingOutcome is actually
                     // settling and staying Paired, or flapping back to Undecided/Excluded tick to
-                    // tick (which would explain a confirmed partner's connect traffic looking
-                    // identical to startPairingDiscoveryLoop's own, with exchangePeerData rarely
-                    // if ever actually reached) — confirmed useful chasing a live "paired but not
-                    // converging" report, kept for next time rather than ripped out.
+                    // tick — confirmed useful chasing a live "paired but not converging" report,
+                    // kept for next time rather than ripped out.
                     if (outcome != pairingOutcomeFlow.value) {
-                        bleConnectionLog.log("peer-sync", "pairing outcome changed: ${pairingOutcomeFlow.value} -> $outcome (ownPick=$newOwnPick peerPicks=$prunedPeerPicks)")
+                        bleConnectionLog.log("peer-sync", "pairing outcome changed: ${pairingOutcomeFlow.value} -> $outcome (ownPick=$newOwnPick peerPickHints=$peerPickHints)")
                     }
                     pairingOutcomeFlow.value = outcome
                     confirmedPartnerIdFlow.value = (outcome as? PairingOutcome.Paired)?.partnerId
+                    // See partnerLastSeenAtMillis's own doc — tracks the CURRENT (or, once lost,
+                    // most recently held) partner's raw last-advertisement timestamp directly off
+                    // `peers`, every tick, independent of nearbyPeersFlow's own much slower
+                    // pruning. Only overwritten by an actual fresh sighting — a tick where that
+                    // peer simply isn't in `peers` right now (a transient scan gap, or it's
+                    // already been pruned) deliberately leaves the previous value in place rather
+                    // than reverting to null.
+                    (outcome as? PairingOutcome.Paired)?.partnerId?.let { lastKnownPartnerIdFlow.value = it }
+                    lastKnownPartnerIdFlow.value?.let { partnerId ->
+                        peers.values.firstOrNull { it.decoded.shortDeviceId == partnerId }?.lastSeenAtMillis?.let {
+                            partnerLastSeenAtMillisFlow.value = it
+                        }
+                    }
                     excludedNoticeFlow.value = (outcome as? PairingOutcome.Excluded)?.let { ExcludedNotice(nameFor(it.pairedA), nameFor(it.pairedB)) }
                     selectedPeerNamesFlow.value = (outcome as? PairingOutcome.Paired)?.let { listOf(nameFor(it.partnerId)) } ?: emptyList()
                     peerChoicesFlow.value = if (nearbyIds.size > 1 && outcome is PairingOutcome.Undecided) {
@@ -446,6 +585,24 @@ class PeerSyncEngine(
                     } else {
                         emptyList()
                     }
+                    // Deliberately set LAST, after every pairing-outcome-derived flow above
+                    // (excludedNoticeFlow/selectedPeerNamesFlow/peerChoicesFlow) — confirmed live
+                    // as a real double-dialog bug otherwise: a MutableStateFlow notifies its
+                    // collectors the instant .value is set, so a consumer awakened by THIS flow
+                    // (e.g. CountModeViewModel's own crowd-check, watching for 2+ nearby peers)
+                    // could resume and act before this SAME tick had gotten around to also
+                    // setting excludedNoticeFlow a few statements later — seeing a "2 peers
+                    // nearby" snapshot that doesn't yet reflect this tick's own, already-computed
+                    // verdict on why. Setting this one last means every other flow a consumer
+                    // might cross-check against is already current for this tick by the time
+                    // anyone reacts to a nearbyPeerNames change.
+                    nearbyPeerNamesFlow.value = matchingKeys
+                        .mapNotNull { key ->
+                            val decoded = peers[key]?.decoded ?: return@mapNotNull null
+                            (fullNames[decoded.shortDeviceId] ?: decoded.deviceName).takeIf { it.isNotBlank() }
+                        }
+                        .distinct()
+                        .sorted()
                 }
         }
     }
@@ -507,49 +664,6 @@ class PeerSyncEngine(
 
     private suspend fun ownShortDeviceId(): Long =
         cachedOwnShortDeviceId ?: MuleGattProfile.shortDeviceId(settingsRepository.getOrCreateDeviceId()).also { cachedOwnShortDeviceId = it }
-
-    // Refreshes peerPicksFlow by reading every nearby same-group peer's own DeviceInfo — the one
-    // new source of connect traffic this feature adds, and deliberately bounded to the brief
-    // negotiation window before an outcome settles (see the Undecided guard below): once this
-    // device is Paired, pullFromPeerIfNeeded's own regular read of its confirmed partner already
-    // keeps peerPicksFlow fresh for that one peer at zero extra connect cost, so there is nothing
-    // left worth spending a connect on here. And once Excluded, there's nothing for this device
-    // to do at all until the operator dismisses excludedNotice — confirmed live as a real,
-    // disruptive bug when this only guarded on Paired: the excluded device kept connecting to
-    // BOTH of the confirmed pair's phones every PAIRING_DISCOVERY_INTERVAL forever (it never
-    // reaches Paired itself, so a Paired-only guard never stops it), repeatedly colliding with
-    // their own now-legitimate central/peripheral traffic (the exact "Disconnect detected"
-    // mutual-collision signature this whole codebase has otherwise worked hard to eliminate) and
-    // starving their real exchange of a clean enough connection window to ever complete. Runs
-    // independently of startPullLoop's own connect — that one only ever dials this device's
-    // eventual CONFIRMED partner (Part 2's role negotiation), which is exactly what this loop
-    // doesn't yet know while still undecided.
-    private fun startPairingDiscoveryLoop() {
-        engineScope.launch {
-            while (isActive) {
-                delay(PAIRING_DISCOVERY_INTERVAL)
-                if (pairingOutcomeFlow.value !is PairingOutcome.Undecided) continue
-                val groupKey = ownContextFlow.value.groupKey ?: continue
-                val peers = nearbyPeersFlow.value.values.filter { peerGroupDetector.groupKeyOf(it.decoded) == groupKey }
-                for (peer in peers) {
-                    runCatching { muleRepository.readDeviceInfo(peer.advertisement) }
-                        .onSuccess { info ->
-                            peerPicksFlow.update { it + (peer.decoded.shortDeviceId to info.peerPickedShortDeviceId.takeIf { id -> id != 0L }) }
-                            // Same capture pullFromPeerIfNeeded already does — without this, the
-                            // picker (which only ever renders during this undecided phase, before
-                            // that function ever runs for anyone) is stuck showing the advertised
-                            // identity's own name, truncated to
-                            // MuleGattProfile.ADVERTISED_NAME_MAX_BYTES (5 bytes) — "mighty-bunting"
-                            // as "might" — confirmed live as genuinely unreadable to an operator.
-                            if (info.deviceName.isNotBlank()) {
-                                fullDeviceNamesFlow.update { it + (peer.decoded.shortDeviceId to info.deviceName) }
-                            }
-                        }
-                        .onFailure { e -> Log.w(TAG, "peer-pick discovery readDeviceInfo failed: shortDeviceId=${peer.decoded.shortDeviceId}", e) }
-                }
-            }
-        }
-    }
 
     private fun startPullLoop() {
         engineScope.launch {
@@ -639,11 +753,6 @@ class PeerSyncEngine(
         if (info.deviceName.isNotBlank()) {
             fullDeviceNamesFlow.update { it + (peer.decoded.shortDeviceId to info.deviceName) }
         }
-        // Keeps peerPicksFlow fresh for this confirmed partner at zero extra connect cost — see
-        // that field's own doc for why startPairingDiscoveryLoop deliberately skips it once
-        // Paired. Lets a defection (this partner's own pick moving elsewhere) still be noticed
-        // and re-resolved on the very next detection tick.
-        peerPicksFlow.update { it + (peer.decoded.shortDeviceId to info.peerPickedShortDeviceId.takeIf { id -> id != 0L }) }
         // Part 3: one bidirectional, ack-less (gap-detected/resent at the chunk level, not
         // redone-from-scratch) exchange over this one connection, replacing both today's
         // page-at-a-time pull loop AND the separate dial this peer used to make back toward this
@@ -664,22 +773,28 @@ class PeerSyncEngine(
         val countStatusOnly = mode == HistoryMode.COUNT
         val myLastLineNumber = peerSyncRepository.lastMergedLineNumber(info.deviceId)
         val myLastCountStatusLineNumber = peerSyncRepository.lastMergedCountStatusLineNumber(info.deviceId)
-        val expectPeerPullData = if (countStatusOnly) {
-            myLastCountStatusLineNumber < info.lastCountStatusLineNumber
-        } else {
-            myLastLineNumber < info.lastLineNumber
-        }
+        // Always true now — no longer gated on whether THIS peer's own local data looks newer.
+        // The peripheral's own pull-direction payload (PeripheralSyncService.computePeerPullPayload)
+        // can carry records it merged from a THIRD device even when its own local data hasn't
+        // changed at all (confirmed live as a real gap: two phones' own Count Mode "seen/ejected"
+        // lists staying out of sync after a three-way pairing handoff, because this cursor
+        // comparison only ever looked at the peer's own directly-authored history, never what it
+        // might be relaying) — the old scalar-only comparison had no way to predict that case, so
+        // skipping the subscribe here would silently drop whatever the peripheral still sent.
+        val expectPeerPullData = true
+        val ownDeviceId = settingsRepository.getOrCreateDeviceId()
+        val sinceByOrigin = peerSyncRepository.knownOriginCursors(groupKey, mode, info.deviceId, countStatusOnly = false)
+        val sinceCountStatusByOrigin = peerSyncRepository.knownOriginCursors(groupKey, mode, info.deviceId, countStatusOnly = true)
         // Behind the Bluetooth logging toggle, same as pairingOutcomeFlow's own new trace line
-        // above — pins down exactly what cursor comparison this device made and whether it
-        // expected anything to pull, so a successful but no-op exchange is distinguishable from
-        // one that never ran at all (exchangePeerData's own success path previously logged
-        // nothing at all).
+        // above — pins down exactly what cursor comparison this device made, so a successful but
+        // no-op exchange is distinguishable from one that never ran at all (exchangePeerData's
+        // own success path previously logged nothing at all).
         bleConnectionLog.log(
             "peer-sync",
             "exchange starting: shortDeviceId=${peer.decoded.shortDeviceId} deviceId=${info.deviceId} " +
                 "countStatusOnly=$countStatusOnly myLastLineNumber=$myLastLineNumber peerLastLineNumber=${info.lastLineNumber} " +
                 "myLastCountStatusLineNumber=$myLastCountStatusLineNumber peerLastCountStatusLineNumber=${info.lastCountStatusLineNumber} " +
-                "expectPeerPullData=$expectPeerPullData",
+                "relayableOrigins=${sinceByOrigin.keys + sinceCountStatusByOrigin.keys}",
         )
         var myRecordsCount = -1
         var peerRecordsCount = -1
@@ -690,19 +805,30 @@ class PeerSyncEngine(
                 expectPeerPullData = expectPeerPullData,
                 myLastLineNumber = myLastLineNumber,
                 myLastCountStatusLineNumber = myLastCountStatusLineNumber,
-                myRecordsSince = { since ->
-                    val records = if (countStatusOnly) {
+                sinceByOrigin = sinceByOrigin,
+                sinceCountStatusByOrigin = sinceCountStatusByOrigin,
+                myRecordsSince = { since, peerSince ->
+                    val localRecords = if (countStatusOnly) {
                         countModeRepository.countStatusEventsSince(raceId, since, maxRecords = null).map { it.toSyncRecord(raceStartedAtMillis) }
                     } else {
                         raceRepository.getHistorySinceLineNumber(raceId, since).map { it.toSyncRecord(raceStartedAtMillis) }
                     }
+                    val relayed = peerSyncRepository.relayedRecordsSince(
+                        groupKey, mode, excludeOriginDeviceId = info.deviceId, countStatusOnly = countStatusOnly,
+                        sinceByOrigin = if (countStatusOnly) peerSince.sinceCountStatusByOrigin else peerSince.sinceByOrigin,
+                    )
+                    val records = localRecords + relayed
                     myRecordsCount = records.size
-                    bleConnectionLog.log("peer-sync", "push myRecordsSince: since=$since countStatusOnly=$countStatusOnly found=${records.size}")
+                    bleConnectionLog.log(
+                        "peer-sync",
+                        "push myRecordsSince: since=$since countStatusOnly=$countStatusOnly found=${records.size} " +
+                            "(local=${localRecords.size} relayed=${relayed.size})",
+                    )
                     records
                 },
                 onPeerRecordsReceived = { records ->
                     peerRecordsCount = records.size
-                    peerSyncRepository.mergeRecords(groupKey, mode, info.deviceId, info.deviceName, records)
+                    peerSyncRepository.mergeRecords(groupKey, mode, info.deviceId, info.deviceName, ownDeviceId, records)
                 },
             )
         }.onSuccess {
@@ -728,13 +854,6 @@ class PeerSyncEngine(
         // a handful of ticks, nowhere near large enough to risk the kind of compounding the
         // reverted reconnect-cooldown idea hit (that one was 10 SECONDS, per connection).
         private const val PULL_JITTER_RANGE_MS = 750L
-
-        // How often startPairingDiscoveryLoop re-reads every nearby same-group peer's own
-        // DeviceInfo while undecided — see that function's own doc. Deliberately slower than
-        // PULL_INTERVAL (this is a short, rare negotiation window, not steady-state syncing) but
-        // still fast enough that two operators tapping their picks within a couple of seconds of
-        // each other see the pairing resolve promptly rather than waiting out a long poll.
-        private val PAIRING_DISCOVERY_INTERVAL = 2.seconds
 
         // peerBackoffState's own cooldown window after a readDeviceInfo failure — see that
         // field's own doc and pullFromPeerIfNeeded's readDeviceInfo failure branch for the
@@ -777,6 +896,19 @@ class PeerSyncEngine(
     }
 }
 
+// How long recomputeOwnPick tolerates previousPick being completely absent from nearbyIds (every
+// candidate, not just that one) before actually clearing it — see that function's own doc.
+// Deliberately well beyond PeerSyncEngine's own PEER_PRESENCE_TIMEOUT/PRUNE_INTERVAL (15s/5s —
+// how long nearbyPeersFlow itself keeps a peer before pruning it): by the time nearbyIds is
+// observed EMPTY at all, that ~20s has already fully elapsed, so this is additional tolerance on
+// top of it, not instead of it. Confirmed live: an already-confirmed pair's own central side
+// (busy with its own ~1-2s GATT reconnect cycle to that exact partner) had a single detection
+// tick with zero matching peers despite the pairing/sync being perfectly healthy throughout —
+// without this, that one tick alone would have cleared the pick and dropped the operator-facing
+// "Paired with..." status (see RaceProgressSummary.pairedPeerNames' own doc) right back to
+// "Nearby:"/blank, even though nothing was actually wrong.
+private val PICK_MISSING_GRACE_PERIOD = 30.seconds
+
 /** Part 1's pure "zero-touch for the trivial case" auto-pick, used by
  *  [PeerSyncEngine.startDetectionLoop]: keeps [previousPick] if it's still among [nearbyIds];
  *  otherwise auto-picks the sole nearby peer when there's exactly one (the entire "two phones in
@@ -784,9 +916,26 @@ class PeerSyncEngine(
  *  genuine choice to make (more than one nearby) or nobody nearby at all. A top-level function,
  *  not a method, so it's directly testable with no [PeerSyncEngine] instance needed — same
  *  convention [mobile.racemaster.data.mule.BleConnectionLog]'s own `trimOldestHalf` already
- *  sets. */
-internal fun recomputeOwnPick(previousPick: Long?, nearbyIds: Set<Long>): Long? {
+ *  sets.
+ *
+ *  [active] false (see [PeerSyncEngine.setActive]) always returns null regardless of
+ *  [previousPick]/[nearbyIds] — a mode screen that's just exited must not have this auto-pick
+ *  silently reclaim the same still-nearby ex-partner on the very next tick.
+ *
+ *  [missingDurationMillis] is how long [previousPick] has been completely absent from
+ *  [nearbyIds] (0 if it isn't missing at all right now, the default for every caller that doesn't
+ *  track this — i.e. every existing test). Below [PICK_MISSING_GRACE_PERIOD] (see its own doc),
+ *  [previousPick] is kept exactly as if it were still present — this only ever matters when
+ *  [nearbyIds] is otherwise EMPTY; a different, unambiguous single candidate already elsewhere in
+ *  [nearbyIds] still immediately takes over regardless (see
+ *  "aPickThatLeftRangeFallsBackToAutoPickWhenExactlyOneRemains" — that's responding to actual
+ *  positive evidence of someone else, not a blank scan, so grace doesn't apply there). */
+internal fun recomputeOwnPick(previousPick: Long?, nearbyIds: Set<Long>, active: Boolean, missingDurationMillis: Long = 0L): Long? {
+    if (!active) return null
     if (previousPick != null && previousPick in nearbyIds) return previousPick
+    if (nearbyIds.isEmpty() && previousPick != null && missingDurationMillis < PICK_MISSING_GRACE_PERIOD.inWholeMilliseconds) {
+        return previousPick
+    }
     return nearbyIds.singleOrNull()
 }
 
@@ -799,8 +948,11 @@ internal sealed class PairingOutcome {
 }
 
 /** Resolves whether a confirmed, MUTUAL pair exists among [selfId] (with its own [selfPick]) and
- *  every nearby peer's own reported pick in [peerPicks]. TODO.md's "restrict peers to 2" means
- *  exactly one bidirectional pair may exist mesh-wide among any set of mutually-visible
+ *  every nearby peer's own broadcast pick-hint in [peerPickHints] (see
+ *  [MuleGattProfile.AdvertisedIdentity.pickHint]'s own doc — a truncated hash, not the real id,
+ *  since that's all the scan-response budget allows; matched here by hashing every known
+ *  candidate id with [MuleGattProfile.pickHint] and comparing). TODO.md's "restrict peers to 2"
+ *  means exactly one bidirectional pair may exist mesh-wide among any set of mutually-visible
  *  same-group phones, with everyone else excluded — so a one-sided pick alone (this device's or
  *  anyone else's) is never enough; both sides of a pair must report picking each other. Returns
  *  [PairingOutcome.Paired] with [selfId]'s own partner if [selfId] is part of such a pair,
@@ -809,10 +961,28 @@ internal sealed class PairingOutcome {
  *  dropped ones should detect they've been dropped"), or [PairingOutcome.Undecided] if no mutual
  *  pair exists anywhere yet. A top-level, pure function for the same testability reasons
  *  [recomputeOwnPick] documents. */
-internal fun resolvePairingOutcome(selfId: Long, selfPick: Long?, peerPicks: Map<Long, Long?>): PairingOutcome {
-    val allPicks = peerPicks + (selfId to selfPick)
-    val mutualPairs = allPicks.entries
-        .mapNotNull { (id, pick) -> pick?.takeIf { allPicks[it] == id }?.let { partner -> setOf(id, partner) } }
+internal fun resolvePairingOutcome(selfId: Long, selfPick: Long?, peerPickHints: Map<Long, Short>): PairingOutcome {
+    val candidateIds = peerPickHints.keys + selfId
+    // Who did `id` pick? For selfId this is answered directly from selfPick — a real id we
+    // already know with certainty, never a hash — rather than by hashing every candidate and
+    // searching for a match: that search can only ever succeed if the picked peer HAPPENS to
+    // still be a currently-decoded candidate (a key in peerPickHints) at this exact instant,
+    // which isn't actually what "did I pick them" means — confirmed live as a real bug (this
+    // device's own sticky pick, from PeerSyncEngine.recomputeOwnPick, going unrecognized as a
+    // pick at all the moment a single detection tick missed that peer's advertisement, even
+    // though the engine's own state still very much remembers having picked them). For anyone
+    // else, their pick really is only ever known as a hash (that's all the broadcast carries —
+    // see pickHint's own doc), so the hash search is the only option there.
+    fun pickedBy(id: Long): Long? {
+        if (id == selfId) return selfPick
+        val hint = peerPickHints[id]?.takeIf { it != 0.toShort() } ?: return null
+        return candidateIds.firstOrNull { candidate -> candidate != id && MuleGattProfile.pickHint(candidate) == hint }
+    }
+    val mutualPairs = candidateIds
+        .mapNotNull { id ->
+            val partner = pickedBy(id) ?: return@mapNotNull null
+            if (pickedBy(partner) == id) setOf(id, partner) else null
+        }
         .distinct()
     val ownPair = mutualPairs.firstOrNull { selfId in it }
     if (ownPair != null) return PairingOutcome.Paired((ownPair - selfId).first())

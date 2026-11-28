@@ -11,6 +11,7 @@ import mobile.racemaster.data.db.entity.HistoryLineEntity
 import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.PeerSeenRecordEntity
 import mobile.racemaster.data.db.entity.RaceEntity
+import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.LocationStateRepository
 import mobile.racemaster.data.mule.BtPollingStatus
@@ -185,6 +186,7 @@ class BibsModeViewModel(
     private val peerGroupDetector: PeerGroupDetector,
     private val peerSyncRepository: PeerSyncRepository,
     private val peerSyncEngine: PeerSyncEngine,
+    private val bleConnectionLog: BleConnectionLog,
 ) : ViewModel() {
 
     private val raceIdFlow: StateFlow<Long?> = settingsRepository.activeRaceId
@@ -236,6 +238,13 @@ class BibsModeViewModel(
     private val canRetagFlow = MutableStateFlow(false)
 
     init {
+        // TODO.md "one of the pair exiting the count mode screen must implicitly un-pair
+        // itself" — the identical gap exists here too (PeerSyncEngine is a process-lifetime
+        // engine, independent of this screen, shared with Count Mode's own fix for the same
+        // issue); see onCleared's own matching setActive(false) and PeerSyncEngine.setActive's
+        // own doc.
+        bleConnectionLog.log("lifecycle", "BibsModeViewModel init (instance=${System.identityHashCode(this)})")
+        peerSyncEngine.setActive(true)
         // Hydrate the above three from whatever is actually on top of this race's history the
         // moment it's selected — not just what THIS ViewModel instance has personally
         // auto-saved. Without this, they default to blank/false on every fresh ViewModel (a
@@ -600,7 +609,10 @@ class BibsModeViewModel(
     }
 
     override fun onCleared() {
+        bleConnectionLog.log("lifecycle", "BibsModeViewModel onCleared (instance=${System.identityHashCode(this)})")
         beeper.release()
+        // See init's own matching setActive(true) doc.
+        peerSyncEngine.setActive(false)
     }
 
     companion object {
@@ -622,6 +634,7 @@ class BibsModeViewModel(
                     container.peerGroupDetector,
                     container.peerSyncRepository,
                     container.peerSyncEngine,
+                    container.bleConnectionLog,
                 )
             }
         }

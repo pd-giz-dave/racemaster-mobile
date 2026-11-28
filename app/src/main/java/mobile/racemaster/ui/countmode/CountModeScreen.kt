@@ -85,6 +85,7 @@ fun CountModeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val deviceName by viewModel.deviceName.collectAsStateWithLifecycle()
+    val nearbyPeerNames by viewModel.nearbyPeerNames.collectAsStateWithLifecycle()
     val selectedPeerNames by viewModel.selectedPeerNames.collectAsStateWithLifecycle()
     val peerChoices by viewModel.peerChoices.collectAsStateWithLifecycle()
     val excludedNotice by viewModel.excludedNotice.collectAsStateWithLifecycle()
@@ -130,6 +131,58 @@ fun CountModeScreen(
                     viewModel.stopMode()
                     onHome()
                 }) { Text("OK") }
+            },
+        )
+    }
+
+    // TODO.md's "if a phone starts count mode and it can see 2 other nearby peers it must
+    // abandon the mode (on the assumption they are paired)" — set once, up front, before beacon
+    // detection ever starts (see CountModeViewModel.startDetectionAfterCrowdCheck's own doc).
+    // Unlike excludedNotice above, this never calls stopMode() — the race's mode stays
+    // resumable, exactly like a plain Home/Back exit, matching the TODO's own "re-try" wording.
+    // Suppressed while excludedNotice is also showing — belt-and-suspenders on top of
+    // CountModeViewModel.startDetectionAfterCrowdCheck's own early bail: confirmed live as a
+    // double-dialog bug (this one firing right after excludedNotice, for the exact same
+    // situation) when both could independently resolve for the same 2 nearby peers.
+    if (excludedNotice == null) uiState.tooCrowdedNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Already too many phones here") },
+            text = {
+                Text(
+                    "${notice.otherPeerNames.joinToString(" and ")} already appear to be paired " +
+                        "here. Ask one of them to exit Count Mode, then try again.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = withClickSound { onHome() }) { Text("OK") }
+            },
+        )
+    }
+
+    // TODO.md follow-up: "when a count mode phone goes out of range of its pair and it can no
+    // longer see any beacons... it is to be presumed to have walked away from the pen" — a
+    // genuine confirm dialog, not a forced exit (see CountModeViewModel.checkWalkedAwayFromPen's
+    // own doc) — this is a presumption from indirect signals, so the operator can decline and
+    // keep going if it's wrong. Confirming exits the same way "Stop Count Mode?" below does.
+    if (uiState.presumedLeftPenNotice) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Left the pen?") },
+            text = {
+                Text(
+                    "No peer and no beacons seen for a while — this phone looks like it's left " +
+                        "the pen. Exit Count Mode?",
+                )
+            },
+            confirmButton = {
+                Button(onClick = withClickSound {
+                    viewModel.stopMode()
+                    onHome()
+                }) { Text("Exit") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = withClickSound { viewModel.dismissPresumedLeftPenNotice() }) { Text("Stay") }
             },
         )
     }
@@ -200,12 +253,14 @@ fun CountModeScreen(
                     // standalone "N of M yet to be seen" line, so nothing here is shown twice.
                     RaceProgressSummary(
                         deviceName = deviceName,
-                        nearbyPeerNames = selectedPeerNames,
+                        nearbyPeerNames = nearbyPeerNames,
+                        pairedPeerNames = selectedPeerNames,
                         peerChoices = peerChoices,
                         onPeerSelectedChanged = viewModel::setPeerSelected,
                         // TODO.md "put the peer activity feedback line under the nearby devices
                         // line and in the same style" — RaceProgressSummary renders it directly
-                        // under "Nearby: ..." using that same line's own style; see its own doc.
+                        // under "Nearby: .../Paired with: ..." using that same line's own style;
+                        // see its own doc.
                         peerActivityCount = uiState.peerActivityCount,
                         peerActivityLatestAtMillis = uiState.peerActivityLatestAtMillis,
                         raceLabel = uiState.raceLabel,

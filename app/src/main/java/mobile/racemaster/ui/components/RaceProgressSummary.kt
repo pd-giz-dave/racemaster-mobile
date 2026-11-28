@@ -63,6 +63,17 @@ import mobile.racemaster.util.withClickSound
 fun RaceProgressSummary(
     deviceName: String?,
     nearbyPeerNames: List<String> = emptyList(),
+    // Non-empty only once PeerSyncEngine.resolvePairingOutcome has confirmed a MUTUAL pair (see
+    // its own doc) — the whole reason this is a separate field from nearbyPeerNames above, rather
+    // than one line fed by whichever list happens to be non-empty: merely being detected nearby
+    // is not the same guarantee as an actual confirmed pair, and the operator needs to be able to
+    // tell the two apart at a glance (confirmed in the field as genuinely important — an operator
+    // watching this line is how they know it's safe to start recording). Takes priority over
+    // nearbyPeerNames when both are non-empty (a confirmed partner is of course still "nearby");
+    // the line reverts to plain "Nearby: ..." the moment the pairing itself breaks (this goes
+    // back to empty) while some same-group peer is still detected, and disappears entirely once
+    // neither is true — same convention as nearbyPeerNames' own empty-list-omits-the-line one.
+    pairedPeerNames: List<String> = emptyList(),
     // Count Mode's own feedback on the same-group peer-sync feature (TODO.md: "put the peer
     // activity feedback line under the nearby devices line and in the same style") — null (every
     // other caller) omits the line entirely, same as nearbyPeerNames' own empty-list convention.
@@ -100,8 +111,11 @@ fun RaceProgressSummary(
     }
     // Same-mode peer-sync feature — other phones converging on this same race/mode/station right
     // now (see PeerSyncEngine.nearbyPeerNames' own doc). Omitted entirely rather than shown as
-    // "none" when empty, matching every other optional line in this block.
-    if (nearbyPeerNames.isNotEmpty()) {
+    // "none" when empty, matching every other optional line in this block. See pairedPeerNames'
+    // own doc for why a confirmed pair gets its own, more assertive wording instead of this one.
+    if (pairedPeerNames.isNotEmpty()) {
+        Text(text = "Paired with: ${pairedPeerNames.joinToString(", ")}", style = MaterialTheme.typography.labelMedium)
+    } else if (nearbyPeerNames.isNotEmpty()) {
         Text(text = "Nearby: ${nearbyPeerNames.joinToString(", ")}", style = MaterialTheme.typography.labelMedium)
     }
     // Only ever non-empty with more than one same-group peer nearby and no confirmed pair yet —

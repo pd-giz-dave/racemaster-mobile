@@ -30,6 +30,24 @@ private class FakePeerSeenRecordDao : PeerSeenRecordDao {
         rows.filter { it.originDeviceId == originDeviceId && it.action in setOf("COUNT_SEEN", "COUNT_EJECTED", "COUNT_UNEJECTED") }
             .maxOfOrNull { it.lineNumber }
 
+    override suspend fun getRelayableOrigins(raceGroupId: String, mode: HistoryMode, excludeOriginDeviceId: String): List<String> =
+        rows.filter { it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId != excludeOriginDeviceId }
+            .map { it.originDeviceId }.distinct()
+
+    override suspend fun getLastMergedLineNumberInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long? =
+        rows.filter { it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId }
+            .maxOfOrNull { it.lineNumber }
+
+    override suspend fun getLastMergedCountStatusLineNumberInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long? =
+        rows.filter {
+            it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId &&
+                it.action in setOf("COUNT_SEEN", "COUNT_EJECTED", "COUNT_UNEJECTED")
+        }.maxOfOrNull { it.lineNumber }
+
+    override suspend fun getForOriginSince(raceGroupId: String, mode: HistoryMode, originDeviceId: String, sinceLineNumber: Long): List<PeerSeenRecordEntity> =
+        rows.filter { it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId && it.lineNumber > sinceLineNumber }
+            .sortedBy { it.lineNumber }
+
     override fun observeSeenBeaconNumbers(raceGroupId: String, mode: HistoryMode): Flow<List<Int>> =
         flowOf(rows.filter { it.raceGroupId == raceGroupId && it.mode == mode }.mapNotNull { it.beaconNumber }.distinct())
 
@@ -78,7 +96,12 @@ class PeerSyncRepositoryTest {
         note: String?,
         timestampMillis: Long,
         splitNumber: Int? = null,
-    ) = SyncRecord(action = action, bibNumber = bibNumber, splitTime = null, splitNumber = splitNumber, lineNumber = lineNumber, note = note, timestampMillis = timestampMillis)
+        originDeviceId: String? = null,
+        originDeviceName: String? = null,
+    ) = SyncRecord(
+        action = action, bibNumber = bibNumber, splitTime = null, splitNumber = splitNumber, lineNumber = lineNumber, note = note,
+        timestampMillis = timestampMillis, originDeviceId = originDeviceId, originDeviceName = originDeviceName,
+    )
 
     @Test
     fun groupKeyIgnoresLocationForNonBibsModes() {
@@ -95,8 +118,9 @@ class PeerSyncRepositoryTest {
         repository.mergeRecords(
             raceGroupId = "group-1",
             mode = HistoryMode.COUNT,
-            originDeviceId = "device-a",
-            originDeviceName = "brave-reef",
+            senderDeviceId = "device-a",
+            senderDeviceName = "brave-reef",
+            ownDeviceId = "this-device",
             records = listOf(syncRecord("COUNT_SEEN", bibNumber = null, lineNumber = 1L, note = "beacon=7 seen=1 of=5", timestampMillis = 1_000L)),
         )
         val merged = repository.observeGroup("group-1", HistoryMode.COUNT)
@@ -108,8 +132,9 @@ class PeerSyncRepositoryTest {
         repository.mergeRecords(
             raceGroupId = "group-1",
             mode = HistoryMode.BIBS,
-            originDeviceId = "device-a",
-            originDeviceName = "brave-reef",
+            senderDeviceId = "device-a",
+            senderDeviceName = "brave-reef",
+            ownDeviceId = "this-device",
             records = listOf(syncRecord("FINISH", bibNumber = 42, lineNumber = 1L, note = null, timestampMillis = 1_000L)),
         )
         val merged = repository.observeGroup("group-1", HistoryMode.BIBS)
@@ -118,18 +143,18 @@ class PeerSyncRepositoryTest {
 
     @Test
     fun mergeRecordsIsANoOpForAnEmptyBatch() = runTest {
-        repository.mergeRecords("group-1", HistoryMode.COUNT, "device-a", "brave-reef", emptyList())
+        repository.mergeRecords("group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device", emptyList())
         assertEquals(emptyList<PeerSeenRecordEntity>(), repository.observeGroup("group-1", HistoryMode.COUNT).first())
     }
 
     @Test
     fun observeLatestOriginByBeaconCollapsesToTheMostRecentReport() = runTest {
         repository.mergeRecords(
-            "group-1", HistoryMode.COUNT, "device-a", "brave-reef",
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
             listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L)),
         )
         repository.mergeRecords(
-            "group-1", HistoryMode.COUNT, "device-b", "calm-dune",
+            "group-1", HistoryMode.COUNT, "device-b", "calm-dune", "this-device",
             listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 2_000L)),
         )
         val byBeacon = repository.observeLatestOriginByBeacon("group-1", HistoryMode.COUNT).first()
@@ -139,7 +164,7 @@ class PeerSyncRepositoryTest {
     @Test
     fun observeLatestOriginByBeaconIgnoresRowsWithNoBeaconNumber() = runTest {
         repository.mergeRecords(
-            "group-1", HistoryMode.COUNT, "device-a", "brave-reef",
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
             listOf(syncRecord("COUNT_COMPLETE", null, 1L, note = "of=5", timestampMillis = 1_000L)),
         )
         assertEquals(emptyMap<Int, String>(), repository.observeLatestOriginByBeacon("group-1", HistoryMode.COUNT).first())
@@ -148,11 +173,11 @@ class PeerSyncRepositoryTest {
     @Test
     fun observeLatestOriginByBibCollapsesToTheMostRecentReport() = runTest {
         repository.mergeRecords(
-            "group-1", HistoryMode.BIBS, "device-a", "brave-reef",
+            "group-1", HistoryMode.BIBS, "device-a", "brave-reef", "this-device",
             listOf(syncRecord("FINISH", 42, 1L, null, timestampMillis = 2_000L)),
         )
         repository.mergeRecords(
-            "group-1", HistoryMode.BIBS, "device-b", "calm-dune",
+            "group-1", HistoryMode.BIBS, "device-b", "calm-dune", "this-device",
             listOf(syncRecord("FINISH", 42, 1L, null, timestampMillis = 1_000L)),
         )
         val byBib = repository.observeLatestOriginByBib("group-1", HistoryMode.BIBS).first()
@@ -164,8 +189,9 @@ class PeerSyncRepositoryTest {
         repository.mergeRecords(
             raceGroupId = "group-1",
             mode = HistoryMode.BIBS,
-            originDeviceId = "device-a",
-            originDeviceName = "brave-reef",
+            senderDeviceId = "device-a",
+            senderDeviceName = "brave-reef",
+            ownDeviceId = "this-device",
             records = listOf(syncRecord("FINISH", bibNumber = 42, lineNumber = 1L, note = null, timestampMillis = 1_000L, splitNumber = 3)),
         )
         val merged = repository.observeGroup("group-1", HistoryMode.BIBS)
@@ -175,11 +201,11 @@ class PeerSyncRepositoryTest {
     @Test
     fun observeLatestOriginByBibIsScopedToItsOwnGroupAndMode() = runTest {
         repository.mergeRecords(
-            "group-1", HistoryMode.BIBS, "device-a", "brave-reef",
+            "group-1", HistoryMode.BIBS, "device-a", "brave-reef", "this-device",
             listOf(syncRecord("FINISH", 42, 1L, null, timestampMillis = 1_000L)),
         )
         repository.mergeRecords(
-            "group-2", HistoryMode.BIBS, "device-b", "calm-dune",
+            "group-2", HistoryMode.BIBS, "device-b", "calm-dune", "this-device",
             listOf(syncRecord("FINISH", 42, 1L, null, timestampMillis = 9_000L)),
         )
         assertEquals(mapOf(42 to "brave-reef"), repository.observeLatestOriginByBib("group-1", HistoryMode.BIBS).first())
@@ -192,11 +218,11 @@ class PeerSyncRepositoryTest {
     @Test
     fun deleteGroupOriginClearsOnlyItsOwnGroupModeAndOrigin() = runTest {
         repository.mergeRecords(
-            "group-1", HistoryMode.COUNT, "device-a", "brave-reef",
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
             listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L)),
         )
         repository.mergeRecords(
-            "group-1", HistoryMode.COUNT, "device-b", "calm-dune",
+            "group-1", HistoryMode.COUNT, "device-b", "calm-dune", "this-device",
             listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=9", timestampMillis = 1_000L)),
         )
         repository.deleteGroupOrigin("group-1", HistoryMode.COUNT, "device-a")
@@ -208,7 +234,7 @@ class PeerSyncRepositoryTest {
     @Test
     fun observeOriginSummariesGroupsByRaceGroupModeAndOrigin() = runTest {
         repository.mergeRecords(
-            "group-1", HistoryMode.COUNT, "device-a", "brave-reef",
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
             listOf(
                 syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L),
                 syncRecord("COUNT_SEEN", null, 2L, "beacon=8", timestampMillis = 2_000L),
@@ -222,6 +248,95 @@ class PeerSyncRepositoryTest {
         assertEquals("brave-reef", summary.originDeviceName)
         assertEquals(2, summary.lineCount)
         assertEquals(2_000L, summary.lastSeenAtMillis)
+    }
+
+    // The mesh-relay fix's own core behavior — see mergeRecords' own doc for the field-confirmed
+    // gap this closes (two phones' Count Mode "seen/ejected" lists staying out of sync after a
+    // three-way pairing handoff, because a relayed record's real origin was always overwritten
+    // with whoever happened to be the direct sender).
+    @Test
+    fun mergeRecordsAttributesARelayedRecordToItsOwnEmbeddedOriginNotTheSender() = runTest {
+        repository.mergeRecords(
+            raceGroupId = "group-1", mode = HistoryMode.COUNT,
+            senderDeviceId = "device-b", senderDeviceName = "calm-dune", ownDeviceId = "this-device",
+            records = listOf(
+                syncRecord(
+                    "COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L,
+                    originDeviceId = "device-a", originDeviceName = "brave-reef",
+                ),
+            ),
+        )
+        val merged = repository.observeGroup("group-1", HistoryMode.COUNT).first().single()
+        assertEquals("device-a", merged.originDeviceId)
+        assertEquals("brave-reef", merged.originDeviceName)
+    }
+
+    @Test
+    fun mergeRecordsFallsBackToTheSenderWhenNoOriginIsEmbedded() = runTest {
+        repository.mergeRecords(
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
+            listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L)),
+        )
+        val merged = repository.observeGroup("group-1", HistoryMode.COUNT).first().single()
+        assertEquals("device-a", merged.originDeviceId)
+        assertEquals("brave-reef", merged.originDeviceName)
+    }
+
+    @Test
+    fun mergeRecordsDropsARecordWhoseRealOriginIsThisDeviceItself() = runTest {
+        repository.mergeRecords(
+            raceGroupId = "group-1", mode = HistoryMode.COUNT,
+            senderDeviceId = "device-b", senderDeviceName = "calm-dune", ownDeviceId = "this-device",
+            records = listOf(
+                syncRecord(
+                    "COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L,
+                    originDeviceId = "this-device", originDeviceName = "my-own-name",
+                ),
+            ),
+        )
+        assertEquals(emptyList<PeerSeenRecordEntity>(), repository.observeGroup("group-1", HistoryMode.COUNT).first())
+    }
+
+    @Test
+    fun relayableOriginsExcludesTheGivenOriginAndIsScopedToGroupAndMode() = runTest {
+        repository.mergeRecords(
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
+            listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L)),
+        )
+        repository.mergeRecords(
+            "group-1", HistoryMode.COUNT, "device-b", "calm-dune", "this-device",
+            listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=8", timestampMillis = 1_000L)),
+        )
+        repository.mergeRecords(
+            "group-2", HistoryMode.COUNT, "device-c", "sunny-vale", "this-device",
+            listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=9", timestampMillis = 1_000L)),
+        )
+        val origins = repository.relayableOrigins("group-1", HistoryMode.COUNT, excludeOriginDeviceId = "device-a")
+        assertEquals(listOf("device-b"), origins)
+    }
+
+    @Test
+    fun relayedRecordsSinceOnlySendsWhatsNewerThanTheReportedCursorAndNeverTheExcludedOrigin() = runTest {
+        repository.mergeRecords(
+            "group-1", HistoryMode.COUNT, "device-b", "calm-dune", "this-device",
+            listOf(
+                syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L),
+                syncRecord("COUNT_EJECTED", null, 2L, "beacon=7", timestampMillis = 2_000L),
+            ),
+        )
+        repository.mergeRecords(
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
+            listOf(syncRecord("COUNT_SEEN", null, 1L, "beacon=9", timestampMillis = 1_000L)),
+        )
+        // device-a is the connection partner this would be relayed TO — never relayed back to
+        // itself, even though it has a merged row in this group too.
+        val relayed = repository.relayedRecordsSince(
+            "group-1", HistoryMode.COUNT, excludeOriginDeviceId = "device-a",
+            countStatusOnly = false, sinceByOrigin = mapOf("device-b" to 1L),
+        )
+        assertEquals(1, relayed.size)
+        assertEquals(2L, relayed.single().lineNumber)
+        assertEquals("device-b", relayed.single().originDeviceId)
     }
 
 }

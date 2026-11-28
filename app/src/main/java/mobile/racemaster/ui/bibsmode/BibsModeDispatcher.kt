@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.repository.RaceRepository
 import mobile.racemaster.data.settings.SettingsRepository
 import mobile.racemaster.di.appContainer
@@ -54,18 +55,20 @@ fun BibsModeDispatcher(
 class BibsModeDispatcherViewModel(
     settingsRepository: SettingsRepository,
     raceRepository: RaceRepository,
+    bleConnectionLog: BleConnectionLog,
 ) : ViewModel() {
     val location: StateFlow<String> = settingsRepository.activeRaceId
         .flatMapLatest { raceId ->
             if (raceId == null) flowOf("") else raceRepository.observeRace(raceId).map { it?.location.orEmpty() }
         }
+        .map { bleConnectionLog.log("lifecycle", "BibsModeDispatcher location=\"$it\""); it }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     companion object {
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val container = appContainer()
-                BibsModeDispatcherViewModel(container.settingsRepository, container.raceRepository)
+                BibsModeDispatcherViewModel(container.settingsRepository, container.raceRepository, container.bleConnectionLog)
             }
         }
     }

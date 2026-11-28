@@ -1,5 +1,8 @@
 # Done
 
+NB: The implementation description of some of these done actions is not accurate.
+    Do not rely on them.
+
 ## Setup Race screen
 
 - [x] the race name field as entered or fetched or adopted should persist and should always
@@ -627,6 +630,85 @@ In outline the 'beacon plan' consists of:
       wraps both the legacy and advertising-set start paths in a bounded wait
       (ADVERTISING_START_LIVENESS_TIMEOUT, 5s) on a pendingAdvertisingStart CompletableDeferred
       that either callback completes; a timeout is now treated exactly like a reported failure
+- [x] restrict peers to 2, if more are visible the operator must select which one to connect
+      to, then hold the connection open for as long as in range — **done, superseded mid-build,
+      then reworked again**: clarified live to a mesh-wide rule, not a per-device cap — exactly
+      one bidirectional pair may exist among any set of mutually-visible same-group phones
+      (`PeerSyncEngine.resolvePairingOutcome`), everyone else excluded. 2 nearby auto-pairs with
+      no operator action; 3+ shows every phone an inline picker (`RaceProgressSummary`'s chip
+      row) and both operators must tap to confirm the same pair. Originally piggybacked on a
+      GATT-connect `DeviceInfo.peerPickedShortDeviceId` read, which meant the Undecided/picker
+      phase still needed a live connection to each candidate just to learn its pick — reworked to
+      a broadcast-only scheme instead: each phone's own current pick travels as a 2-byte
+      truncated hash (`MuleGattProfile.pickHint`) right in its scan-response advertisement, so
+      pairing discovery and mutual confirmation now need no GATT connect at all — only the
+      post-pairing data sync still connects.
+- [x] confirmed live as a real, repeatable bug after the broadcast-pick rework above: a
+      pairing's own confirmation and the advertising-suppression it then turns on (to hold a
+      stable BLE address across the post-pairing connect) both derive from the exact same engine
+      tick, so the just-confirmed pick's own broadcast refresh could still be unflushed the
+      instant suppression engaged — two independently-scheduled observers racing meant either
+      order was possible. When suppression won the race, that one phone's broadcast froze
+      showing "no pick" forever: the other side could then never see reciprocation, so it never
+      reached Paired either, even though its own scanner had been detecting the first phone the
+      whole time — confirmed via `ble-connection-log.txt`'s own "pairing outcome changed" trace,
+      one side stuck at Undecided for 18+ minutes straight. Fixed two ways: the two racing
+      observers are now one combined collector (`PeripheralSyncService.
+      observeOwnPickAndConfirmedPartner`), so sending happens in guaranteed program order; and
+      `AdvertisingRefreshCoalescer` itself now lets an already-pending refresh flush once before
+      suppression actually engages, rather than swallowing it outright regardless of order.
+- [x] on peer data tx go ack-less and use block counts to detect missed messages with re-tx —
+      **done**: `PEER_PULL_DATA`/`PEER_PUSH_DATA` chunks are sequence-numbered and sent with no
+      per-chunk ack; only the final chunk is sent reliably (GATT indication / WithResponse write),
+      and the receiver diffs its buffered seqs against the now-known total and asks for exactly
+      the missing ones via `PEER_RESEND_CHARACTERISTIC_UUID`.
+- [x] peer pairing feature: there can only ever be a max of 2 nearby peer phones, the first
+      phone to appear does its thing, when another one appears it auto connects to it and they
+      keep each other in sync, if a phone goes out of range the pairing is nominally held
+      (by device name not address) but indicated 'gone' in the UI, the pairing must be indicated
+      on the count mode screen in the form: "Paired with ...", if that out-of-range phone
+      re-appears the pair syncing resumes, if another peer arrives the selection rig-ma-role
+      should be triggered — **done, differs from the ask in one way, confirmed live, then
+      brought in line with the ask**: role negotiation is deterministic (lower shortDeviceId
+      dials, the other only ever accepts — see `PeerSyncEngine`'s Part 2 doc). The confirmed
+      partner's name now does show on its own dedicated "Paired with: ..." line as originally
+      asked (operator follow-up request), reverting to the existing "Nearby: ..." line the moment
+      that pairing breaks — `RaceProgressSummary`'s `pairedPeerNames` vs `nearbyPeerNames`.
+      A still-nearby ex-partner isn't silently reclaimed on the very next blank scan tick either:
+      `recomputeOwnPick` keeps a pick for a 30s grace period before clearing it, since
+      `nearbyPeersFlow`'s own ~20s presence-timeout/prune hysteresis means the pick is often
+      already stale evidence by the time it's observed missing — a different, unambiguous
+      candidate still takes over immediately regardless (that's positive evidence, not a blank
+      scan). A phone excluded from the mesh's one pair gets a dismissable "Not selected for peer
+      sync" dialog and is returned to the Mode Picker rather than held/shown as "gone" — the
+      operator confirmed this (not a silent hold) is what they actually wanted once 3-phone
+      testing showed what "gone" would mean in practice. A partner that drops fully out of range
+      (not just excluded by another pair forming) is NOT nominally held past that grace period —
+      `recomputeOwnPick` clears the pick outright and the picker/auto-pair logic re-runs fresh,
+      same as a first encounter. Separately, a confirmed partner's own FULL device name (not the
+      3-byte abbreviated one the broadcast carries) now reaches both sides reliably too — the
+      peripheral side of a pair used to only ever learn it when the push-direction exchange
+      happened to carry new records (rarely true once both sides are caught up); it's now
+      captured unconditionally the moment the existing `PeerHello` write arrives
+      (`PeerSyncEngine.recordFullDeviceName`).
+- [x] confirmed live as a real, repeatable gap once pairs started rotating mid-race (a phone
+      de-paired, then paired with a different one): same-mode peer-sync only ever shared a
+      device's own directly-recorded actions with its current partner, never anything it had
+      separately learned from a *previous* partner — so two phones' own Count Mode "seen"/
+      "ejected" lists could stay permanently out of sync after a three-way pairing handoff, with
+      no further exchange ever reconciling them. Fixed by letting the wire protocol relay
+      merged (not just locally-authored) records, each tagged with its own real origin
+      (`SyncRecord.originDeviceId`/`originDeviceName`, `PeerHello`/`PeerSince.sinceByOrigin`) —
+      see `PeerSyncRepository.relayedRecordsSince`/`mergeRecords`'s own docs. Required also
+      removing a stale optimization: the dialing side used to skip listening for the pull
+      direction entirely whenever the peer's own *local* data looked unchanged, which would have
+      silently dropped exactly the relayed data this fix adds.
+- [x] when 2 phones are paired one of the pair exiting the count mode screen must implicitly
+      un-pair itself, if a phone starts count mode and it can see 2 other nearby peers it must
+      abandon the mode (on the assumption they are paired) and tell the user why with a note
+      to tell one of the others to exit if they really want this one and re-try, it must make
+      this judgement before it starts scanning for beacons (because it will be unaware of
+      ejections) if a paired phone goes out of range the pairing must implicitly be broken
 
 # ToDo
 
@@ -636,41 +718,20 @@ In outline the 'beacon plan' consists of:
 - [ ] add the race name as a feedback line to the setup device screen
 - [ ] need a battery health check on the phone - one of the XCover4 is a bit dodgy
 - [ ] make min api level 26 not 24 (and remove the fallback for <26)
+- [ ] if the phone name is of the form "RM##" (where ## is 00..99) use that as the device name
+      rather than the invented word1-word2
 
 ## Factor out all the BLe stuff so there is a single source of truth
 
 - [ ] Mule mode uses BLE to transport data when there is no mobile signal or no wifi,
       Other modes use BLE to detect nearby peers and to update the mule,
       Document how all this hangs together so a niaive code reader can work out what is going on
-- [x] restrict peers to 2, if more are visible the operator must select which one to connect
-      to, then hold the connection open for as long as in range — **done, superseded mid-build**:
-      clarified live to a mesh-wide rule, not a per-device cap — exactly one bidirectional pair
-      may exist among any set of mutually-visible same-group phones (`PeerSyncEngine.
-      resolvePairingOutcome`), everyone else excluded. 2 nearby auto-pairs with no operator
-      action; 3+ shows every phone an inline picker (`RaceProgressSummary`'s chip row) and both
-      operators must tap to confirm the same pair (piggybacked on the existing DeviceInfo read,
-      `DeviceInfo.peerPickedShortDeviceId`) before either side connects.
-- [x] on peer data tx go ack-less and use block counts to detect missed messages with re-tx —
-      **done**: `PEER_PULL_DATA`/`PEER_PUSH_DATA` chunks are sequence-numbered and sent with no
-      per-chunk ack; only the final chunk is sent reliably (GATT indication / WithResponse write),
-      and the receiver diffs its buffered seqs against the now-known total and asks for exactly
-      the missing ones via `PEER_RESEND_CHARACTERISTIC_UUID`.
-- [x] peer pairing feature: there can only ever be a max of 2 nearby peer phones, the first
-      phone to appear does its thing, when another one appears it auto connects to it and they
-      keep each other in sync, if a phone goes out of range the pairing is nominally held 
-      (by device name not address) but indicated 'gone' in the UI, the pairing must be indicated
-      on the count mode screen in the form: "Paired with ...", if that out-of-range phone 
-      re-appears the pair syncing resumes, if another peer arrives the selection rig-ma-role
-      should be triggered — **done, differs from the ask in one way, confirmed live**: role
-      negotiation is deterministic (lower shortDeviceId dials, the other only ever accepts — see
-      `PeerSyncEngine`'s Part 2 doc), and the confirmed partner's name shows on the existing
-      "Nearby: ..." line rather than a separate "Paired with ..." one. A phone excluded from the
-      mesh's one pair gets a dismissable "Not selected for peer sync" dialog and is returned to
-      the Mode Picker rather than held/shown as "gone" — the operator confirmed this (not a
-      silent hold) is what they actually wanted once 3-phone testing showed what "gone" would
-      mean in practice. A partner that drops fully out of range (not just excluded by another
-      pair forming) is NOT nominally held — `recomputeOwnPick` clears the pick outright and the
-      picker/auto-pair logic re-runs fresh, same as a first encounter.
+- [ ] when not in beacon timing mode only 1 phone is allowed to be active in bibs mode at the
+      finish and only 1 in time mode
+- [ ] any phone starting in any mode must first determine it has no nearby peers before beginning
+      to perform its function, any phone starting in any mode with a nearby peer must either
+      do the pairing rig-ma-role (if in beacon timing mode) or abandon the start (if not in
+      beacon timing mode) and tell the user why
 
 ## Count mode
 
@@ -682,6 +743,10 @@ In outline the 'beacon plan' consists of:
       be expected at the close station, this is irrespective of the timing method
 - [ ] the propagated ejected lines should follow the same colour scheme as the rest,
       red->orange->green to follow their sync status
+- [ ] when an 'extra' count mode phone opens when there are "too many nearby phones" it must not do
+      any beacon detection (otherwise it might see an ejected one and wrongly report it as seen)
+      and its historical seen/ejected list must not be shown or reported up-stream
+- [ ] 
 
 ## Start line
 

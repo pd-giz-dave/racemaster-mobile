@@ -10,6 +10,23 @@ data class VersionNotes(val version: String, val highlights: List<String>)
 object WhatsNew {
     val versions: List<VersionNotes> = listOf(
         VersionNotes(
+            version = "0.0.33",
+            highlights = listOf(
+                "Count/Bibs Mode's same-race pairing now tells you plainly whether it actually " +
+                    "worked: \"Paired with: <name>\" once two phones have confirmed each other, " +
+                    "reverting to \"Nearby: <name>\" the moment that pairing breaks — instead of " +
+                    "one ambiguous \"Nearby\" line throughout.",
+                "Fixed a bug where a confirmed pairing could get stuck one-sided — one phone " +
+                    "showing \"Paired\" while the other never caught up and kept showing " +
+                    "\"Nearby\" — and where the other phone's name could stay stuck as a short " +
+                    "abbreviation instead of its real device name.",
+                "Fixed a bug where swapping which phone you're paired with mid-race could leave " +
+                    "the new pair's \"seen\"/\"ejected\" beacon lists out of sync with each " +
+                    "other — each phone now shares everything it's learned so far with a new " +
+                    "partner, not just what it personally recorded.",
+            ),
+        ),
+        VersionNotes(
             version = "0.0.32",
             highlights = listOf(
                 "Count Mode's same-race peer sync now only ever forms one connected pair at a " +

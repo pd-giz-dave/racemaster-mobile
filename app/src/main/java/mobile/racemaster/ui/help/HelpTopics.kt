@@ -120,6 +120,13 @@ object HelpTopics {
                 "until that entry's undone.",
             "RESET closes this segment and starts a fresh count; Undo last removes only the " +
                 "most recent entry.",
+            "Two Bibs phones at the same race/station share what they've each recorded over " +
+                "Bluetooth automatically — \"Paired with: <name>\" near the top means it's " +
+                "actually working; \"Nearby: <name>\" means a same-race phone is in range but " +
+                "not yet confirmed. With three or more such phones nearby, every one of them " +
+                "shows a picker — tap the ONE phone to pair with; a phone left out gets a clear " +
+                "notice and returns to Mode Picker. Leaving this screen (Home, Back, or Stop), " +
+                "or walking out of range, un-pairs automatically.",
         ),
     )
 
@@ -287,6 +294,13 @@ object HelpTopics {
             "Unlike Close, there's no standing shortcut to this screen from the Beacons hub — " +
                 "Count only ever makes sense against a race already set up for it, so the " +
                 "Beacons hub's own \"Count\" button just points you back to Setup Race instead.",
+            "Two Count phones on the same race share what they've each seen over Bluetooth " +
+                "automatically — \"Paired with: <name>\" near the top means it's actually " +
+                "working; \"Nearby: <name>\" means a same-race phone is in range but not yet " +
+                "confirmed. With three or more such phones nearby, every one of them shows a " +
+                "picker — tap the ONE phone to pair with; a phone left out gets a clear notice " +
+                "and returns to Mode Picker. Leaving this screen (Home, Back, or Stop), or " +
+                "walking out of range, un-pairs automatically.",
         ),
     )
 

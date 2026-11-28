@@ -928,7 +928,15 @@ class MulePullClient(private val bleConnectionLog: BleConnectionLog) {
         expectPeerPullData: Boolean,
         myLastLineNumber: Long,
         myLastCountStatusLineNumber: Long,
-        myRecordsSince: suspend (sinceLineNumber: Long) -> List<SyncRecord>,
+        // This device's own cursor for every OTHER origin it's ever relayed/merged — see
+        // PeerHello.sinceByOrigin's own doc. Forwarded as-is into PeerHello, same as
+        // myLastLineNumber/myLastCountStatusLineNumber above.
+        sinceByOrigin: Map<String, Long> = emptyMap(),
+        sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
+        // Receives the peripheral's own reply (PeerSince) alongside the plain cursor, so a caller
+        // can relay records it holds for a third origin the peripheral reported it doesn't have
+        // yet — see PeerSince.sinceByOrigin's own doc.
+        myRecordsSince: suspend (sinceLineNumber: Long, since: PeerSince) -> List<SyncRecord>,
         onPeerRecordsReceived: suspend (List<SyncRecord>) -> Unit,
     ): Unit = sharedConnectSemaphore.withPermit { mutexFor(advertisement).withLock {
         coroutineScope {
@@ -974,7 +982,12 @@ class MulePullClient(private val bleConnectionLog: BleConnectionLog) {
                     withTimeout(ACK_WRITE_TIMEOUT) {
                         peripheral.write(
                             helloCharacteristic,
-                            json.encodeToString(PeerHello(myDeviceId, myDeviceName, myLastLineNumber, myLastCountStatusLineNumber)).toByteArray(Charsets.UTF_8),
+                            json.encodeToString(
+                                PeerHello(
+                                    myDeviceId, myDeviceName, myLastLineNumber, myLastCountStatusLineNumber,
+                                    sinceByOrigin, sinceCountStatusByOrigin,
+                                ),
+                            ).toByteArray(Charsets.UTF_8),
                             WriteType.WithResponse,
                         )
                     }
@@ -1038,7 +1051,7 @@ class MulePullClient(private val bleConnectionLog: BleConnectionLog) {
                 // WithResponse writes throughout — see PEER_PUSH_DATA_CHARACTERISTIC_UUID's own doc
                 // for why no WithoutResponse split here, unlike the notify side above.
                 val sinceForPush = if (countStatusOnly) since.sinceCountStatusLineNumber else since.sinceLineNumber
-                val myRecords = myRecordsSince(sinceForPush)
+                val myRecords = myRecordsSince(sinceForPush, since)
                 if (myRecords.isNotEmpty()) {
                     val bytes = json.encodeToString(myRecords).toByteArray(Charsets.UTF_8)
                     val chunkPayloadSize = MuleGattProfile.MAX_SAFE_CHUNK_SIZE_BYTES - MuleGattProfile.PEER_CHUNK_HEADER_BYTES

@@ -264,13 +264,14 @@ object MuleGattProfile {
     val ADVERTISING_MAGIC = byteArrayOf(0x52, 0x4d) // "RM"
     // Bumped 1 -> 2 for the addition of the mode byte, then 2 -> 3 for shortDeviceId (see
     // AdvertisedIdentity's own doc), then 3 -> 4 for groupRaceId/locationCode (see their own
-    // doc) — each an intentional, deliberate break: decodeAdvertisedIdentity already treats any
-    // version it doesn't recognize as "no usable payload" (see its own doc). Earlier bumps cared
-    // about this because a mixed-build rollout was a real possibility; the fleet this field
-    // target now never mixes builds (every phone in the field always runs the same build — see
-    // the peer-sync plan this version bump belongs to), so this is simply a plain format change,
-    // not a compatibility mechanism being exercised.
-    const val ADVERTISING_FORMAT_VERSION: Byte = 4
+    // doc), then 4 -> 5 for pickHint (see its own doc — replaces a GATT connect with a broadcast
+    // for the pairing-discovery phase) — each an intentional, deliberate break:
+    // decodeAdvertisedIdentity already treats any version it doesn't recognize as "no usable
+    // payload" (see its own doc). Earlier bumps cared about this because a mixed-build rollout
+    // was a real possibility; the fleet this field target now never mixes builds (every phone in
+    // the field always runs the same build — see the peer-sync plan this version bump belongs
+    // to), so this is simply a plain format change, not a compatibility mechanism being exercised.
+    const val ADVERTISING_FORMAT_VERSION: Byte = 5
 
     // Explicit wire values for AppMode — deliberately NOT AppMode.ordinal, which would silently
     // change meaning (or collide) if the enum's declaration order or membership ever changes for
@@ -322,13 +323,17 @@ object MuleGattProfile {
     // Legacy BLE scan-response payload is capped at 31 bytes; addManufacturerData costs 4 of
     // those (2-byte AD length+type header + 2-byte company ID) before our own bytes even start.
     // Our own header (2-byte magic + 1-byte version + 1-byte mode + 4-byte counter + 8-byte
-    // shortDeviceId + 4-byte groupRaceId + 1-byte locationCode + 1-byte nameLen) is 22 bytes,
-    // leaving 31 - 4 - 22 = 5 for the name — see encodeAdvertisedIdentity. (Was 10 before
-    // groupRaceId/locationCode existed, and 18 before shortDeviceId existed.)
-    const val ADVERTISED_NAME_MAX_BYTES = 5
+    // shortDeviceId + 4-byte groupRaceId + 1-byte locationCode + 2-byte pickHint + 1-byte
+    // nameLen) is 24 bytes, leaving 31 - 4 - 24 = 3 for the name — see encodeAdvertisedIdentity.
+    // (Was 5 before pickHint existed, 10 before groupRaceId/locationCode existed, and 18 before
+    // shortDeviceId existed.)
+    const val ADVERTISED_NAME_MAX_BYTES = 3
 
     // Fixed size of the groupRaceId field — see AdvertisedIdentity.groupRaceId's own doc.
     const val GROUP_RACE_ID_BYTES = 4
+
+    // Fixed size of the pickHint field — see AdvertisedIdentity.pickHint's own doc.
+    const val PICK_HINT_BYTES = 2
 
     /** Deterministic [SHORT_DEVICE_ID_BYTES]-byte fingerprint of a stable app-level [deviceId]
      *  (see [mobile.racemaster.data.settings.SettingsRepository.getOrCreateDeviceId]), carried
@@ -365,6 +370,38 @@ object MuleGattProfile {
     fun locationCode(location: String): Byte =
         UUID.nameUUIDFromBytes(location.toByteArray(Charsets.UTF_8)).mostSignificantBits.toByte()
 
+    /** Deterministic 2-byte truncation of a shortDeviceId — lets a scanner recognize "this
+     *  advertiser has picked that known nearby id" by comparing hashes, with no GATT connect
+     *  needed (see PeerSyncEngine's own startDetectionLoop for the consumer). Replaces an earlier
+     *  design where a device's own pick
+     *  was learned only by connecting and reading [DeviceInfo.peerPickedShortDeviceId] — that
+     *  GATT connect, repeated against every nearby same-group peer every couple of seconds while
+     *  undecided, was confirmed live as the direct source of this feature's recurring
+     *  central/peripheral connection contention on budget BLE chipsets; broadcasting the pick
+     *  instead means the only GATT connect this feature ever makes now is the single, already-
+     *  reliable one between an already-MUTUALLY-confirmed pair (see startPullLoop). 0 always means
+     *  "no pick" — same convention as [groupRaceId]/[locationCode] above, with the same accepted,
+     *  astronomically-unlikely-at-this-scale collision risk (a genuine pick whose hash happens to
+     *  land on another candidate's hash) those already take. */
+    fun pickHint(shortDeviceId: Long?): Short = if (shortDeviceId == null) 0 else shortDeviceId.toShort()
+
+    /** Produces a short, still-recognizable stand-in for [name] within
+     *  [ADVERTISED_NAME_MAX_BYTES]'s tight budget. This app's own device names are always an
+     *  adjective-hyphen-noun pair (e.g. "mighty-bunting"), so the plain prefix truncation
+     *  [encodeAdvertisedIdentity]'s own byte-budget loop falls back to for anything else would
+     *  collapse every name sharing a first few letters onto the same unreadable stub ("might" for
+     *  "mighty-bunting" — confirmed live as genuinely unreadable to an operator, back when the
+     *  budget was wider than even that). Spreading the budget across first+last letter of the
+     *  first word plus the first letter of the second keeps distinct names distinguishable far
+     *  more often. Falls back to the name as-is (for the caller's own truncation loop to handle)
+     *  for anything that isn't exactly two hyphen-separated, non-empty words. */
+    private fun abbreviateDeviceName(name: String): String {
+        val parts = name.split("-")
+        if (parts.size != 2 || parts[0].length < 2 || parts[1].isEmpty()) return name
+        val (first, second) = parts
+        return "${first.first()}${first.last()}${second.first()}"
+    }
+
     /** Decoded contents of the scan-response payload advertised alongside this device's GATT
      *  service — a cheap, non-authoritative hint a scanner can read without ever connecting, so
      *  [MuleSyncEngine] can skip a real GATT connect+[DeviceInfo] read for a device it already
@@ -393,7 +430,11 @@ object MuleGattProfile {
      *  [groupRaceId] 0 is also [MuleGattProfile.groupRaceId]'s theoretically-possible genuine
      *  hash output; the peer-sync discovery layer additionally requires a non-blank race label on
      *  both sides before ever treating two advertisements as the same group, so this residual
-     *  ambiguity resolves safely either way. */
+     *  ambiguity resolves safely either way.
+     *
+     *  [pickHint] is this advertiser's own current pick (see [pickHint]'s own doc), truncated the
+     *  same way — 0 means "no pick," same convention and same accepted residual ambiguity as
+     *  [groupRaceId]/[locationCode] above. */
     data class AdvertisedIdentity(
         val lastLineNumber: Long,
         val shortDeviceId: Long,
@@ -401,15 +442,18 @@ object MuleGattProfile {
         val mode: AppMode? = null,
         val groupRaceId: Int = 0,
         val locationCode: Byte = 0,
+        val pickHint: Short = 0,
     )
 
     /** Builds the scan-response manufacturer-data payload for
      *  [deviceId]/[deviceName]/[lastLineNumber]/[mode], plus a convergence-group fingerprint for
-     *  [raceLabel]/[location] (see [AdvertisedIdentity.groupRaceId]/[AdvertisedIdentity.locationCode]'s
-     *  own doc) — see [ADVERTISED_NAME_MAX_BYTES] for the byte budget this stays within.
-     *  Truncates on a UTF-8 codepoint boundary (never mid-character) if [deviceName] doesn't fit.
-     *  [raceLabel]/[location] blank (no active race) encodes as 0/0 — see
-     *  [AdvertisedIdentity]'s own doc for why that's never mistaken for a real group. */
+     *  [raceLabel]/[location] and this device's own current pick ([ownPickedShortDeviceId]) — see
+     *  [AdvertisedIdentity.groupRaceId]/[AdvertisedIdentity.locationCode]/[AdvertisedIdentity.pickHint]'s
+     *  own doc — see [ADVERTISED_NAME_MAX_BYTES] for the byte budget this stays within.
+     *  [deviceName] is first abbreviated (see [abbreviateDeviceName]'s own doc), then truncated on
+     *  a UTF-8 codepoint boundary (never mid-character) if it still doesn't fit. [raceLabel]/
+     *  [location] blank (no active race) encodes as 0/0 — see [AdvertisedIdentity]'s own doc for
+     *  why that's never mistaken for a real group. */
     fun encodeAdvertisedIdentity(
         lastLineNumber: Long,
         deviceId: String,
@@ -417,14 +461,15 @@ object MuleGattProfile {
         mode: AppMode? = null,
         raceLabel: String = "",
         location: String = "",
+        ownPickedShortDeviceId: Long? = null,
     ): ByteArray {
-        var truncated = deviceName
+        var truncated = abbreviateDeviceName(deviceName)
         while (truncated.encodeToByteArray().size > ADVERTISED_NAME_MAX_BYTES) {
             truncated = truncated.substring(0, truncated.length - 1)
         }
         val nameBytes = truncated.encodeToByteArray()
         val buffer = java.nio.ByteBuffer.allocate(
-            ADVERTISING_MAGIC.size + 1 + 1 + 4 + SHORT_DEVICE_ID_BYTES + GROUP_RACE_ID_BYTES + 1 + 1 + nameBytes.size
+            ADVERTISING_MAGIC.size + 1 + 1 + 4 + SHORT_DEVICE_ID_BYTES + GROUP_RACE_ID_BYTES + 1 + PICK_HINT_BYTES + 1 + nameBytes.size
         )
         buffer.put(ADVERTISING_MAGIC)
         buffer.put(ADVERTISING_FORMAT_VERSION)
@@ -433,6 +478,7 @@ object MuleGattProfile {
         buffer.putLong(shortDeviceId(deviceId))
         buffer.putInt(if (raceLabel.isBlank()) 0 else groupRaceId(raceLabel))
         buffer.put(if (location.isBlank()) 0 else locationCode(location))
+        buffer.putShort(pickHint(ownPickedShortDeviceId))
         buffer.put(nameBytes.size.toByte())
         buffer.put(nameBytes)
         return buffer.array()
@@ -445,7 +491,7 @@ object MuleGattProfile {
      *  too-short/truncated array. Every caller treats null as "unknown" and falls back to
      *  behaving exactly as if this payload didn't exist at all. */
     fun decodeAdvertisedIdentity(bytes: ByteArray?): AdvertisedIdentity? {
-        val fixedSize = ADVERTISING_MAGIC.size + 1 + 1 + 4 + SHORT_DEVICE_ID_BYTES + GROUP_RACE_ID_BYTES + 1 + 1
+        val fixedSize = ADVERTISING_MAGIC.size + 1 + 1 + 4 + SHORT_DEVICE_ID_BYTES + GROUP_RACE_ID_BYTES + 1 + PICK_HINT_BYTES + 1
         if (bytes == null || bytes.size < fixedSize) return null
         if (!bytes.copyOfRange(0, ADVERTISING_MAGIC.size).contentEquals(ADVERTISING_MAGIC)) return null
         val buffer = java.nio.ByteBuffer.wrap(bytes)
@@ -457,13 +503,14 @@ object MuleGattProfile {
         val shortDeviceId = buffer.long
         val groupRaceId = buffer.int
         val locationCode = buffer.get()
+        val pickHint = buffer.short
         val nameLen = buffer.get().toInt() and 0xff
         if (buffer.remaining() < nameLen) return null
         val nameBytes = ByteArray(nameLen)
         buffer.get(nameBytes)
         val deviceName = runCatching { nameBytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
             ?: return null
-        return AdvertisedIdentity(lastLineNumber, shortDeviceId, deviceName, mode, groupRaceId, locationCode)
+        return AdvertisedIdentity(lastLineNumber, shortDeviceId, deviceName, mode, groupRaceId, locationCode, pickHint)
     }
 }
 
@@ -714,6 +761,19 @@ data class PeerHello(
     val deviceName: String = "",
     val sinceLineNumber: Long = 0,
     val sinceCountStatusLineNumber: Long = 0,
+    // This device's own cursor for every OTHER origin it's ever relayed/merged (never the
+    // peripheral's own [deviceId] — [sinceLineNumber]/[sinceCountStatusLineNumber] above already
+    // cover that one), keyed by that origin's own deviceId — lets the peripheral's own push-side
+    // relay records it merged from a THIRD device straight into this device's push payload, not
+    // just its own directly-authored ones. See PeerSyncRepository's own doc on why same-mode
+    // peer-sync's push used to only ever carry a device's own local actions, never what it had
+    // separately learned from a previous partner — confirmed live as a real gap once pairs
+    // started rotating (two phones' own "seen/ejected" lists staying out of sync after a
+    // three-way pairing handshoff). Defaulted empty so an old build's own un-annotated hello
+    // still decodes fine (and simply never receives any relayed records, same as before this
+    // field existed).
+    val sinceByOrigin: Map<String, Long> = emptyMap(),
+    val sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
 )
 
 /** The peripheral's reply to a [PeerHello], read from [MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID]
@@ -724,7 +784,16 @@ data class PeerHello(
  *  [PullRequest.countStatusOnly] already is, by the shared mode both sides are already known to be
  *  running. */
 @Serializable
-data class PeerSince(val sinceLineNumber: Long, val sinceCountStatusLineNumber: Long = 0)
+data class PeerSince(
+    val sinceLineNumber: Long,
+    val sinceCountStatusLineNumber: Long = 0,
+    // The peripheral's own per-origin cursors — see [PeerHello.sinceByOrigin]'s own doc for what
+    // this unlocks, just in the opposite (peripheral-knows-about-a-third-device) direction: lets
+    // the dialing side's own push include records it relayed/merged from a third device the
+    // peripheral hasn't directly talked to yet, not just its own directly-authored ones.
+    val sinceByOrigin: Map<String, Long> = emptyMap(),
+    val sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
+)
 
 /** Written to [MuleGattProfile.PEER_RESEND_CHARACTERISTIC_UUID] by the dialing side once
  *  [MuleGattProfile.PEER_PULL_DATA_CHARACTERISTIC_UUID]'s own reliable completion signal has
@@ -792,6 +861,15 @@ data class SyncRecord(
     val refLineNumber: Long? = null,
     val note: String?,
     val timestampMillis: Long,
+    // Same-mode peer-sync relay only (see PeerSyncRepository's own doc) — null everywhere else
+    // this type travels (ordinary relay-to-server pulls, HTTP sync, a direct peer's own
+    // directly-authored records). Null means "whichever device is transmitting this record
+    // authored it directly" — the ordinary case, and what every record meant before these two
+    // fields existed, so an old build's own un-annotated records still merge exactly as they
+    // always have. Non-null only when a peer is relaying something it merged from a DIFFERENT
+    // device, naming that device's real identity instead of the relaying device's own.
+    val originDeviceId: String? = null,
+    val originDeviceName: String? = null,
 )
 
 /** One race entry from the racemaster web app's own `progress.json` — mirrors that file's own

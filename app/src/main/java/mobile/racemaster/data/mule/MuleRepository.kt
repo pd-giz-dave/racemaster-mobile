@@ -368,14 +368,16 @@ class MuleRepository(
         expectPeerPullData: Boolean,
         myLastLineNumber: Long,
         myLastCountStatusLineNumber: Long,
-        myRecordsSince: suspend (sinceLineNumber: Long) -> List<SyncRecord>,
+        sinceByOrigin: Map<String, Long> = emptyMap(),
+        sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
+        myRecordsSince: suspend (sinceLineNumber: Long, since: PeerSince) -> List<SyncRecord>,
         onPeerRecordsReceived: suspend (List<SyncRecord>) -> Unit,
     ) {
         val myDeviceId = settingsRepository.getOrCreateDeviceId()
         val myDeviceName = settingsRepository.getOrCreateDeviceName()
         pullClient.exchangePeerData(
             advertisement, myDeviceId, myDeviceName, countStatusOnly, expectPeerPullData,
-            myLastLineNumber, myLastCountStatusLineNumber,
+            myLastLineNumber, myLastCountStatusLineNumber, sinceByOrigin, sinceCountStatusByOrigin,
             myRecordsSince = myRecordsSince, onPeerRecordsReceived = onPeerRecordsReceived,
         )
     }

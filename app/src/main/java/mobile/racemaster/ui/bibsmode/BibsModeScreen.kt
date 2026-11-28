@@ -111,6 +111,7 @@ fun BibsModeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val deviceName by viewModel.deviceName.collectAsStateWithLifecycle()
     val btPollingStatus by viewModel.btPollingStatus.collectAsStateWithLifecycle()
+    val nearbyPeerNames by viewModel.nearbyPeerNames.collectAsStateWithLifecycle()
     val selectedPeerNames by viewModel.selectedPeerNames.collectAsStateWithLifecycle()
     val peerChoices by viewModel.peerChoices.collectAsStateWithLifecycle()
     val excludedNotice by viewModel.excludedNotice.collectAsStateWithLifecycle()
@@ -159,7 +160,8 @@ fun BibsModeScreen(
         BibsModeContent(
             uiState = uiState,
             deviceName = deviceName,
-            nearbyPeerNames = selectedPeerNames,
+            nearbyPeerNames = nearbyPeerNames,
+            pairedPeerNames = selectedPeerNames,
             peerChoices = peerChoices,
             onPeerSelectedChanged = viewModel::setPeerSelected,
             btPollingStatus = btPollingStatus,
@@ -190,6 +192,7 @@ private fun BibsModeContent(
     uiState: BibsModeUiState,
     deviceName: String?,
     nearbyPeerNames: List<String>,
+    pairedPeerNames: List<String>,
     peerChoices: List<PeerSyncEngine.SelectablePeer>,
     onPeerSelectedChanged: (shortDeviceId: Long, selected: Boolean) -> Unit,
     btPollingStatus: BtPollingStatus,
@@ -248,6 +251,7 @@ private fun BibsModeContent(
                 EntryModeHeaderInfo(
                     deviceName = deviceName,
                     nearbyPeerNames = nearbyPeerNames,
+                    pairedPeerNames = pairedPeerNames,
                     peerChoices = peerChoices,
                     onPeerSelectedChanged = onPeerSelectedChanged,
                     raceLabel = uiState.raceLabel,

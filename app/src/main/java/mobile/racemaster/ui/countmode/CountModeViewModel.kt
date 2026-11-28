@@ -25,11 +25,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import mobile.racemaster.data.beacon.BeaconScanDecoder
 import mobile.racemaster.data.db.entity.HistoryAction
 import mobile.racemaster.data.db.entity.HistoryLineEntity
 import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.PeerSeenRecordEntity
+import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.BtPollingStatus
 import mobile.racemaster.data.mule.LocationStateRepository
@@ -163,7 +166,22 @@ data class CountModeUiState(
     // feedback below actually show whether anything new just arrived, not just a count that could
     // itself be stale. Null (never shown) until at least one peer row exists.
     val peerActivityLatestAtMillis: Long? = null,
+    // TODO.md "if a phone starts count mode and it can see 2 other nearby peers it must abandon
+    // the mode (on the assumption they are paired)" — set once (never cleared again; the screen
+    // exits right after) by startDetectionAfterCrowdCheck, before beacon detection ever starts.
+    val tooCrowdedNotice: TooCrowdedNotice? = null,
+    // TODO.md follow-up: "when a count mode phone goes out of range of its pair and it can no
+    // longer see any beacons... it is to be presumed to have walked away from the pen" — see
+    // checkWalkedAwayFromPen's own doc. Unlike tooCrowdedNotice above, this CAN be cleared again
+    // (dismissPresumedLeftPenNotice) — it's a presumption, not a certainty, so the operator can
+    // decline and keep going.
+    val presumedLeftPenNotice: Boolean = false,
 )
+
+/** TODO.md's "2 other nearby peers already visible at mode-start = assume they're already an
+ *  established pair" heuristic — see [CountModeViewModel.startDetectionAfterCrowdCheck]'s own
+ *  doc. Carries their names purely for the dialog's own message. */
+data class TooCrowdedNotice(val otherPeerNames: List<String>)
 
 /**
  * Pre-start headcount — docs/beacon-detection-plan.md's Count mode. Detection itself is purely
@@ -221,6 +239,7 @@ class CountModeViewModel(
     bluetoothStateRepository: BluetoothStateRepository,
     locationStateRepository: LocationStateRepository,
     private val serverStatusRepository: ServerStatusRepository,
+    private val bleConnectionLog: BleConnectionLog,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(CountModeUiState())
     val uiState: StateFlow<CountModeUiState> = _uiState.asStateFlow()
@@ -331,7 +350,15 @@ class CountModeViewModel(
     private var linesWithAnySyncSet: Set<Long> = emptySet()
 
     init {
-        viewModelScope.launch { collectAdvertisements() }
+        // TODO.md "one of the pair exiting the count mode screen must implicitly un-pair
+        // itself" — PeerSyncEngine is a process-lifetime engine, independent of this screen, so
+        // without this it would keep answering as this pair's confirmed partner indefinitely
+        // even after the operator has left; see onCleared's own matching setActive(false) and
+        // PeerSyncEngine.setActive's own doc for how the two together make this stick (re-
+        // entering this screen re-enables normal auto-pick/picker behavior from a clean slate).
+        bleConnectionLog.log("lifecycle", "CountModeViewModel init (instance=${System.identityHashCode(this)})")
+        peerSyncEngine.setActive(true)
+        viewModelScope.launch { startDetectionAfterCrowdCheck() }
         viewModelScope.launch { tickCurrentlyVisible() }
         // Same feedback RaceProgressSummary already derives for Bibs/Time Mode — a separate,
         // independent collector (not folded into the combine below) since it's unrelated to the
@@ -431,12 +458,70 @@ class CountModeViewModel(
     // VISIBLE_RECOMPUTE_INTERVAL_MILLIS for as long as this ViewModel is alive — a beacon drops
     // out of "currently visible" once it's genuinely been quiet for VISIBLE_WINDOW_MILLIS,
     // without needing a dedicated event for "it just went out of range" the way detectionTracking
-    // itself has none either.
+    // itself has none either. Also drives checkWalkedAwayFromPen's own doc — same cadence is
+    // plenty for a presumption that's meant to fire on a scale of seconds, not an exact instant.
     private suspend fun tickCurrentlyVisible() {
         while (viewModelScope.isActive) {
             recomputeOutstanding()
+            checkWalkedAwayFromPen()
             delay(VISIBLE_RECOMPUTE_INTERVAL_MILLIS)
         }
+    }
+
+    // See checkWalkedAwayFromPen's own doc. walkedAwaySnoozedUntilMillis is a SNOOZE, not a
+    // one-shot-per-episode suppression — confirmed live that the latter reads as "Stay" being
+    // silently ignored forever once the operator declines once, which isn't what's wanted: if
+    // the phone really is still away, it should ask again after a while, not just once.
+    @Volatile
+    private var walkedAwaySnoozedUntilMillis = 0L
+
+    /** TODO.md's follow-up to the mesh-wide pairing work: "when a count mode phone goes out of
+     *  range of its pair and it can no longer see any beacons (for a cooldown period of a few
+     *  seconds) it is to be presumed to have walked away from the pen" — today such a phone just
+     *  silently drops to 'solo' mode and, on re-appearing at the pen later, rejoins its original
+     *  pair, locking out whatever newcomer may have taken its place in the meantime ([setActive]
+     *  false only ever fires on an EXPLICIT screen exit, never on a presumed one like this).
+     *
+     *  Surfaces [CountModeUiState.presumedLeftPenNotice] as a genuine confirm dialog, not a
+     *  forced exit — this is a presumption from indirect signals, not a certainty — once this
+     *  device has been confirmed-paired with someone at least once
+     *  ([PeerSyncEngine.partnerLastSeenAtMillis] non-null: a phone that never had a partner in
+     *  the first place is working solo on purpose, not isolated by surprise), no beacon has been
+     *  detected at all for [WALKED_AWAY_QUIET_MILLIS], and there's no pending picker choice
+     *  (genuinely isolated, not mid-negotiation with an operator actively choosing).
+     *
+     *  Driven by beacon silence ALONE, not also by [PeerSyncEngine.partnerLastSeenAtMillis]
+     *  going quiet for the same window — confirmed live, directly from the user, that gating on
+     *  both independently was still too slow: a beacon's own counting range
+     *  ([COUNT_MAX_DISTANCE_METERS]) is far shorter than the paired phone's own BLE connection
+     *  range, so the partner link can easily stay alive for well beyond this cooldown after the
+     *  operator has unambiguously walked out of beacon range — waiting on the slower of the two
+     *  signals meant waiting on the partner link, defeating the point. Beacon silence alone is
+     *  the authoritative, short-range signal for "not at the pen anymore"; partner presence here
+     *  is only ever a one-time history check (has this device ever had a partner at all), never
+     *  a timing gate. */
+    private fun checkWalkedAwayFromPen() {
+        if (peerSyncEngine.partnerLastSeenAtMillis.value == null) return
+        val now = System.currentTimeMillis()
+        val lastBeaconAtMillis = lastDetectedAtMillis.values.maxOrNull()
+        val beaconQuietLongEnough = lastBeaconAtMillis != null && now - lastBeaconAtMillis >= WALKED_AWAY_QUIET_MILLIS
+        if (!beaconQuietLongEnough) {
+            walkedAwaySnoozedUntilMillis = 0L
+            return
+        }
+        if (now < walkedAwaySnoozedUntilMillis) return
+        // Mid-negotiation (an operator actively being asked to pick among 3+ nearby peers) is
+        // not "isolated" even though there's currently no confirmed partner either way.
+        if (peerSyncEngine.peerChoices.value.isNotEmpty()) return
+        _uiState.update { it.copy(presumedLeftPenNotice = true) }
+    }
+
+    /** Operator declined [checkWalkedAwayFromPen]'s presumption — keeps running, and (see that
+     *  function's own doc) is asked again after [WALKED_AWAY_SNOOZE_MILLIS] if still isolated
+     *  and quiet, rather than either nagging every tick or never asking again this episode. */
+    fun dismissPresumedLeftPenNotice() {
+        walkedAwaySnoozedUntilMillis = System.currentTimeMillis() + WALKED_AWAY_SNOOZE_MILLIS
+        _uiState.update { it.copy(presumedLeftPenNotice = false) }
     }
 
     // Same-mode peer-sync feature, Phase 4: a beacon a same-group peer has reported counts as
@@ -542,6 +627,85 @@ class CountModeViewModel(
             .flatMapLatest { groupKey ->
                 if (groupKey == null) flowOf(emptyList()) else peerSyncRepository.observeGroup(groupKey, HistoryMode.COUNT)
             }
+
+    /** TODO.md "if a phone starts count mode and it can see 2 other nearby peers it must abandon
+     *  the mode (on the assumption they are paired)... before it starts scanning for beacons",
+     *  plus the follow-up: "when a paired phone disappears and a new one arrives it must pair
+     *  with the existing one before it starts to scan for beacons, and that pairing must be as
+     *  fast as an initial pairing". Gates [collectAdvertisements] (this screen's own
+     *  ViewModel-scoped beacon scan, launched unconditionally before this change) behind reactive
+     *  waits on [peerSyncEngine]'s own already-live flows — never a blind fixed delay, so this
+     *  never runs any slower than [peerSyncEngine]'s own normal pairing negotiation (bounded by
+     *  its `PAIRING_DISCOVERY_INTERVAL`) does for a first-ever encounter:
+     *
+     *  1. [PEER_DISCOVERY_SETTLE_MILLIS] gives the background discovery scan (already running
+     *     continuously, independent of this screen) a brief, bounded moment to have actually
+     *     received an advertisement from an already-nearby peer, in case this screen opened
+     *     before any scan result existed yet (a fresh app launch) — skipped entirely (returns
+     *     immediately) the moment any peer is seen, so an already-populated nearbyPeerNames (the
+     *     common case: the operator was already on Mode Picker with the engine already scanning)
+     *     costs nothing here.
+     *  2. With anyone at all nearby, waits for [peerSyncEngine] to settle on ONE of three
+     *     outcomes before ever deciding anything: actually confirm a pair
+     *     ([PeerSyncEngine.selectedPeerNames] non-empty), get excluded
+     *     ([PeerSyncEngine.excludedNotice] non-null), or surface a genuine multi-way tie needing
+     *     an operator's choice ([PeerSyncEngine.peerChoices] non-empty). [PEER_PAIRING_TIMEOUT_MILLIS]
+     *     is a generous safety net only (several times the engine's own negotiation interval),
+     *     not the expected path, so a stalled or incompatible peer can't block this screen from
+     *     ever starting to count.
+     *
+     *     Deliberately waits on ALL THREE outcomes, not just a pairing confirmation — confirmed
+     *     live as the cause of a real bug otherwise: with 3 phones opening Count Mode
+     *     simultaneously (all fresh, nobody paired yet), every one of them sees 2 others nearby
+     *     from the very first instant, so the old code (which only ran this wait when exactly one
+     *     peer was seen, treating 2+ as already-decided) fell straight through to the "too
+     *     crowded" heuristic below before the mesh ever got a chance to resolve — wrongly
+     *     abandoning all three instead of letting the genuine 3-way tie converge via the picker,
+     *     the same mechanism that already works fine for a peer arriving after detection has
+     *     started.
+     *
+     *  Re-checks every signal fresh after the wait (not reusing a captured snapshot from inside
+     *  it) in case something changed right at the boundary.
+     *
+     *  Bails out entirely, showing neither [TooCrowdedNotice] nor starting
+     *  [collectAdvertisements], the moment [PeerSyncEngine.excludedNotice] is confirmed non-null
+     *  — excludedNotice is [PeerSyncEngine]'s own authoritative, mesh-confirmed "2 others have
+     *  mutually paired without you" resolution (rendered directly by [CountModeScreen],
+     *  independent of this function entirely); showing [TooCrowdedNotice] for the same situation
+     *  on top of it is a confirmed double-dialog bug.
+     *
+     *  Proceeds straight to [collectAdvertisements] (never [TooCrowdedNotice]) whenever
+     *  [PeerSyncEngine.peerChoices] is non-empty — a pending picker means genuinely undecided
+     *  peers, not an already-established pair to defer to; [TooCrowdedNotice] is reserved for
+     *  the case this function was actually written for: 2+ peers nearby with neither a
+     *  resolution nor a pending choice, meaning (from this device's own perspective) there's
+     *  nothing left for it to do here but ask the operator to free one of them up and retry. */
+    private suspend fun startDetectionAfterCrowdCheck() {
+        withTimeoutOrNull(PEER_DISCOVERY_SETTLE_MILLIS) {
+            peerSyncEngine.nearbyPeerNames.first { it.isNotEmpty() }
+        }
+        if (peerSyncEngine.nearbyPeerNames.value.isNotEmpty()) {
+            withTimeoutOrNull(PEER_PAIRING_TIMEOUT_MILLIS) {
+                combine(
+                    peerSyncEngine.selectedPeerNames,
+                    peerSyncEngine.excludedNotice,
+                    peerSyncEngine.peerChoices,
+                ) { selected, excluded, choices -> selected.isNotEmpty() || excluded != null || choices.isNotEmpty() }
+                    .first { it }
+            }
+        }
+        if (peerSyncEngine.excludedNotice.value != null) return
+        if (peerSyncEngine.peerChoices.value.isNotEmpty()) {
+            collectAdvertisements()
+            return
+        }
+        val others = peerSyncEngine.nearbyPeerNames.value
+        if (others.size >= 2) {
+            _uiState.update { it.copy(tooCrowdedNotice = TooCrowdedNotice(others)) }
+            return
+        }
+        collectAdvertisements()
+    }
 
     private suspend fun collectAdvertisements() {
         try {
@@ -679,8 +843,24 @@ class CountModeViewModel(
         }
     }
 
+    /** See [init]'s own matching `setActive(true)` doc — releases this device's own peer-sync
+     *  pick the moment this screen actually goes away (Home, Back, or Stop all end up here, via
+     *  this ViewModel being cleared), rather than leaving a stale confirmed pairing live. */
+    override fun onCleared() {
+        bleConnectionLog.log("lifecycle", "CountModeViewModel onCleared (instance=${System.identityHashCode(this)})")
+        peerSyncEngine.setActive(false)
+    }
+
     companion object {
         private const val TAG = "CountModeViewModel"
+
+        // See startDetectionAfterCrowdCheck's own doc. SETTLE is a short, bounded grace window
+        // for a scan that simply hasn't found anyone yet (a fresh app launch); PAIRING_TIMEOUT is
+        // a much more generous safety net for the "found exactly one, waiting for it to actually
+        // confirm" case — several times PeerSyncEngine's own PAIRING_DISCOVERY_INTERVAL (2s), so
+        // a normal negotiation always finishes well inside it and this is never the common path.
+        private const val PEER_DISCOVERY_SETTLE_MILLIS = 2_000L
+        private const val PEER_PAIRING_TIMEOUT_MILLIS = 8_000L
 
         // Same close-range policy cap BeaconScanEngine uses for its own checkpoint detection
         // (docs/beacon-detection-plan.md: "only close-range beacons should be counted") — start
@@ -693,6 +873,13 @@ class CountModeViewModel(
         // the highlight doesn't flicker off between individual advertisements.
         private const val VISIBLE_WINDOW_MILLIS = 15_000L
         private const val VISIBLE_RECOMPUTE_INTERVAL_MILLIS = 3_000L
+
+        // See checkWalkedAwayFromPen's own doc — "a cooldown period of a few seconds" of total
+        // partner-and-beacon silence (not a momentary gap) before isolation is presumed to mean
+        // the phone itself has left, not just a transient BLE hiccup. SNOOZE is deliberately
+        // longer — how long "Stay" holds off a re-ask, not a detection threshold.
+        private const val WALKED_AWAY_QUIET_MILLIS = 8_000L
+        private const val WALKED_AWAY_SNOOZE_MILLIS = 20_000L
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
@@ -709,6 +896,7 @@ class CountModeViewModel(
                     container.bluetoothStateRepository,
                     container.locationStateRepository,
                     container.serverStatusRepository,
+                    container.bleConnectionLog,
                 )
             }
         }

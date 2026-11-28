@@ -37,11 +37,30 @@ class AdvertisingRefreshCoalescerTest {
     }
 
     @Test
-    fun suppressedNeverFiresRegardlessOfHowLongSomethingHasBeenPending() {
+    fun suppressedWithNothingPendingBlocksANewDirtySignalIndefinitely() {
+        val coalescer = AdvertisingRefreshCoalescer(window)
+        coalescer.onSuppressionChanged(suppressed = true, nowMillis = 1_000L)
+        coalescer.onDirty(1_500L)
+        assertNull(coalescer.nextCheckDelayMillis(1_500L))
+        assertNull(coalescer.nextCheckDelayMillis(100_000L))
+    }
+
+    // Confirmed live as a real, repeatable bug (see onSuppressionChanged's own doc): same-mode
+    // peer-sync's own pairing confirmation and the suppression it then turns on both derive from
+    // the same engine tick, so a refresh announcing a just-confirmed pick could already be
+    // pending the instant suppression was requested — swallowing it outright lost that pick
+    // forever, since nothing was ever going to un-suppress a successful pairing to let it catch
+    // up. A pending refresh must flush once regardless; only afterwards does suppression engage.
+    @Test
+    fun aPendingRefreshFlushesOnceBeforeSuppressionFullyEngages() {
         val coalescer = AdvertisingRefreshCoalescer(window)
         coalescer.onDirty(1_000L)
         coalescer.onSuppressionChanged(suppressed = true, nowMillis = 1_500L)
-        assertNull(coalescer.nextCheckDelayMillis(1_500L))
+        assertEquals(0L, coalescer.nextCheckDelayMillis(3_000L))
+        coalescer.onRefreshed()
+        // Suppression actually takes hold now — a fresh dirty signal after this point is blocked.
+        coalescer.onDirty(3_100L)
+        assertNull(coalescer.nextCheckDelayMillis(3_100L))
         assertNull(coalescer.nextCheckDelayMillis(100_000L))
     }
 

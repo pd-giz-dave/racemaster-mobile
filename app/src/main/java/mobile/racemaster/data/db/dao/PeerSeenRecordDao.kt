@@ -42,6 +42,48 @@ interface PeerSeenRecordDao {
     @Query("SELECT MAX(lineNumber) FROM peer_seen_records WHERE originDeviceId = :originDeviceId")
     suspend fun getLastMergedLineNumber(originDeviceId: String): Long?
 
+    // Every origin (other than :excludeOriginDeviceId, always whichever device is on the other
+    // end of the connection this is being computed for) this device currently holds ANY merged
+    // record for within this group/mode — the mesh-relay candidate list (see
+    // PeerSyncRepository.relayableOrigins' own doc): devices this device learned about
+    // indirectly, that its current connection partner might not know about yet.
+    @Query(
+        "SELECT DISTINCT originDeviceId FROM peer_seen_records " +
+            "WHERE raceGroupId = :raceGroupId AND mode = :mode AND originDeviceId != :excludeOriginDeviceId",
+    )
+    suspend fun getRelayableOrigins(raceGroupId: String, mode: HistoryMode, excludeOriginDeviceId: String): List<String>
+
+    // Group/mode-scoped counterparts of getLastMergedLineNumber/getLastMergedCountStatusLineNumber
+    // above, for one specific THIRD-PARTY origin — this device's own cursor to report (via
+    // PeerHello.sinceByOrigin/PeerSince.sinceByOrigin) so a connection partner's own relay of that
+    // origin's records only ever sends what's genuinely new. See PeerSyncRepository.mergeRecords'
+    // own doc for why the two existing cursor queries above are deliberately NOT scoped by
+    // raceGroupId/mode (a pre-existing, separate characteristic) — these new ones are scoped,
+    // since they only ever serve this relay mechanism, which always already knows its own group.
+    @Query(
+        "SELECT MAX(lineNumber) FROM peer_seen_records " +
+            "WHERE raceGroupId = :raceGroupId AND mode = :mode AND originDeviceId = :originDeviceId",
+    )
+    suspend fun getLastMergedLineNumberInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long?
+
+    @Query(
+        "SELECT MAX(lineNumber) FROM peer_seen_records " +
+            "WHERE raceGroupId = :raceGroupId AND mode = :mode AND originDeviceId = :originDeviceId " +
+            "AND action IN ('CountSeen', 'CountEjected', 'CountUnejected')",
+    )
+    suspend fun getLastMergedCountStatusLineNumberInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long?
+
+    // The actual rows to relay for one specific third-party origin, past whatever cursor the
+    // connection partner already reported for it (0 — "send everything" — if it never has).
+    // Unfiltered by action; a count-status-only caller narrows this itself in Kotlin, the same
+    // way CountModeRepository's own local-side equivalent (countRelevantRows) does, rather than a
+    // third near-duplicate SQL query.
+    @Query(
+        "SELECT * FROM peer_seen_records WHERE raceGroupId = :raceGroupId AND mode = :mode " +
+            "AND originDeviceId = :originDeviceId AND lineNumber > :sinceLineNumber ORDER BY lineNumber",
+    )
+    suspend fun getForOriginSince(raceGroupId: String, mode: HistoryMode, originDeviceId: String, sinceLineNumber: Long): List<PeerSeenRecordEntity>
+
     // Count Mode peer-sync's own cursor, scoped to just the three actions it actually merges
     // off CountModeRepository.countStatusEventsSince (COUNT_SEEN/COUNT_EJECTED/COUNT_UNEJECTED)
     // — deliberately a SEPARATE query from getLastMergedLineNumber above, not an extra WHERE

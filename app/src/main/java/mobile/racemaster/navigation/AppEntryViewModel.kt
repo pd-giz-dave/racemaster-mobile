@@ -6,20 +6,17 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import mobile.racemaster.data.repository.RaceRepository
-import mobile.racemaster.data.settings.AppMode
 import mobile.racemaster.data.settings.SettingsRepository
 import mobile.racemaster.di.appContainer
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 sealed interface StartDestinationState {
     data object Loading : StartDestinationState
-    data class Ready(val mode: AppMode?) : StartDestinationState
+    data object Ready : StartDestinationState
 }
 
 class AppEntryViewModel(
@@ -46,7 +43,7 @@ class AppEntryViewModel(
         if (raceMissing || modeWithNoRace) {
             settingsRepository.clearStaleSessionState()
         }
-        emitAll(settingsRepository.appMode.map { mode -> StartDestinationState.Ready(mode) as StartDestinationState })
+        emit(StartDestinationState.Ready)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StartDestinationState.Loading)
 
     companion object {

@@ -18,8 +18,9 @@ class MuleGattProfileTest {
 
     @Test
     fun roundTripsAnOrdinaryNameAndCounter() {
-        // "fox" is 3 bytes — within ADVERTISED_NAME_MAX_BYTES (5), so this round-trips
-        // untruncated; truncation itself is covered by the tests below.
+        // "fox" is 3 bytes — exactly ADVERTISED_NAME_MAX_BYTES (3), and not a two-word hyphenated
+        // name, so abbreviateDeviceName leaves it alone and it round-trips untruncated;
+        // truncation itself is covered by the tests below.
         val encoded = MuleGattProfile.encodeAdvertisedIdentity(
             lastLineNumber = 42L, deviceId = "device-a", deviceName = "fox",
         )
@@ -154,13 +155,72 @@ class MuleGattProfileTest {
     fun decodeReturnsNullWhenDeclaredNameLengthExceedsWhatsActuallyThere() {
         val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "name")
         // Corrupt the nameLen byte (right after
-        // magic+version+mode+counter+shortDeviceId+groupRaceId+locationCode) to claim more
-        // bytes than actually follow.
+        // magic+version+mode+counter+shortDeviceId+groupRaceId+locationCode+pickHint) to claim
+        // more bytes than actually follow.
         val nameLenIndex = MuleGattProfile.ADVERTISING_MAGIC.size + 1 + 1 + 4 +
-            MuleGattProfile.SHORT_DEVICE_ID_BYTES + MuleGattProfile.GROUP_RACE_ID_BYTES + 1
+            MuleGattProfile.SHORT_DEVICE_ID_BYTES + MuleGattProfile.GROUP_RACE_ID_BYTES + 1 +
+            MuleGattProfile.PICK_HINT_BYTES
         encoded[nameLenIndex] = 100
 
         assertNull(MuleGattProfile.decodeAdvertisedIdentity(encoded))
+    }
+
+    @Test
+    fun abbreviatesATwoWordHyphenatedNameInsteadOfPlainPrefixTruncation() {
+        // first+last letter of the first word, plus first letter of the second — spreads the
+        // 3-byte budget across both words rather than collapsing onto a shared prefix.
+        val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "mighty-bunting")
+
+        val decoded = MuleGattProfile.decodeAdvertisedIdentity(encoded)
+
+        assertEquals("myb", decoded!!.deviceName)
+    }
+
+    @Test
+    fun abbreviationDistinguishesNamesAPlainPrefixWouldCollapseTogether() {
+        val mightyBunting = MuleGattProfile.decodeAdvertisedIdentity(
+            MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "mighty-bunting"),
+        )!!
+        val mightyFalcon = MuleGattProfile.decodeAdvertisedIdentity(
+            MuleGattProfile.encodeAdvertisedIdentity(1L, "device-b", "mighty-falcon"),
+        )!!
+
+        assertTrue(mightyBunting.deviceName != mightyFalcon.deviceName)
+    }
+
+    @Test
+    fun abbreviationFallsBackToPlainTruncationForANameThatIsNotTwoHyphenatedWords() {
+        // No hyphen at all — nothing for abbreviateDeviceName to split on, so the caller's own
+        // byte-budget loop just truncates from the end as before.
+        val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "swiftly")
+
+        val decoded = MuleGattProfile.decodeAdvertisedIdentity(encoded)
+
+        assertEquals("swi", decoded!!.deviceName)
+    }
+
+    // pickHint — the broadcast stand-in for a GATT-read pick (see its own doc for why this
+    // replaces startPairingDiscoveryLoop's old connect-based exchange).
+
+    @Test
+    fun pickHintDefaultsToZeroWhenNoPickIsGiven() {
+        val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "cat")
+
+        val decoded = MuleGattProfile.decodeAdvertisedIdentity(encoded)
+
+        assertEquals(0.toShort(), decoded!!.pickHint)
+    }
+
+    @Test
+    fun pickHintRoundTripsATruncatedOwnPick() {
+        val pickedId = MuleGattProfile.shortDeviceId("device-b")
+        val encoded = MuleGattProfile.encodeAdvertisedIdentity(
+            1L, "device-a", "cat", ownPickedShortDeviceId = pickedId,
+        )
+
+        val decoded = MuleGattProfile.decodeAdvertisedIdentity(encoded)
+
+        assertEquals(MuleGattProfile.pickHint(pickedId), decoded!!.pickHint)
     }
 
     @Test
@@ -203,13 +263,13 @@ class MuleGattProfileTest {
     @Test
     fun roundTripsEachModeAlongsideNameAndCounter() {
         for (mode in AppMode.entries) {
-            // "Phone" is 5 bytes — exactly ADVERTISED_NAME_MAX_BYTES, so this round-trips
-            // untruncated.
-            val encoded = MuleGattProfile.encodeAdvertisedIdentity(7L, "device-a", "Phone", mode)
+            // "Cat" is 3 bytes — exactly ADVERTISED_NAME_MAX_BYTES, and not a two-word hyphenated
+            // name, so this round-trips untruncated.
+            val encoded = MuleGattProfile.encodeAdvertisedIdentity(7L, "device-a", "Cat", mode)
             val decoded = MuleGattProfile.decodeAdvertisedIdentity(encoded)
 
             assertEquals(
-                MuleGattProfile.AdvertisedIdentity(7L, MuleGattProfile.shortDeviceId("device-a"), "Phone", mode),
+                MuleGattProfile.AdvertisedIdentity(7L, MuleGattProfile.shortDeviceId("device-a"), "Cat", mode),
                 decoded,
             )
         }
@@ -217,17 +277,17 @@ class MuleGattProfileTest {
 
     @Test
     fun omittingModeEncodesAndDecodesAsNull() {
-        val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "name")
+        val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "cat")
 
         assertEquals(
-            MuleGattProfile.AdvertisedIdentity(1L, MuleGattProfile.shortDeviceId("device-a"), "name", null),
+            MuleGattProfile.AdvertisedIdentity(1L, MuleGattProfile.shortDeviceId("device-a"), "cat", null),
             MuleGattProfile.decodeAdvertisedIdentity(encoded),
         )
     }
 
     @Test
     fun decodeTreatsAnUnrecognizedModeByteAsNullRatherThanFailingTheWholePayload() {
-        val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "name", AppMode.TIME)
+        val encoded = MuleGattProfile.encodeAdvertisedIdentity(1L, "device-a", "cat", AppMode.TIME)
         // Corrupt the mode byte (right after magic+version) to a value no build has ever used —
         // simulates a newer build's mode reaching an older decoder. Must still decode
         // everything else fine, not reject the whole payload the way an unrecognized
@@ -236,7 +296,7 @@ class MuleGattProfileTest {
         encoded[modeIndex] = 99
 
         assertEquals(
-            MuleGattProfile.AdvertisedIdentity(1L, MuleGattProfile.shortDeviceId("device-a"), "name", null),
+            MuleGattProfile.AdvertisedIdentity(1L, MuleGattProfile.shortDeviceId("device-a"), "cat", null),
             MuleGattProfile.decodeAdvertisedIdentity(encoded),
         )
     }

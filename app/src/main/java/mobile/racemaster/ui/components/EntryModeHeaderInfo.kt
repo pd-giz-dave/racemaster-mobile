@@ -21,6 +21,7 @@ import mobile.racemaster.util.formatBibsExpectedText
 fun EntryModeHeaderInfo(
     deviceName: String?,
     nearbyPeerNames: List<String> = emptyList(),
+    pairedPeerNames: List<String> = emptyList(),
     raceLabel: String,
     raceLocation: String,
     nextSplitNumber: Int,
@@ -47,6 +48,7 @@ fun EntryModeHeaderInfo(
     RaceProgressSummary(
         deviceName = deviceName,
         nearbyPeerNames = nearbyPeerNames,
+        pairedPeerNames = pairedPeerNames,
         raceLabel = raceLabel,
         raceLocation = raceLocation,
         nextSplitNumber = nextSplitNumber,

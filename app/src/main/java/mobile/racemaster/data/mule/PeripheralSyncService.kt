@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -192,10 +193,43 @@ class PeripheralSyncService : Service() {
 
     // Mule Mode peer-sync feature, Phase 3 — mirrors MulePullClient's own scan-mode switch (see
     // its setLowLatencyScanning doc) on the advertising side: BALANCED by default, switched to
-    // LOW_LATENCY while observeSameGroupPeerNearby below sees a same-group peer nearby. Read
-    // fresh by startAdvertisingAttempt on every (re)start, same as currentMode/muleSyncEnabled.
+    // LOW_LATENCY while a same-group peer is nearby OR a mode screen is actively hunting for one
+    // at all (see recomputeLowLatencyAdvertising below), to speed up first-detection itself
+    // rather than only post-match tracking. A live session chasing a real "not detecting nearby
+    // peers" report mistakenly attributed it to exactly this and reverted it to the narrower
+    // "nearby only" trigger; confirmed on-device afterward (ble-connection-log.txt — see
+    // BleConnectionLog's own doc) that pairing actually completes fine with this widened
+    // trigger, so this reverts back to it — the real fault that day was a stuck BLE/software
+    // state from a long-running process, not this. Set by recomputeLowLatencyAdvertising below.
+    // Read fresh by startAdvertisingAttempt on every (re)start, same as currentMode/muleSyncEnabled.
     @Volatile
     private var lowLatencyAdvertising: Boolean = false
+
+    // Raw input to recomputeLowLatencyAdvertising — see that function's own doc.
+    @Volatile
+    private var sameGroupPeerNearby: Boolean = false
+
+    // Same-mode peer-sync feature follow-up (TODO.md: a phone that exited its mode screen via
+    // Home/Back — settingsRepository.appMode/activeRaceId deliberately left untouched, so this
+    // service kept advertising the identical group identity — kept showing up as a pairing
+    // CANDIDATE in every other nearby device's own picker, confirmed live as a real bug).
+    // Mirrors PeerSyncEngine.setActive's own "is some mode screen actually driving peer sync"
+    // signal; see buildScanResponseData's own doc for how this blanks the advertised group
+    // identity, not just this device's own pick-making (which PeerSyncEngine.setActive already
+    // handled on its own). Defaults false, mirroring PeerSyncEngine.screenActive's own false
+    // default — confirmed live as a second instance of the exact same bug: a phone sitting on
+    // Mode Picker, having never opened Count/Bibs Mode this app session (so neither this nor the
+    // engine's own screenActiveFlow had ever been told otherwise), has a `true` default meant it
+    // kept broadcasting its persisted race/mode identity as a normal pairing candidate to every
+    // other nearby phone despite no mode screen ever having been open on it at all.
+    @Volatile
+    private var peerSyncScreenActive: Boolean = false
+
+    // Whether PeerSyncEngine currently reports an actually-confirmed (mutual) partner — see
+    // recomputeSuppression's own doc for why suppression is gated on this specifically, not
+    // merely sameGroupPeerNearby/peerSyncScreenActive.
+    @Volatile
+    private var isPaired: Boolean = false
 
     @Volatile
     private var servingState = ServingState()
@@ -391,6 +425,8 @@ class PeripheralSyncService : Service() {
         observeRaceStaleAfterDays()
         observeAdvertisingWarning()
         observeSameGroupPeerNearby()
+        observePeerSyncScreenActive()
+        observeOwnPickAndConfirmedPartner()
         startTxActorLoop()
         startAdvertisingRetryLoop()
         startChunkWatchdogLoop()
@@ -464,13 +500,101 @@ class PeripheralSyncService : Service() {
     private fun observeSameGroupPeerNearby() {
         serviceScope.launch {
             container.peerSyncEngine.hasSameGroupPeerNearby.collect { nearby ->
-                if (nearby != lowLatencyAdvertising) {
-                    Log.i(TAG, "Same-group peer nearby observed: $nearby (was $lowLatencyAdvertising)")
-                    lowLatencyAdvertising = nearby
+                sameGroupPeerNearby = nearby
+                recomputeLowLatencyAdvertising()
+                recomputeSuppression()
+            }
+        }
+    }
+
+    // See peerSyncScreenActive's own doc for the identity-blanking half of what this drives.
+    // Also feeds recomputeLowLatencyAdvertising/recomputeSuppression below (the other two
+    // halves). Mirrors observeSameGroupPeerNearby's shape — collected rather than read once,
+    // since a mode screen can open/exit any number of times for the whole duration this
+    // long-running service is up.
+    private fun observePeerSyncScreenActive() {
+        serviceScope.launch {
+            container.peerSyncEngine.screenActive.collect { active ->
+                if (active != peerSyncScreenActive) {
+                    Log.i(TAG, "Peer-sync screen active observed: $active (was $peerSyncScreenActive)")
+                    peerSyncScreenActive = active
                     txChannel.trySend(TxCommand.IdentityChanged)
                 }
-                txChannel.trySend(TxCommand.SuppressionChanged(nearby))
+                recomputeLowLatencyAdvertising()
+                recomputeSuppression()
             }
+        }
+    }
+
+    // Confirmed live as a real bug, twice over: suppression used to key purely off
+    // sameGroupPeerNearby, whose whole point (see AdvertisingRefreshCoalescer's own doc) is
+    // protecting a device's BLE address from churning while startPullLoop's own fast, repeated
+    // GATT connect to a CONFIRMED partner depends on reaching the same target. First bug: once
+    // this device goes inactive (Stop/Home/Back), there's no connect left to protect, and a
+    // same-group peer is almost always still nearby in the field (several phones at one pen), so
+    // the "go blank my now-stale identity" refresh observePeerSyncScreenActive asks for was
+    // getting suppressed indefinitely — a phone sitting on Mode Picker for 6+ minutes after Stop,
+    // still broadcasting its pre-stop race/location identity the whole time. Second bug (gating
+    // on peerSyncScreenActive alone didn't yet fix this one): with pickHint added to the
+    // broadcast (see its own doc — pairing-discovery no longer needs a GATT connect at all, only
+    // the post-pairing sync still does), sameGroupPeerNearby and peerSyncScreenActive are BOTH
+    // already true the instant two phones first auto-pick each other — exactly suppressing the
+    // very refresh needed to broadcast that first pick. Gating on isPaired too means suppression
+    // only ever actually kicks in once there is a real connect to protect, letting every pick
+    // change broadcast immediately during the brief Undecided negotiation.
+    private fun recomputeSuppression() {
+        txChannel.trySend(TxCommand.SuppressionChanged(sameGroupPeerNearby && peerSyncScreenActive && isPaired))
+    }
+
+    // The last ownPick value this device has actually sent an IdentityChanged for — see
+    // observeOwnPickAndConfirmedPartner's own doc for why this is tracked explicitly rather than
+    // just reacting to every ownPick emission as a "changed" signal.
+    @Volatile
+    private var lastSeenOwnPick: Long? = null
+
+    // Confirmed live as a real, repeatable bug: observing PeerSyncEngine.ownPick and
+    // PeerSyncEngine.confirmedPartnerId as two SEPARATE collect loops (as this used to be split)
+    // raced against each other whenever a pick is confirmed Paired — both values change in the
+    // very same PeerSyncEngine detection tick, but two independently-scheduled coroutines give no
+    // guarantee which one's own collect{} body runs first. When isPaired's own SuppressionChanged
+    // happened to land in the actor loop's queue before ownPick's own IdentityChanged for that
+    // exact same transition, the broadcast froze showing the pre-pick pickHint (0 — "no pick")
+    // forever: once suppressed, AdvertisingRefreshCoalescer.nextCheckDelayMillis never fires
+    // again regardless of how long something's been pending, and nothing else was ever going to
+    // flip isPaired back to false to release it. The OTHER side's scanner then sees this device's
+    // own broadcast perpetually reporting no pick, so it can never confirm mutual pairing either
+    // — confirmed live: one side reached Paired and stayed there, the other sat at Undecided for
+    // 18+ minutes straight despite its own scanner correctly detecting the first side the whole
+    // time (ble-connection-log.txt's own "pairing outcome changed" trace on each side, compared
+    // side by side, is what actually caught this). Combining both into ONE collector fixes it
+    // structurally rather than patching around the race: both values arrive together in the same
+    // tuple, so sending IdentityChanged (if ownPick actually changed since last time) before
+    // recomputeSuppression is now guaranteed in program order, not a race between two schedulers.
+    private fun observeOwnPickAndConfirmedPartner() {
+        serviceScope.launch {
+            container.peerSyncEngine.ownPick.combine(container.peerSyncEngine.confirmedPartnerId) { ownPick, confirmedPartnerId ->
+                ownPick to confirmedPartnerId
+            }.collect { (ownPick, confirmedPartnerId) ->
+                if (ownPick != lastSeenOwnPick) {
+                    lastSeenOwnPick = ownPick
+                    txChannel.trySend(TxCommand.IdentityChanged)
+                }
+                isPaired = confirmedPartnerId != null
+                recomputeSuppression()
+            }
+        }
+    }
+
+    // See lowLatencyAdvertising's own doc for why both inputs (not just sameGroupPeerNearby)
+    // drive it. Sends IdentityChanged itself (lowLatencyAdvertising affects the next
+    // startAdvertisingAttempt's AdvertiseSettings) — separate from observePeerSyncScreenActive's
+    // own IdentityChanged send above, which is for the identity-blanking change, not this.
+    private fun recomputeLowLatencyAdvertising() {
+        val wantsLowLatency = sameGroupPeerNearby || peerSyncScreenActive
+        if (wantsLowLatency != lowLatencyAdvertising) {
+            Log.i(TAG, "Low-latency advertising: $wantsLowLatency (was $lowLatencyAdvertising)")
+            lowLatencyAdvertising = wantsLowLatency
+            txChannel.trySend(TxCommand.IdentityChanged)
         }
     }
 
@@ -1189,9 +1313,24 @@ class PeripheralSyncService : Service() {
             return null
         }
         val name = if (advertisingAttempt == 0) deviceName else ""
+        // peerSyncScreenActive false: no mode screen is actually driving this device's own
+        // peer-sync participation right now (PeerSyncEngine.setActive(false) — e.g. the operator
+        // left via Home/Back, leaving the race's mode itself untouched/resumable). Blanking
+        // raceLabel/location here (NOT currentMode/lastLineNumber, which other consumers of this
+        // same advertisement — e.g. the web app's own mode-filtered device picker — still need
+        // unconditionally) makes encodeAdvertisedIdentity emit groupRaceId=0, which
+        // PeerGroupDetector.groupKeyOf/sameGroupPeerKeys already treat as "no real group, never
+        // matched" (an existing, already-safe convention — see that function's own doc) — so
+        // every OTHER nearby device's own peer-sync scan simply stops matching this device at
+        // all, exactly like PeerSyncEngine.setActive(false) already stopped this device's own
+        // auto-pick from matching anyone. No new wire field/ADVERTISING_FORMAT_VERSION bump
+        // needed.
+        val raceLabel = if (peerSyncScreenActive) servingState.raceLabel else ""
+        val location = if (peerSyncScreenActive) servingState.location else ""
         val payload = MuleGattProfile.encodeAdvertisedIdentity(
             servingState.lastLineNumber, deviceId, name, currentMode,
-            raceLabel = servingState.raceLabel, location = servingState.location,
+            raceLabel = raceLabel, location = location,
+            ownPickedShortDeviceId = container.peerSyncEngine.ownPickedPeerId,
         )
         // Temporary/diagnostic — added while tracking down the web app's mode-filtered picker
         // finding nothing. Hex-dumped so it can be compared byte-for-byte against mule-ble.js's
@@ -1583,16 +1722,38 @@ class PeripheralSyncService : Service() {
                         return
                     }
                     peerHelloByAddress[device.address] = hello
+                    // See PeerSyncEngine.recordFullDeviceName's own doc — this is the peripheral
+                    // side's only way to ever learn who just connected to it, so it's captured
+                    // unconditionally here rather than only if mergePeerPushPayload later finds
+                    // new records to merge (the common case has none).
+                    container.peerSyncEngine.recordFullDeviceName(MuleGattProfile.shortDeviceId(hello.deviceId), hello.deviceName)
                     // The PEER_SINCE read that follows this write (see MulePullClient.exchangePeerData's
                     // own ordering) needs peerSinceByAddress already populated — deferring this
                     // write's own GATT response until that's done (same shape as the ACK branch's
                     // own wait-for-markSynced-before-responding above) is what guarantees that,
                     // since the dialing side's WithResponse write doesn't return until this fires.
                     serviceScope.launch {
+                        // See PeerSyncRepository.knownOriginCursors' own doc — groupKey uses the
+                        // same bucket-#2 (no-arg) mapping PeerSyncEngine.computeOwnContextFlow's
+                        // own doc explains, mode the location-aware bucket-#1 one, exactly
+                        // mirroring mergePeerPushPayload's own pair of calls below.
+                        val appMode = currentMode
+                        val mode = appMode?.toHistoryMode(servingState.location)
+                        val groupKey = appMode?.let { container.peerGroupDetector.ownGroupKey(servingState.raceLabel, servingState.location, it.toHistoryMode()) }
                         val since = runCatching {
                             PeerSince(
                                 sinceLineNumber = container.peerSyncRepository.lastMergedLineNumber(hello.deviceId),
                                 sinceCountStatusLineNumber = container.peerSyncRepository.lastMergedCountStatusLineNumber(hello.deviceId),
+                                sinceByOrigin = if (groupKey != null && mode != null) {
+                                    container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = false)
+                                } else {
+                                    emptyMap()
+                                },
+                                sinceCountStatusByOrigin = if (groupKey != null && mode != null) {
+                                    container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = true)
+                                } else {
+                                    emptyMap()
+                                },
                             )
                         }.getOrDefault(PeerSince(0, 0))
                         peerSinceByAddress[device.address] = since
@@ -1606,13 +1767,10 @@ class PeripheralSyncService : Service() {
                         // mode/group (see PeerHello's own doc), so this device's own currentMode is
                         // the right source rather than anything carried on the wire.
                         runCatching {
-                            val countStatusOnly = currentMode?.toHistoryMode(servingState.location) == HistoryMode.COUNT
+                            val countStatusOnly = mode == HistoryMode.COUNT
                             val sinceLineNumber = if (countStatusOnly) hello.sinceCountStatusLineNumber else hello.sinceLineNumber
-                            val payload = if (countStatusOnly) {
-                                computeCountStatusEventsPayload(sinceLineNumber, null)
-                            } else {
-                                computeRecordsPayload(sinceLineNumber, null)
-                            }
+                            val sinceByOrigin = if (countStatusOnly) hello.sinceCountStatusByOrigin else hello.sinceByOrigin
+                            val payload = computePeerPullPayload(countStatusOnly, sinceLineNumber, groupKey, mode, hello.deviceId, sinceByOrigin)
                             if (payload != null) sendPeerPullData(device, payload)
                         }.onFailure { Log.e(TAG, "peer pull-data payload computation failed for ${device.address}", it) }
                     }
@@ -1873,6 +2031,40 @@ class PeripheralSyncService : Service() {
         return json.encodeToString(records)
     }
 
+    // Same-mode peer-sync's own pull-direction payload (PEER_HELLO_CHARACTERISTIC_UUID's own
+    // write handler above) — this device's own local records (same two queries as
+    // computeRecordsPayload/computeCountStatusEventsPayload) PLUS anything it has separately
+    // merged from a THIRD device that [excludeOriginDeviceId] (always the connecting central)
+    // hasn't already told it it has (via [sinceByOrigin]) — see
+    // PeerSyncRepository.relayedRecordsSince's own doc for why. Deliberately its own function
+    // rather than extending the two general ones above: those also serve the ordinary CONTROL
+    // branch's Mule relay pull (a wholly different, unrelated feature — see PeerSyncRepository's
+    // own class doc), which must never pick up this relay behavior.
+    private suspend fun computePeerPullPayload(
+        countStatusOnly: Boolean,
+        sinceLineNumber: Long,
+        groupKey: String?,
+        mode: HistoryMode?,
+        excludeOriginDeviceId: String,
+        sinceByOrigin: Map<String, Long>,
+    ): String? {
+        val raceId = servingState.raceId ?: return null
+        val race = container.raceRepository.getRace(raceId)
+        val local = if (countStatusOnly) {
+            container.countModeRepository.countStatusEventsSince(raceId, sinceLineNumber, null)
+                .map { row -> row.toSyncRecord(race?.timeModeStartedAtMillis) }
+        } else {
+            container.raceRepository.getHistorySinceLineNumber(raceId, sinceLineNumber)
+                .map { row -> row.toSyncRecord(race?.timeModeStartedAtMillis) }
+        }
+        val relayed = if (groupKey != null && mode != null) {
+            container.peerSyncRepository.relayedRecordsSince(groupKey, mode, excludeOriginDeviceId, countStatusOnly, sinceByOrigin)
+        } else {
+            emptyList()
+        }
+        return json.encodeToString(local + relayed)
+    }
+
     // Answers a mule-to-mule relay pull request — the pulled-inbox equivalent of
     // computeRecordsPayload above, for a RelayManifestEntry this device is holding on another,
     // genuinely different device's behalf rather than its own race. Deliberately does not
@@ -1923,7 +2115,8 @@ class PeripheralSyncService : Service() {
         val records: List<SyncRecord> = if (payloadJson.isBlank()) emptyList() else json.decodeFromString(payloadJson)
         if (records.isEmpty()) return
         val groupKey = container.peerGroupDetector.ownGroupKey(servingState.raceLabel, servingState.location, appMode.toHistoryMode())
-        container.peerSyncRepository.mergeRecords(groupKey, mode, hello.deviceId, hello.deviceName, records)
+        val ownDeviceId = container.settingsRepository.getOrCreateDeviceId()
+        container.peerSyncRepository.mergeRecords(groupKey, mode, hello.deviceId, hello.deviceName, ownDeviceId, records)
     }
 
     // Peer-sync's own mirror of sendChunked/sendNextChunk below, for

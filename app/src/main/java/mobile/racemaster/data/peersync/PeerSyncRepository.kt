@@ -51,8 +51,17 @@ class PeerSyncRepository(
     suspend fun lastMergedCountStatusLineNumber(originDeviceId: String): Long =
         peerSeenRecordDao.getLastMergedCountStatusLineNumber(originDeviceId) ?: 0L
 
-    /** Merges a batch of a peer's own [SyncRecord]s, already known (by [PeerSyncEngine], via
-     *  [PeerGroupDetector.groupKeyOf]) to belong to [raceGroupId] — see [groupKey].
+    /** Merges a batch of [SyncRecord]s received from [senderDeviceId]/[senderDeviceName] over one
+     *  connection, already known (by [PeerSyncEngine], via [PeerGroupDetector.groupKeyOf]) to
+     *  belong to [raceGroupId] — see [groupKey]. Each record's own real author is
+     *  [SyncRecord.originDeviceId]/[originDeviceName] when present (a relayed record — see that
+     *  field's own doc for the mesh gap this exists to close: a phone used to only ever forward
+     *  its own directly-authored actions to a new partner, never what it had separately learned
+     *  from a previous one), falling back to the sender itself when absent (an ordinary,
+     *  directly-authored record — every record, before these fields existed). A record whose real
+     *  origin turns out to be [ownDeviceId] itself (this device's own data, relayed back to it by
+     *  some other path) is dropped rather than merged — it's already in this device's own local
+     *  history, and merging it here would just fabricate a self-referencing "peer".
      *  [SyncRecord.bibNumber] already carries the Bibs/Finish dedup key as a real field;
      *  [extractBeaconNumber] below additionally parses Count Mode's own "beacon=N ..." convention
      *  out of `note` (see [mobile.racemaster.data.repository.CountModeRepository.parseBeaconCount],
@@ -63,12 +72,16 @@ class PeerSyncRepository(
     suspend fun mergeRecords(
         raceGroupId: String,
         mode: HistoryMode,
-        originDeviceId: String,
-        originDeviceName: String,
+        senderDeviceId: String,
+        senderDeviceName: String,
+        ownDeviceId: String,
         records: List<SyncRecord>,
     ) {
         if (records.isEmpty()) return
-        val rows = records.map { record ->
+        val rows = records.mapNotNull { record ->
+            val originDeviceId = record.originDeviceId ?: senderDeviceId
+            if (originDeviceId == ownDeviceId) return@mapNotNull null
+            val originDeviceName = record.originDeviceName?.takeIf { it.isNotBlank() } ?: senderDeviceName
             PeerSeenRecordEntity(
                 raceGroupId = raceGroupId,
                 mode = mode,
@@ -83,8 +96,71 @@ class PeerSyncRepository(
                 timestampMillis = record.timestampMillis,
             )
         }
+        if (rows.isEmpty()) return
         peerSeenRecordDao.insertAll(rows)
     }
+
+    /** Every origin this device could relay to [excludeOriginDeviceId] (always the device on the
+     *  other end of whichever connection this is being computed for) within [raceGroupId]/[mode]
+     *  — see [PeerSeenRecordDao.getRelayableOrigins]'s own doc. */
+    suspend fun relayableOrigins(raceGroupId: String, mode: HistoryMode, excludeOriginDeviceId: String): List<String> =
+        peerSeenRecordDao.getRelayableOrigins(raceGroupId, mode, excludeOriginDeviceId)
+
+    /** This device's own per-origin cursors to report to a connection partner (as
+     *  [mobile.racemaster.data.mule.PeerHello.sinceByOrigin]/
+     *  [mobile.racemaster.data.mule.PeerSince.sinceByOrigin]) — one entry per [relayableOrigins]
+     *  result, each the highest lineNumber already merged from that origin within this
+     *  group/mode. Lets the partner's own relay of any of these origins send only what's
+     *  genuinely new. */
+    suspend fun knownOriginCursors(
+        raceGroupId: String,
+        mode: HistoryMode,
+        excludeOriginDeviceId: String,
+        countStatusOnly: Boolean,
+    ): Map<String, Long> =
+        relayableOrigins(raceGroupId, mode, excludeOriginDeviceId).associateWith { originId ->
+            if (countStatusOnly) {
+                peerSeenRecordDao.getLastMergedCountStatusLineNumberInGroup(raceGroupId, mode, originId) ?: 0L
+            } else {
+                peerSeenRecordDao.getLastMergedLineNumberInGroup(raceGroupId, mode, originId) ?: 0L
+            }
+        }
+
+    /** Everything this device has already merged (peer-sync only, never this device's own local
+     *  history — see [PeerSyncEngine.pullFromPeerIfNeeded]'s own `myRecordsSince` for that half)
+     *  from a THIRD origin — never [excludeOriginDeviceId] itself — newer than each such origin's
+     *  own cursor in [sinceByOrigin] (0 if absent, meaning "relay everything this device
+     *  holds"). This is what lets knowledge propagate transitively through the mesh as pairs
+     *  rotate — confirmed live as a real gap: two phones' own Count Mode "seen/ejected" lists
+     *  staying out of sync after a three-way pairing handoff, because neither side ever relayed
+     *  what it had learned from the phone that was no longer in range. [excludeOriginDeviceId] is
+     *  always the device on the other end of this specific connection: relaying its own data
+     *  straight back to it is a harmless but wasteful echo, skipped here rather than merely
+     *  relying on its own cursor to suppress it. */
+    suspend fun relayedRecordsSince(
+        raceGroupId: String,
+        mode: HistoryMode,
+        excludeOriginDeviceId: String,
+        countStatusOnly: Boolean,
+        sinceByOrigin: Map<String, Long>,
+    ): List<SyncRecord> =
+        relayableOrigins(raceGroupId, mode, excludeOriginDeviceId).flatMap { originId ->
+            val rows = peerSeenRecordDao.getForOriginSince(raceGroupId, mode, originId, sinceByOrigin[originId] ?: 0L)
+            val filtered = if (countStatusOnly) rows.filter { it.action in COUNT_STATUS_ACTIONS } else rows
+            filtered.map { row ->
+                SyncRecord(
+                    action = row.action,
+                    bibNumber = row.bibNumber,
+                    splitTime = null,
+                    splitNumber = row.splitNumber,
+                    lineNumber = row.lineNumber,
+                    note = row.note,
+                    timestampMillis = row.timestampMillis,
+                    originDeviceId = row.originDeviceId,
+                    originDeviceName = row.originDeviceName,
+                )
+            }
+        }
 
     /** Every beacon any peer in [raceGroupId]/[mode] has reported seen — the peer half of Count
      *  Mode's union view (see [mobile.racemaster.data.repository.CountModeRepository]'s own
@@ -149,5 +225,10 @@ class PeerSyncRepository(
 
         private fun extractBeaconNumber(note: String?): Int? =
             note?.let { BEACON_NOTE_PATTERN.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+
+        // Mirrors PeerSeenRecordDao.getLastMergedCountStatusLineNumber's own action-string set —
+        // see that query's own doc for why these must be these exact wire strings, not
+        // HistoryAction's own .name spelling.
+        private val COUNT_STATUS_ACTIONS = setOf("CountSeen", "CountEjected", "CountUnejected")
     }
 }

@@ -4,11 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,7 +47,7 @@ fun RacemasterNavHost(modifier: Modifier = Modifier) {
     val appEntryViewModel: AppEntryViewModel = viewModel(factory = AppEntryViewModel.Factory)
     val startDestinationState by appEntryViewModel.startDestinationState.collectAsStateWithLifecycle()
 
-    when (val state = startDestinationState) {
+    when (startDestinationState) {
         is StartDestinationState.Loading -> {
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -66,30 +62,20 @@ fun RacemasterNavHost(modifier: Modifier = Modifier) {
             // start, and the OS kicking the user to the home/lock screen when a race stops).
             // Exiting mid-race is now just relying on the operator's own discipline.
             //
-            // The mode picker is always the actual navigation root (not whichever mode was
-            // last active) so that back-press from any mode screen has somewhere to land —
-            // if a mode is already active, a one-time LaunchedEffect immediately forwards
-            // into it instead, leaving the picker underneath on the back stack.
-            var hasAutoForwarded by rememberSaveable { mutableStateOf(false) }
-
+            // The mode picker is always the actual navigation root AND always where a cold app
+            // launch actually lands, even when a mode is already active for the current race —
+            // this used to auto-forward straight into that mode via a one-time LaunchedEffect,
+            // but that made every phone's app launch itself the moment of re-entering peer
+            // sync's pairing negotiation, including the moment it opens. Confirmed live as a
+            // real bug when several phones happened to launch at close to the same time (e.g.
+            // right after setting up a race): a multi-way pairing tie that the peer-sync mesh
+            // can't always resolve cleanly, since nothing ties phones' launch timing together
+            // closely enough to avoid being a toss-up which 2 (if any) end up paired. The
+            // operator tapping the picker's own "Start <mode>" button — inherently a deliberate,
+            // one-at-a-time action, not a coincidence of several phones' launches — doesn't have
+            // that problem in practice.
             NavHost(navController = navController, startDestination = Routes.MODE_PICKER, modifier = modifier) {
                 composable(Routes.MODE_PICKER) {
-                    LaunchedEffect(Unit) {
-                        // The one-shot opportunity is spent the first time this runs at all —
-                        // not only when state.mode happened to be non-null that first time.
-                        // On a genuinely fresh install (no mode ever selected yet), the very
-                        // first composition sees state.mode == null; setting the flag only
-                        // inside the navigate branch left it unconsumed, so the *next* time
-                        // Mode Picker was reached (e.g. pressing "Mode" from Time/Bibs Mode
-                        // after the operator had since picked one) this fired for the first
-                        // time then instead, immediately forwarding right back into the mode
-                        // just being left — needing a second press to actually land here
-                        // (confirmed in the field, fresh-install only).
-                        if (!hasAutoForwarded) {
-                            hasAutoForwarded = true
-                            state.mode?.let { navController.navigate(it.toRoute()) }
-                        }
-                    }
                     ModePickerScreen(
                         onModeSelected = { mode ->
                             navController.navigate(mode.toRoute()) {
