@@ -94,6 +94,7 @@ class PeerSyncRepository(
                 splitNumber = record.splitNumber,
                 note = record.note,
                 timestampMillis = record.timestampMillis,
+                syncedAtMillis = record.syncedAtMillis,
             )
         }
         if (rows.isEmpty()) return
@@ -158,6 +159,7 @@ class PeerSyncRepository(
                     timestampMillis = row.timestampMillis,
                     originDeviceId = row.originDeviceId,
                     originDeviceName = row.originDeviceName,
+                    syncedAtMillis = row.syncedAtMillis,
                 )
             }
         }

@@ -64,6 +64,7 @@ fun HistoryLineEntity.toSyncRecord(raceStartedAtMillis: Long?): SyncRecord {
         refLineNumber = refLineNumber,
         note = note,
         timestampMillis = timestampMillis,
+        syncedAtMillis = syncedAtMillis,
     )
 }
 

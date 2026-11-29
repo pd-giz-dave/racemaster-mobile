@@ -55,4 +55,9 @@ data class PeerSeenRecordEntity(
     val splitNumber: Int? = null,
     val note: String? = null,
     val timestampMillis: Long,
+    // Carried straight through from SyncRecord.syncedAtMillis — see that field's own doc. Lets
+    // CountModeViewModel.recomputeOutstanding colour a peer-sourced Ejected/Seen row the same
+    // red->orange->green way a local row's own HistoryLineEntity.syncedAtMillis already does,
+    // instead of defaulting to "never synced" just because this device didn't author the row.
+    val syncedAtMillis: Long? = null,
 )

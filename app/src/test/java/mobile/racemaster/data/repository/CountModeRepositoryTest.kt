@@ -4,6 +4,7 @@ import mobile.racemaster.data.db.entity.HistoryAction
 import mobile.racemaster.data.db.entity.HistoryLineEntity
 import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.PeerSeenRecordEntity
+import mobile.racemaster.data.mule.toHistoryAction
 import mobile.racemaster.data.mule.toServerAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -174,6 +175,158 @@ class CountModeRepositoryTest {
             ),
         )
         assertEquals(emptyMap<Int, CountBeaconStatus>(), status)
+    }
+
+    // latestPeerCountEventRowByBeacon — the peer-row counterpart to latestCountEventRowByBeacon,
+    // what CountModeViewModel.recomputeOutstanding falls back to for a peer-sourced row's own
+    // sync state (TODO.md: a line synced anywhere must show as such everywhere).
+
+    @Test
+    fun latestPeerCountEventRowByBeaconPicksTheLatestByTimestampNotInsertionOrder() {
+        val rows = latestPeerCountEventRowByBeacon(
+            listOf(
+                peerRow(HistoryAction.COUNT_SEEN, beaconNumber = 1, timestampMillis = 200),
+                peerRow(HistoryAction.COUNT_EJECTED, beaconNumber = 1, timestampMillis = 100),
+            ),
+        )
+        assertEquals(HistoryAction.COUNT_SEEN, rows[1]?.toHistoryAction())
+    }
+
+    @Test
+    fun latestPeerCountEventRowByBeaconIgnoresUnrelatedActions() {
+        val rows = latestPeerCountEventRowByBeacon(
+            listOf(peerRow(HistoryAction.COUNT_COMPLETE, beaconNumber = 1, timestampMillis = 100)),
+        )
+        assertEquals(emptyMap<Int, PeerSeenRecordEntity>(), rows)
+    }
+
+    @Test
+    fun latestPeerCountEventRowByBeaconCarriesSyncedAtMillisThrough() {
+        val rows = latestPeerCountEventRowByBeacon(
+            listOf(peerRow(HistoryAction.COUNT_EJECTED, beaconNumber = 1, timestampMillis = 100).copy(syncedAtMillis = 150)),
+        )
+        assertEquals(150L, rows[1]?.syncedAtMillis)
+    }
+
+    // unionSeenBeacons — TODO.md: un-ejecting "should not be re-instated from an earlier seen
+    // history line from self or any device ... it must be re-seen at a later time to be
+    // considered as seen." See its own doc for the exact field bug this closes.
+
+    @Test
+    fun aBeaconNeverEjectedStaysInTheUnionFromEitherSide() {
+        assertEquals(
+            setOf(1, 2),
+            unionSeenBeacons(localSeenBeaconNumbers = setOf(1), peerSeenBeaconNumbers = setOf(2), notYetReseenBeacons = emptySet()),
+        )
+    }
+
+    @Test
+    fun aNotYetReseenBeaconIsExcludedEvenThoughItWasOnceSeenLocally() {
+        assertEquals(
+            emptySet<Int>(),
+            unionSeenBeacons(
+                localSeenBeaconNumbers = setOf(5),
+                peerSeenBeaconNumbers = emptySet(),
+                notYetReseenBeacons = setOf(5),
+            ),
+        )
+    }
+
+    @Test
+    fun aNotYetReseenBeaconIsExcludedWhenOnlyAPeerEverSawIt() {
+        assertEquals(
+            emptySet<Int>(),
+            unionSeenBeacons(
+                localSeenBeaconNumbers = emptySet(),
+                peerSeenBeaconNumbers = setOf(805),
+                notYetReseenBeacons = setOf(805),
+            ),
+        )
+    }
+
+    @Test
+    fun aBeaconNotInNotYetReseenStaysInTheUnion() {
+        assertEquals(
+            setOf(9),
+            unionSeenBeacons(localSeenBeaconNumbers = setOf(9), peerSeenBeaconNumbers = emptySet(), notYetReseenBeacons = emptySet()),
+        )
+    }
+
+    // notYetReseenBeacons — the actual eject-vs-seen timestamp comparison unionSeenBeacons' own
+    // exclusion set comes from. See its own doc for why this, not mergedStatusByBeacon's tri-state
+    // status, is the right question: a later REDUNDANT uneject (no new eject behind it) must never
+    // outrank an already-fresher seen.
+
+    @Test
+    fun aBeaconNeverEjectedIsNotInTheResult() {
+        assertEquals(
+            emptySet<Int>(),
+            notYetReseenBeacons(
+                localRows = listOf(localRow(HistoryAction.COUNT_SEEN, beaconNumber = 1, timestampMillis = 100)),
+                peerRows = emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun aBeaconEjectedWithNoSeenSinceIsInTheResult() {
+        assertEquals(
+            setOf(5),
+            notYetReseenBeacons(
+                localRows = listOf(
+                    localRow(HistoryAction.COUNT_SEEN, beaconNumber = 5, timestampMillis = 100),
+                    localRow(HistoryAction.COUNT_EJECTED, beaconNumber = 5, timestampMillis = 200),
+                ),
+                peerRows = emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun aFreshSeenAfterTheEjectClearsItRegardlessOfALaterRedundantUneject() {
+        // The exact regression this closes: a device re-detects the beacon after its last real
+        // eject (local SEEN at 300, after the EJECT at 200) — it's genuinely re-seen. A different
+        // phone then taps "un-eject" again at 400 (a peer COUNT_UNEJECTED with no eject of its own
+        // behind it) purely because its own screen still showed it excluded — this must not put
+        // the beacon back into "not yet re-seen", since nothing re-ejected it after the fresh seen.
+        assertEquals(
+            emptySet<Int>(),
+            notYetReseenBeacons(
+                localRows = listOf(
+                    localRow(HistoryAction.COUNT_SEEN, beaconNumber = 1, timestampMillis = 100),
+                    localRow(HistoryAction.COUNT_EJECTED, beaconNumber = 1, timestampMillis = 200),
+                    localRow(HistoryAction.COUNT_SEEN, beaconNumber = 1, timestampMillis = 300),
+                ),
+                peerRows = listOf(peerRow(HistoryAction.COUNT_UNEJECTED, beaconNumber = 1, timestampMillis = 400)),
+            ),
+        )
+    }
+
+    @Test
+    fun aGenuineReEjectAfterTheFreshSeenPutsItBackInTheResult() {
+        assertEquals(
+            setOf(1),
+            notYetReseenBeacons(
+                localRows = listOf(
+                    localRow(HistoryAction.COUNT_SEEN, beaconNumber = 1, timestampMillis = 100),
+                    localRow(HistoryAction.COUNT_EJECTED, beaconNumber = 1, timestampMillis = 200),
+                    localRow(HistoryAction.COUNT_SEEN, beaconNumber = 1, timestampMillis = 300),
+                ),
+                peerRows = listOf(peerRow(HistoryAction.COUNT_EJECTED, beaconNumber = 1, timestampMillis = 400)),
+            ),
+        )
+    }
+
+    @Test
+    fun ejectAndSeenAreCombinedAcrossLocalAndPeerRows() {
+        // The eject is this device's own; the later re-seen was reported by a peer — still clears.
+        assertEquals(
+            emptySet<Int>(),
+            notYetReseenBeacons(
+                localRows = listOf(localRow(HistoryAction.COUNT_EJECTED, beaconNumber = 2, timestampMillis = 100)),
+                peerRows = listOf(peerRow(HistoryAction.COUNT_SEEN, beaconNumber = 2, timestampMillis = 200)),
+            ),
+        )
     }
 
     // countStatusEventsFrom/lastCountStatusLineNumberFrom's own regression coverage — see their

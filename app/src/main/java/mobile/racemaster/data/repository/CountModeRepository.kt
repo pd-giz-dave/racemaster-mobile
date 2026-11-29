@@ -84,6 +84,28 @@ fun latestCountEventRowByBeacon(rawCurrentSegmentRows: List<HistoryLineEntity>):
     return latest
 }
 
+/** [latestCountEventRowByBeacon]'s own peer-row counterpart — same "latest SEEN/EJECTED/UNEJECTED
+ *  row per beacon" sweep, just over a same-group peer's own merged rows (ordered by
+ *  [PeerSeenRecordEntity.timestampMillis], the only ordering two different devices' rows share —
+ *  same reasoning [mergedStatusByBeacon] itself gives) instead of this device's own
+ *  [HistoryLineEntity] rows. Lets [mobile.racemaster.ui.countmode.CountModeViewModel
+ *  .recomputeOutstanding] fall back to a peer's own [PeerSeenRecordEntity.syncedAtMillis] for its
+ *  LineSyncState when the currently-winning status/seen event turns out to be peer-sourced rather
+ *  than local (this device has no row of its own to report a sync state for in that case) — see
+ *  that function's own doc for the bug this closes: a peer-sourced row always rendered as if
+ *  never synced at all, regardless of whether the origin device had actually confirmed it at the
+ *  server. */
+fun latestPeerCountEventRowByBeacon(peerRows: List<PeerSeenRecordEntity>): Map<Int, PeerSeenRecordEntity> {
+    val latest = LinkedHashMap<Int, PeerSeenRecordEntity>()
+    for (row in peerRows.sortedBy { it.timestampMillis }) {
+        val action = row.toHistoryAction()
+        if (action != HistoryAction.COUNT_SEEN && action != HistoryAction.COUNT_EJECTED && action != HistoryAction.COUNT_UNEJECTED) continue
+        val beaconNumber = row.beaconNumber ?: continue
+        latest[beaconNumber] = row
+    }
+    return latest
+}
+
 /** Cross-device counterpart of [statusByBeacon] (TODO.md: "if a beacon is ejected it must be
  *  flagged as such on all phones counting beacons ... do this via bluetooth so its instant") —
  *  merges this device's own unfolded current-segment rows ([localRows], see
@@ -128,6 +150,66 @@ fun mergedStatusByBeacon(localRows: List<HistoryLineEntity>, peerRows: List<Peer
             else -> null
         }
     }.toMap()
+}
+
+/** The "has this beacon converged as seen" set [mobile.racemaster.ui.countmode.CountModeViewModel
+ *  .recomputeOutstanding] partitions its Outstanding/Seen lists by — TODO.md: un-ejecting "should
+ *  not be re-instated from an earlier seen history line from self or any device ... it must be
+ *  re-seen at a later time to be considered as seen." [localSeenBeaconNumbers]/
+ *  [peerSeenBeaconNumbers] are both unbounded-in-time "ever seen at all" sets (see that
+ *  ViewModel's own seenBeaconNumbers/peerSeenOriginByBeacon docs) — [notYetReseenBeacons] (see its
+ *  own doc for why it compares raw eject/seen timestamps rather than reading
+ *  [mergedStatusByBeacon]'s tri-state status) is what keeps a stale pre-eject sighting from
+ *  resurrecting a beacon that hasn't genuinely been re-seen since its last eject. */
+fun unionSeenBeacons(
+    localSeenBeaconNumbers: Set<Int>,
+    peerSeenBeaconNumbers: Set<Int>,
+    notYetReseenBeacons: Set<Int>,
+): Set<Int> = (localSeenBeaconNumbers + peerSeenBeaconNumbers) - notYetReseenBeacons
+
+/** Beacons whose most recent COUNT_EJECTED (local or peer) is newer than their most recent
+ *  COUNT_SEEN (local or peer) — the question [unionSeenBeacons] actually needs answered, and
+ *  deliberately NOT the same question [mergedStatusByBeacon]'s tri-state EJECTED/WAS_EJECTED/null
+ *  answers. [mergedStatusByBeacon] picks whichever single eject/uneject/seen event is latest by
+ *  clock across every device — exactly right for "is this currently ejected" (commitDetection/
+ *  ejectBeacon/unejectBeacon's own gates, which this function doesn't replace), but wrong for "has
+ *  this been re-seen": a later, logically redundant COUNT_UNEJECTED (one that doesn't target a
+ *  still-live eject — e.g. an operator repeatedly tapping "un-eject" on a beacon that's already
+ *  un-ejected, out of frustration at seeing it still excluded) still counts as the single latest
+ *  action by clock, flipping [mergedStatusByBeacon]'s result to WAS_EJECTED even though nothing
+ *  was actually re-ejected since a perfectly good, later-than-the-real-eject COUNT_SEEN already
+ *  happened. Confirmed live as the root cause behind beacons staying stuck under "Not Seen" despite
+ *  being freshly, repeatedly detected: each had a genuine fresh COUNT_SEEN after its last real
+ *  eject, but a later redundant COUNT_UNEJECTED from a different phone (re-targeting the same,
+ *  already-cleared eject) kept outranking it under the old status-based exclusion. Comparing the
+ *  two timestamps directly sidesteps that: an uneject with no newer eject behind it can never push
+ *  a beacon back out of "seen" once it's genuinely been re-seen. Same local/peer row shapes and
+ *  wire-action parsing as [mergedStatusByBeacon] — see that function's own doc. */
+fun notYetReseenBeacons(localRows: List<HistoryLineEntity>, peerRows: List<PeerSeenRecordEntity>): Set<Int> {
+    val latestEjectAt = HashMap<Int, Long>()
+    val latestSeenAt = HashMap<Int, Long>()
+    fun record(beaconNumber: Int, action: HistoryAction, timestampMillis: Long) {
+        when (action) {
+            HistoryAction.COUNT_EJECTED -> latestEjectAt.merge(beaconNumber, timestampMillis, ::maxOf)
+            HistoryAction.COUNT_SEEN -> latestSeenAt.merge(beaconNumber, timestampMillis, ::maxOf)
+            else -> {}
+        }
+    }
+    for (row in localRows) {
+        if (row.action != HistoryAction.COUNT_SEEN && row.action != HistoryAction.COUNT_EJECTED) continue
+        val beaconNumber = parseBeaconCount(row.note) ?: continue
+        record(beaconNumber, row.action, row.timestampMillis)
+    }
+    for (row in peerRows) {
+        val action = row.toHistoryAction()
+        if (action != HistoryAction.COUNT_SEEN && action != HistoryAction.COUNT_EJECTED) continue
+        val beaconNumber = row.beaconNumber ?: continue
+        record(beaconNumber, action, row.timestampMillis)
+    }
+    return latestEjectAt.filterKeys { beaconNumber ->
+        val seenAt = latestSeenAt[beaconNumber]
+        seenAt == null || latestEjectAt.getValue(beaconNumber) > seenAt
+    }.keys
 }
 
 /** Count Mode peer-sync's own filtered view of [rawCurrentSegmentRows] — just the COUNT_SEEN/

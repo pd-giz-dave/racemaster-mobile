@@ -54,6 +54,9 @@ import mobile.racemaster.data.repository.lineSyncState
 import mobile.racemaster.data.repository.linesWithAnySync
 import mobile.racemaster.data.repository.mergedStatusByBeacon
 import mobile.racemaster.data.repository.parseBeaconCount
+import mobile.racemaster.data.repository.latestPeerCountEventRowByBeacon
+import mobile.racemaster.data.repository.notYetReseenBeacons
+import mobile.racemaster.data.repository.unionSeenBeacons
 import mobile.racemaster.data.settings.AppMode
 import mobile.racemaster.data.settings.SettingsRepository
 import mobile.racemaster.di.appContainer
@@ -314,6 +317,14 @@ class CountModeViewModel(
     @Volatile
     private var statusByBeacon: Map<Int, CountBeaconStatus> = emptyMap()
 
+    // See notYetReseenBeacons' own doc for why recomputeOutstanding's "seen" union needs this,
+    // not statusByBeacon above, to decide whether a beacon still needs re-seeing: a later,
+    // redundant un-eject (one that doesn't target a still-live eject) can flip statusByBeacon to
+    // WAS_EJECTED even after a genuinely fresh, later-than-the-real-eject COUNT_SEEN already
+    // happened, and statusByBeacon alone can't tell the two apart.
+    @Volatile
+    private var notYetReseenBeacons: Set<Int> = emptySet()
+
     // Same-mode peer-sync feature, Phase 4: every beacon a same-group Count peer has reported,
     // mapped to its most recent reporting peer's own device name — see peerSeenBeaconsFlow's own
     // doc. Folded into seenBeaconNumbers' union in recomputeOutstanding, same reasoning
@@ -340,6 +351,15 @@ class CountModeViewModel(
     // merged result rather than used unconditionally — see recomputeOutstanding's own doc for why.
     @Volatile
     private var localStatusRowByBeacon: Map<Int, HistoryLineEntity> = emptyMap()
+
+    // latestPeerCountEventRowByBeacon's own peer-row counterpart to localStatusRowByBeacon above —
+    // recomputeOutstanding falls back to this (and its own syncedAtMillis — see
+    // PeerSeenRecordEntity.syncedAtMillis's own doc) when the currently-winning status/seen event
+    // for a beacon turns out to be peer-sourced rather than local, so that row's real sync state
+    // (confirmed at the server or not) shows the same on every phone that's merged it, not just
+    // whichever device actually wrote it.
+    @Volatile
+    private var peerStatusRowByBeacon: Map<Int, PeerSeenRecordEntity> = emptyMap()
 
     // Every lineNumber with at least one LineSyncEntity row (relayed to somebody, sink or not) —
     // see the top-level linesWithAnySync() function's own doc. The other half lineSyncState
@@ -411,9 +431,11 @@ class CountModeViewModel(
                     bibByBeaconNumber = emptyMap()
                     seenBeaconNumbers = emptySet()
                     statusByBeacon = emptyMap()
+                    notYetReseenBeacons = emptySet()
                     peerSeenOriginByBeacon = emptyMap()
                     localSeenRowsByBeacon = emptyMap()
                     localStatusRowByBeacon = emptyMap()
+                    peerStatusRowByBeacon = emptyMap()
                     linesWithAnySyncSet = emptySet()
                     _uiState.update {
                         it.copy(outstanding = emptyList(), seen = emptyList(), totalIssued = 0, uniqueBeaconsSeen = 0)
@@ -439,7 +461,9 @@ class CountModeViewModel(
                     // counting beacons" — merged across this device's own events and a same-group
                     // peer's own reported events, see mergedStatusByBeacon's own doc.
                     statusByBeacon = mergedStatusByBeacon(statusEvents, peerStatusRows)
+                    notYetReseenBeacons = notYetReseenBeacons(statusEvents, peerStatusRows)
                     localStatusRowByBeacon = latestCountEventRowByBeacon(statusEvents)
+                    peerStatusRowByBeacon = latestPeerCountEventRowByBeacon(peerStatusRows)
                     peerSeenOriginByBeacon = peerSeen
                     _uiState.update {
                         it.copy(
@@ -538,34 +562,42 @@ class CountModeViewModel(
         val now = System.currentTimeMillis()
         val peerSeen = peerSeenOriginByBeacon
         // peerSeen (observeLatestOriginByBeacon) tags a beacon by whichever peer row is most
-        // recent for it regardless of action — a peer's own COUNT_EJECTED row for a beacon it
-        // previously counted makes that row the most recent one, so without this subtraction the
-        // beacon would wrongly stay in unionSeen (and so out of `outstanding`) even though
-        // statusByBeacon (merged the same way, see mergedStatusByBeacon) already says EJECTED —
-        // which must always revert a beacon to outstanding, same as a local-only eject already
-        // does via its own fold dropping the COUNT_SEEN row entirely.
-        val ejectedBeacons = statusByBeacon.filterValues { it == CountBeaconStatus.EJECTED }.keys
-        val unionSeen = (seenBeaconNumbers + peerSeen.keys) - ejectedBeacons
+        // recent for it regardless of action. notYetReseenBeacons (not statusByBeacon — see its
+        // own doc) is what keeps a stale old sighting in either set from silently re-instating a
+        // beacon that hasn't genuinely been re-seen since its last eject.
+        val unionSeen = unionSeenBeacons(seenBeaconNumbers, peerSeen.keys, notYetReseenBeacons)
         val outstanding = bibByBeaconNumber.entries
             .filter { (beaconNumber, _) -> beaconNumber !in unionSeen }
             .map { (beaconNumber, bibNumber) ->
                 val status = statusByBeacon[beaconNumber]
                 // TODO.md "the ejected lines should follow the same colouring scheme as the seen
-                // lines" — only when this device's own latest local row actually matches the
-                // currently-shown (possibly peer-merged) status: a peer's own later eject/uneject
-                // leaves this device with no local row for that status at all, so there's nothing
-                // of this device's own to report a sync state for — same reasoning
-                // SeenBeaconUi.syncState's own doc gives for a peer-sourced Seen entry.
+                // lines", plus the direct follow-up that a line synced anywhere must show as such
+                // everywhere — prefer this device's own local row when it actually matches the
+                // currently-shown (possibly peer-merged) status; otherwise the winning status must
+                // have come from a peer (see peerStatusRowByBeacon's own doc), whose own
+                // syncedAtMillis reports its real sync state just as well as a local row's would.
                 val localRow = localStatusRowByBeacon[beaconNumber]
                 val localStatus = when (localRow?.action) {
                     HistoryAction.COUNT_EJECTED -> CountBeaconStatus.EJECTED
                     HistoryAction.COUNT_UNEJECTED -> CountBeaconStatus.WAS_EJECTED
                     else -> null
                 }
-                val syncState = if (localRow != null && localStatus == status) {
-                    lineSyncState(localRow.syncedAtMillis, localRow.lineNumber in linesWithAnySyncSet)
-                } else {
-                    null
+                val peerRow = peerStatusRowByBeacon[beaconNumber]
+                val peerStatus = when (peerRow?.toHistoryAction()) {
+                    HistoryAction.COUNT_EJECTED -> CountBeaconStatus.EJECTED
+                    HistoryAction.COUNT_UNEJECTED -> CountBeaconStatus.WAS_EJECTED
+                    else -> null
+                }
+                val syncState = when {
+                    localRow != null && localStatus == status ->
+                        lineSyncState(localRow.syncedAtMillis, localRow.lineNumber in linesWithAnySyncSet)
+                    peerRow != null && peerStatus == status ->
+                        // Merely having this row at all proves it already reached this device via
+                        // relay — hasAnySync is unconditionally true; syncedAtMillis (now carried
+                        // over the wire — see SyncRecord.syncedAtMillis's own doc) is what tells
+                        // RELAYED (orange) apart from fully SYNCED (green).
+                        lineSyncState(peerRow.syncedAtMillis, hasAnySync = true)
+                    else -> null
                 }
                 OutstandingBeaconUi(
                     bibNumber = bibNumber,
@@ -582,13 +614,17 @@ class CountModeViewModel(
                 // (originDeviceName null), even if a peer happens to have reported it too — only
                 // a peer-ONLY beacon (no local row at all) is tagged with where it came from.
                 val originDeviceName = if (beaconNumber in seenBeaconNumbers) null else peerSeen[beaconNumber]
-                // TODO.md "count mode lines need to follow the red->orange->green colour scheme"
-                // — only for this device's own local row (originDeviceName null); a peer-sourced
-                // entry has nothing of this device's own to report a sync status for.
+                // TODO.md "count mode lines need to follow the red->orange->green colour scheme",
+                // plus the direct follow-up that a line synced anywhere must show as such
+                // everywhere — a peer-only entry (originDeviceName non-null) has no local row of
+                // its own, but the matching peer COUNT_SEEN row's own syncedAtMillis (see
+                // peerStatusRowByBeacon's own doc) reports its real sync state just as well.
                 val syncState = if (originDeviceName == null) {
                     localSeenRowsByBeacon[beaconNumber]?.let { row -> lineSyncState(row.syncedAtMillis, row.lineNumber in linesWithAnySyncSet) }
                 } else {
-                    null
+                    peerStatusRowByBeacon[beaconNumber]
+                        ?.takeIf { it.toHistoryAction() == HistoryAction.COUNT_SEEN }
+                        ?.let { row -> lineSyncState(row.syncedAtMillis, hasAnySync = true) }
                 }
                 SeenBeaconUi(bibByBeaconNumber[beaconNumber], beaconNumber, originDeviceName, syncState)
             }

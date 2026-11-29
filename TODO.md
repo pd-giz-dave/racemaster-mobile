@@ -492,6 +492,21 @@ In outline the 'beacon plan' consists of:
       rows: one compact line per bib instead of a stacked multi-line ListItem card — see
       ProgressDetailScreen.kt's ProgressEntryRow, now a single Row reusing
       ui/components/HistoryRowStyle.kt's historyRowModifier
+- [x] when an ejected bib is un-ejected it should not be re-instated from an earlier seen history
+      line from self or any device, un-ejected means it must be re-seen at a later time to be
+      considered as seen (a real eg. humble-ibis had seen 805 when paired with another phone,
+      when humble-ibis was removed from the pairing 805 was ejected and later un-ejected on a
+      different phone, the other phone re-instated the earlier sighting from humble-ibis) —
+      **done, root cause confirmed**: `CountModeViewModel.recomputeOutstanding`'s own "seen"
+      union only ever subtracted *currently EJECTED* beacons from `seenBeaconNumbers`/
+      `peerSeenOriginByBeacon` — both unbounded-in-time "ever seen at all" sets — so a beacon
+      un-ejected (now WAS_EJECTED, not EJECTED) fell straight back into "seen" from any stale
+      old sighting still sitting in either set, local or peer, with no fresh re-sighting ever
+      required. Fixed by also subtracting WAS_EJECTED beacons, in a new pure, directly-tested
+      function (`CountModeRepository.unionSeenBeacons`) — a genuinely newer re-sighting already
+      clears `mergedStatusByBeacon`'s own entry for that beacon back to null by the time this
+      runs, so a real re-sighting is never blocked, only a stale one old enough to predate the
+      eject/uneject itself.
 
 ## Tweaks/Bugs
 
@@ -725,8 +740,11 @@ In outline the 'beacon plan' consists of:
       hide the location just like setup race, do not duplicate code, these 2 variants should be
       the same code
 - [ ] the mode picker screen should show the feedback card even when no mode selected
-- [ ] The "Last polled by BT ..." line is confusing, its really last polled by a Mule (the
-      web-app BT polling is due for removal, a later ToDo task)
+- [ ] The "Last polled by BT ..." line is confusing, what is it actually reflecting?
+      e.g. when 2 phones are count mode paired one shows last polled never and the other shows
+      a last polled time, instead of last polled by bt say "Last BT transaction" and include
+      any bt ping-pong in it, the objective is to indicate BT is alive to the user so any
+      successful tx-rx transaction qualifies in any direction
 - [ ] 
 
 ## Factor out all the BLe stuff so there is a single source of truth
@@ -749,8 +767,51 @@ In outline the 'beacon plan' consists of:
       web app, beacons not counted can be determined from the progress.json file
 - [ ] bibs retired at CPn should not be expected to be seen at CPn+ or the finish, but should
       be expected at the close station, this is irrespective of the timing method
-- [ ] the propagated ejected lines should follow the same colour scheme as the rest,
-      red->orange->green to follow their sync status
+- [x] the propagated ejected lines should follow the same colour scheme as the rest,
+      red->orange->green to follow their sync status — **partially wrong as marked here, since
+      fixed further**: `eb6b6b9` only ever coloured a row from *this device's own* local
+      HistoryLineEntity row; a peer-sourced Ejected/Seen row (the winning status came from a
+      different phone's own eject/uneject/seen) had nothing of this device's own to read a sync
+      state from at all, so it always rendered black/uncoloured regardless of whether the
+      originating device had actually confirmed it at the server — confirmed live: mighty-bunting
+      showing a peer-relayed eject in plain black while zingy-brook (the device that wrote it)
+      showed it green. Fixed by carrying `syncedAtMillis` through the whole peer-sync wire path —
+      `SyncRecord` → `PeerSeenRecordEntity` (new column, `MIGRATION_41_42`) → re-relayed onward —
+      so `CountModeViewModel.recomputeOutstanding` can fall back to a matching peer row's own
+      `syncedAtMillis` (`peerStatusRowByBeacon`/`latestPeerCountEventRowByBeacon`) when the local
+      row doesn't back the current status.
+- [ ] that fix above has its own remaining gap, confirmed live immediately after shipping it:
+      mighty-bunting kept showing an eject as orange ("relayed, not yet synced") when the same
+      row was already green (confirmed synced) on zingy-brook, its origin — root cause: the peer
+      row mighty-bunting already held had been merged *before* the `syncedAtMillis` fix shipped,
+      backfilled to `null` by the migration, and the peer-sync pull protocol is a one-way,
+      cursor-based delta sync (`PeerSyncRepository`/`lastMergedCountStatusLineNumber`) — once a
+      lineNumber is merged it's never requested again, so there's no way for a device to be told
+      later "that row you already have is now confirmed synced". This isn't just a one-off
+      backfill artifact: a peer-sync relay (fast, BLE, seconds) routinely finishes well before the
+      *same* row's own HTTP push confirms (which can lag far behind — the entire reason Mule Mode
+      exists for poor-connectivity sites), so most rows will actually get relayed while still
+      orange, and then stay stuck there under the current protocol even once genuinely confirmed.
+      Needs a real fix, not attempted yet. Two approaches considered:
+      (a) resend not-yet-synced rows on every BLE pull regardless of the normal cursor (small,
+      bounded dataset for Count's own status rows, so cheap) until they're confirmed, plus a
+      de-dup/merge rule that reliably prefers the newer "now synced" copy over an older unsynced
+      duplicate of the same row (same real-world timestampMillis on both, so the merge's own
+      "latest by timestamp" reduction can't tell them apart by timestamp alone); or
+      (b) **(user's suggestion, likely the better direction when the phone has connectivity)**
+      have the racemaster server itself note each line's confirmed-synced status in
+      `progress.json` and have this app react to that instead of propagating it peer-to-peer at
+      all — `progress.json`'s own delivery is already a key-based merge/upsert
+      (`ProgressRepository.mergeEntries`), not an append-only ledger, so a newer "now confirmed"
+      entry for the same beacon/bib would just overwrite the stale one, sidestepping (a)'s
+      de-dup/tie-break problem entirely; and it already reaches offline devices for free via the
+      existing Mule BLE relay (`PeripheralSyncService`'s progress delivery), not just a direct
+      HTTP poll, so it isn't only an "online" mechanism in practice. Needs a server-side change
+      (`/home/dave/racemaster`, a separate repo) to actually track and publish per-line sync
+      confirmation into that file, plus reading it back out here and feeding it into
+      `CountModeViewModel.recomputeOutstanding`'s sync-state computation alongside/instead of
+      `peerStatusRowByBeacon`. Probably the one to implement; (a) only if (b) turns out not to
+      cover some case.
 
 ## Start line
 

@@ -3,6 +3,8 @@ package mobile.racemaster.data.db
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import mobile.racemaster.data.db.dao.HistoryLineDao
 import mobile.racemaster.data.db.dao.KnownDeviceDao
 import mobile.racemaster.data.db.dao.LineSyncDao
@@ -31,15 +33,12 @@ import mobile.racemaster.data.db.entity.TargetedProgressEntity
         TargetedProgressEntity::class,
         PeerSeenRecordEntity::class,
     ],
-    // Bumped for the Count/Close-into-Bibs amalgamation (TODO.md: "amalgamate Bibs, Count and
-    // Close modes" — see AppMode's own doc) — no column actually changed shape, but
-    // RaceEntity.mode can no longer hold "COUNT"/"CLOSE" going forward, and per direct
-    // instruction it's fine to simply wipe local history rather than migrate any already-stored
-    // rows still carrying those values (nothing outside the dev test rig depends on this data;
-    // the only external dependency is the companion web app). No explicit Migration needed, same
-    // as the last several bumps — AppContainer's fallbackToDestructiveMigration(dropAllTables =
-    // true) already wipes and recreates the whole local DB on any version mismatch.
-    version = 41,
+    // Bumped to carry PeerSeenRecordEntity.syncedAtMillis (see its own doc) — unlike the last
+    // several bumps, an explicit Migration (MIGRATION_41_42 below) is registered for this one
+    // rather than leaning on AppContainer's fallbackToDestructiveMigration, since this version is
+    // routinely reached by phones mid-field-test with hours of live race data already on them; a
+    // plain ADD COLUMN costs nothing and avoids wiping it.
+    version = 42,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -52,4 +51,11 @@ abstract class RacemasterDatabase : RoomDatabase() {
     abstract fun progressDao(): ProgressDao
     abstract fun targetedProgressDao(): TargetedProgressDao
     abstract fun peerSeenRecordDao(): PeerSeenRecordDao
+}
+
+/** See [RacemasterDatabase]'s own version-bump doc. Registered in [mobile.racemaster.di.AppContainer]. */
+val MIGRATION_41_42 = object : Migration(41, 42) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE peer_seen_records ADD COLUMN syncedAtMillis INTEGER")
+    }
 }

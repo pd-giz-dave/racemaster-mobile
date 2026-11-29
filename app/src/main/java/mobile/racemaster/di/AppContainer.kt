@@ -9,6 +9,7 @@ import mobile.racemaster.data.beacon.BeaconRepository
 import mobile.racemaster.data.beacon.BeaconScanEngine
 import mobile.racemaster.data.beacon.DxCp27Client
 import mobile.racemaster.data.beacon.RangeSampleLogger
+import mobile.racemaster.data.db.MIGRATION_41_42
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
@@ -59,6 +60,7 @@ interface AppContainer {
 class DefaultAppContainer(context: Context) : AppContainer {
     private val database: RacemasterDatabase by lazy {
         Room.databaseBuilder(context, RacemasterDatabase::class.java, "racemaster.db")
+            .addMigrations(MIGRATION_41_42)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }

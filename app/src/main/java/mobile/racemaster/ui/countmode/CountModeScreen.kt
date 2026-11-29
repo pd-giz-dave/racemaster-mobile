@@ -293,10 +293,15 @@ fun CountModeScreen(
                 // TODO.md: "add an 'Ejected' heading above the ejected beacons list" / "add a
                 // 'Not Seen' heading below the 'n unique beacons seen' line and above the 'None
                 // ...' line" — splits what used to be one combined outstanding list into two,
-                // genuinely different in nature: a beacon that's ever been ejected (actionable,
-                // needs the operator's attention) vs. one that simply hasn't shown up yet.
-                val ejected = uiState.outstanding.filter { it.status != null }
-                val notSeen = uiState.outstanding.filter { it.status == null }
+                // genuinely different in nature: a beacon currently EJECTED (actionable, blocked
+                // from re-counting until let back in) vs. one that simply hasn't shown up yet.
+                // WAS_EJECTED belongs in the latter, not the former — direct correction: it's
+                // already let back in and behaves exactly like a plain not-yet-seen beacon (a
+                // fresh detection recounts it the same way, see CountModeViewModel.commitDetection),
+                // just carrying its own "was-ejected" tag rather than no tag at all; filing it
+                // under "Ejected" instead reads as still blocked, which it no longer is.
+                val ejected = uiState.outstanding.filter { it.status == CountBeaconStatus.EJECTED }
+                val notSeen = uiState.outstanding.filter { it.status != CountBeaconStatus.EJECTED }
                 if (ejected.isNotEmpty()) {
                     item {
                         Text(

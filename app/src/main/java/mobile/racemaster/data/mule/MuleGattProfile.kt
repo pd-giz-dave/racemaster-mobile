@@ -870,6 +870,17 @@ data class SyncRecord(
     // device, naming that device's real identity instead of the relaying device's own.
     val originDeviceId: String? = null,
     val originDeviceName: String? = null,
+    // Same-mode peer-sync relay only, same as originDeviceId/originDeviceName above — mirrors
+    // HistoryLineEntity.syncedAtMillis's own meaning ("confirmed at a sink," see that field's own
+    // doc), carried straight through so a peer's own confirmed-synced row shows the same
+    // red->orange->green colour on every phone that's merged it, not just the device that
+    // actually wrote it (see CountModeViewModel.recomputeOutstanding's own doc for the bug this
+    // closes: a peer-sourced Ejected/Seen row had no sync information of its own at all, so it
+    // always rendered as if never synced regardless of the origin device's real state). Null and
+    // additive, same backward-compat reasoning as the two fields above — an old peer simply never
+    // sends it, and this device's own directly-authored records never set it either (nothing
+    // reads syncedAtMillis off a record this device itself produced; only a relayed one).
+    val syncedAtMillis: Long? = null,
 )
 
 /** One race entry from the racemaster web app's own `progress.json` — mirrors that file's own
