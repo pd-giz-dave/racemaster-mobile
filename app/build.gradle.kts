@@ -13,7 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "mobile.racemaster"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 37
         versionCode = 33
         versionName = "0.0.33"

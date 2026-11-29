@@ -46,6 +46,7 @@ import mobile.racemaster.data.settings.AppMode
 import mobile.racemaster.ui.components.DiscardChangesDialog
 import mobile.racemaster.ui.components.HideKeyboardButton
 import mobile.racemaster.ui.components.HistoryTextField
+import mobile.racemaster.ui.components.LocationField
 import mobile.racemaster.ui.components.ScreenTopBar
 import mobile.racemaster.ui.help.HelpTopics
 import mobile.racemaster.util.formatShortDate
@@ -236,33 +237,20 @@ fun SetupRaceScreen(
                 ModeChoiceButton("Time", mode == AppMode.TIME, !hasActiveRace, Modifier.weight(1f)) { mode = AppMode.TIME }
                 ModeChoiceButton("Bibs", mode == AppMode.BIBS, !hasActiveRace, Modifier.weight(1f)) { mode = AppMode.BIBS }
             }
-            // Bibs is the only mode this field is ever shown for now — Time gets its own fixed
-            // value instead (RaceRepository.recordModeStart's own `effectiveLocation`: "Finish"),
-            // with nothing here worth prompting for. `location` itself stays whatever the draft
-            // last held (defaulting to "Finish" — see draftSeeded's own LaunchedEffect) so
-            // isValidLocationForMode's permissive Time branch is always satisfied without the
-            // operator ever having to see or touch this field. Count/Close no longer have their
-            // own mode button (TODO.md: "amalgamate Bibs, Count and Close modes" — see AppMode's
-            // own doc) — picking "Pen"/"Close" right here, under Bibs, is what reaches them now.
-            if (mode == AppMode.BIBS) {
-                HistoryTextField(
-                    value = location,
-                    onValueChange = { location = it },
-                    label = "Location (e.g. Start, Finish, Pen, Close, CP1, CP2-Bridge)",
-                    history = locationHistory,
-                    enabled = !hasActiveRace,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (location.isNotBlank() && mode == AppMode.BIBS && !locationValid) {
-                    Text(
-                        "Bibs Mode's location must be \"Start\", \"Finish\", \"Pen\", \"Close\", or look like \"CP1\", \"CP2-Bridge\", etc.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
+            // Count/Close no longer have their own mode button (TODO.md: "amalgamate Bibs,
+            // Count and Close modes" — see AppMode's own doc) — picking "Pen"/"Close" right
+            // here, under Bibs, is what reaches them now. `location` itself stays whatever the
+            // draft last held (defaulting to "Finish" — see draftSeeded's own LaunchedEffect) for
+            // Time, where LocationField renders nothing, so isValidLocationForMode's permissive
+            // Time branch is always satisfied without the operator ever having to see this field.
+            LocationField(
+                mode = mode,
+                location = location,
+                onLocationChange = { location = it },
+                history = locationHistory,
+                enabled = !hasActiveRace,
+                locationValid = locationValid,
+            )
             Button(
                 onClick = withClickSound {
                     val chosenMode = mode ?: return@withClickSound

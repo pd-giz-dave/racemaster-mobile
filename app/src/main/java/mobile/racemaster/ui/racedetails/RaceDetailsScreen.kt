@@ -39,6 +39,7 @@ import mobile.racemaster.data.settings.AppMode
 import mobile.racemaster.ui.components.DiscardChangesDialog
 import mobile.racemaster.ui.components.HideKeyboardButton
 import mobile.racemaster.ui.components.HistoryTextField
+import mobile.racemaster.ui.components.LocationField
 import mobile.racemaster.ui.components.ScreenTopBar
 import mobile.racemaster.ui.help.HelpTopics
 import mobile.racemaster.util.withClickSound
@@ -182,23 +183,14 @@ fun RaceDetailsScreen(
                 RelocateModeButton("Time", mode == AppMode.TIME, fieldsEnabled, Modifier.weight(1f)) { mode = AppMode.TIME }
                 RelocateModeButton("Bibs", mode == AppMode.BIBS, fieldsEnabled, Modifier.weight(1f)) { mode = AppMode.BIBS }
             }
-            HistoryTextField(
-                value = location,
-                onValueChange = { location = it },
-                label = if (mode == AppMode.BIBS) "Location (e.g. Start, Finish, Pen, Close, CP1, CP2-Bridge)" else "Location (e.g. Finish, CP1, CP2, et al)",
+            LocationField(
+                mode = mode,
+                location = location,
+                onLocationChange = { location = it },
                 history = locationHistory,
                 enabled = fieldsEnabled,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                modifier = Modifier.fillMaxWidth(),
+                locationValid = locationValid,
             )
-            if (mode == AppMode.BIBS && location.isNotBlank() && !locationValid) {
-                Text(
-                    "Bibs Mode's location must be \"Start\", \"Finish\", \"Pen\", \"Close\", or look like CP1, CP2-Bridge, etc.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
             if (raceIsActive) {
                 Text(
                     "Saving a new location and/or mode here records that this device has moved " +

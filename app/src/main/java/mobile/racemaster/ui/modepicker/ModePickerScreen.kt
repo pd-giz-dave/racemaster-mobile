@@ -33,10 +33,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import mobile.racemaster.data.mule.BtPollingStatus
 import mobile.racemaster.data.mule.PeripheralSyncService
+import mobile.racemaster.data.mule.ServerStatusState
 import mobile.racemaster.data.repository.displayName
 import mobile.racemaster.data.settings.AppMode
+import mobile.racemaster.ui.components.BluetoothRadioStatusLine
+import mobile.racemaster.ui.components.BtPollingStatusLine
 import mobile.racemaster.ui.components.RaceProgressSummary
+import mobile.racemaster.ui.components.ServerStatusLine
 import mobile.racemaster.ui.components.startButtonLabel
 import mobile.racemaster.util.withClickSound
 
@@ -54,6 +59,8 @@ fun ModePickerScreen(
 ) {
     val hasActiveRace by viewModel.hasActiveRace.collectAsStateWithLifecycle()
     val raceSummary by viewModel.raceSummary.collectAsStateWithLifecycle()
+    val activeRaceInfo by viewModel.activeRaceInfo.collectAsStateWithLifecycle()
+    val serverStatus by viewModel.serverStatus.collectAsStateWithLifecycle()
     val raceMode by viewModel.raceMode.collectAsStateWithLifecycle()
     val deviceName by viewModel.deviceName.collectAsStateWithLifecycle()
     val btPollingStatus by viewModel.btPollingStatus.collectAsStateWithLifecycle()
@@ -179,9 +186,11 @@ fun ModePickerScreen(
                 Text("Help", style = MaterialTheme.typography.titleMedium)
             }
         }
-        // Once a race has genuinely been set up (a race exists and its mode is known), the same
-        // summary block the live mode screens themselves show — same common function, not a
-        // separate, differently-shaped card.
+        // Once a race exists, show feedback — the full summary block the live mode screens
+        // themselves show (same common function, not a separate, differently-shaped card) once
+        // its mode is also known; a reduced card (TODO.md: "the mode picker screen should show
+        // the feedback card even when no mode selected") before that, since RaceProgressSummary's
+        // sync/progress numbers have no HistoryMode to come from without one.
         if (hasActiveRace && raceMode != null) {
             raceSummary?.let { summary ->
                 Column(
@@ -203,6 +212,24 @@ fun ModePickerScreen(
                         serverStatus = summary.serverStatus,
                         btPollingStatus = btPollingStatus,
                         progressText = summary.progressText,
+                    )
+                }
+            }
+        } else if (hasActiveRace) {
+            activeRaceInfo?.let { info ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ReducedRaceSummary(
+                        deviceName = deviceName,
+                        serverStatus = serverStatus,
+                        btPollingStatus = btPollingStatus,
+                        raceLabel = info.raceLabel,
+                        raceLocation = info.raceLocation,
                     )
                 }
             }
@@ -246,4 +273,25 @@ private fun ModeButton(label: String, enabled: Boolean = true, onClick: () -> Un
     ) {
         Text(label, style = MaterialTheme.typography.titleLarge)
     }
+}
+
+/** [ActiveRaceInfo]'s own card — device name, server/BT status, and race name/location, with
+ *  none of [RaceProgressSummary]'s sync-count/progress-text lines, since those need a
+ *  [mobile.racemaster.data.db.entity.HistoryMode] this race doesn't have yet. */
+@Composable
+private fun ReducedRaceSummary(
+    deviceName: String?,
+    serverStatus: ServerStatusState,
+    btPollingStatus: BtPollingStatus,
+    raceLabel: String,
+    raceLocation: String,
+) {
+    ServerStatusLine(serverStatus)
+    BluetoothRadioStatusLine(btPollingStatus)
+    BtPollingStatusLine(btPollingStatus)
+    if (!deviceName.isNullOrBlank()) {
+        Text(text = "Device name: $deviceName", style = MaterialTheme.typography.labelMedium)
+    }
+    Text(text = "Race name: $raceLabel", style = MaterialTheme.typography.labelMedium)
+    Text(text = "Location: $raceLocation", style = MaterialTheme.typography.labelMedium)
 }

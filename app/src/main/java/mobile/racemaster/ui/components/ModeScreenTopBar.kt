@@ -35,12 +35,9 @@ val CompactTopAppBarHeight: Dp = 48.dp
 fun ModeScreenTopBar(
     title: String,
     thisRaceEnabled: Boolean = false,
-    // Null omits this action entirely — Time Mode's own call (TODO.md's "A rationalisation": it
-    // records irrespective of where the device is, so there's nothing for it to relocate) leaves
-    // this unset rather than wiring a button to a screen that would only ever edit a location it
-    // doesn't use. Bibs still wires it, unchanged. CountModeScreen/CloseModeScreen don't use this
-    // component at all (their own body-level Stop/Reset buttons cover that instead — see each
-    // screen's own doc), so [thisRaceLabel] only ever actually shows "Move" today.
+    // Null omits this action entirely. Every mode screen (Time/Bibs/Count/Close) now wires this
+    // to RaceDetailsScreen ("Move"), gated on uiState.raceId != null — see each screen's own
+    // ModeScreenTopBar call.
     onThisRace: (() -> Unit)? = null,
     thisRaceLabel: String = "Move",
     // Always jumps straight to Mode Picker (see RacemasterNavHost.navigateHome) rather than a

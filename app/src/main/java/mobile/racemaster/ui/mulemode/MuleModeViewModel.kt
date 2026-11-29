@@ -5,9 +5,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import mobile.racemaster.data.db.dao.PulledSourceSummary
@@ -22,6 +26,7 @@ import mobile.racemaster.data.mule.ServerStatusRepository
 import mobile.racemaster.data.mule.ServerStatusState
 import mobile.racemaster.data.mule.previouslySeenDevices
 import mobile.racemaster.data.mule.withLastPulledAtMillis
+import mobile.racemaster.data.repository.RaceRepository
 import mobile.racemaster.data.settings.BibVoice
 import mobile.racemaster.data.settings.DEFAULT_BIB_SPEECH_VOICE
 import mobile.racemaster.data.settings.SettingsRepository
@@ -86,6 +91,14 @@ data class MuleModeUiState(
     // logcat. Lets them notice and swap to a different phone as Mule before a race rather than
     // during one.
     val connectHealth: ConnectHealth = ConnectHealth(),
+    // Setup Device screen feedback lines (TODO.md: "add the race name as a feedback line to
+    // the setup device screen, and the server url and logged-in user") — all three null until
+    // their underlying DataStore/race read lands, same "not yet loaded" convention as the rest
+    // of this state, and each rendered as a "none/not configured/not logged in" placeholder by
+    // the screen rather than by this state itself.
+    val activeRaceName: String? = null,
+    val serverUrl: String? = null,
+    val loggedInUsername: String? = null,
 )
 
 /**
@@ -103,6 +116,7 @@ class MuleModeViewModel(
     private val serverStatusRepository: ServerStatusRepository,
     private val bibSpeaker: BibSpeaker,
     private val bluetoothStateRepository: BluetoothStateRepository,
+    private val raceRepository: RaceRepository,
 ) : ViewModel() {
 
     val deviceName: StateFlow<String?> = muleRepository.deviceName
@@ -178,6 +192,13 @@ class MuleModeViewModel(
         viewModelScope.launch { settingsRepository.setBluetoothLoggingEnabled(enabled) }
     }
 
+    // See MuleModeUiState.activeRaceName's own doc — mirrors ModePickerViewModel.raceMode's own
+    // flatMapLatest-over-activeRaceId pattern.
+    private val activeRaceNameFlow: Flow<String?> = settingsRepository.activeRaceId
+        .flatMapLatest { raceId ->
+            if (raceId == null) flowOf(null) else raceRepository.observeRace(raceId).map { it?.name }
+        }
+
     @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<MuleModeUiState> = combine(
         muleSyncEngine.discoveredDevices,
@@ -204,6 +225,9 @@ class MuleModeViewModel(
         muleSyncEngine.connectHealth,
         muleRepository.peerSyncOff,
         bluetoothStateRepository.observeEnabled(),
+        activeRaceNameFlow,
+        settingsRepository.serverBaseUrl,
+        settingsRepository.authUsername,
     ) { values ->
         val isLoggedIn = values[3] as Boolean
         val autoSyncStopped = values[7] as Boolean
@@ -222,6 +246,9 @@ class MuleModeViewModel(
         val connectHealth = values[21] as ConnectHealth
         val peerSyncOff = values[22] as Boolean
         val radioEnabled = values[23] as Boolean
+        val activeRaceName = values[24] as String?
+        val serverUrl = values[25] as String?
+        val loggedInUsername = values[26] as String?
         val directDevices = values[0] as Map<String, DiscoveredDevice>
         val liveDeviceIds = (directDevices.values + relayDevices.values).mapNotNull { it.deviceId }.toSet()
         // Stale rows: a device this phone has resolved before but can't currently see, given
@@ -270,6 +297,9 @@ class MuleModeViewModel(
             lastWebAppPushedAtMillis = lastWebAppPushedAtMillis,
             serverStatus = serverStatus,
             connectHealth = connectHealth,
+            activeRaceName = activeRaceName,
+            serverUrl = serverUrl,
+            loggedInUsername = loggedInUsername,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MuleModeUiState())
 
@@ -333,6 +363,7 @@ class MuleModeViewModel(
                     container.serverStatusRepository,
                     container.bibSpeaker,
                     container.bluetoothStateRepository,
+                    container.raceRepository,
                 )
             }
         }

@@ -94,7 +94,10 @@ class DefaultAppContainer(context: Context) : AppContainer {
     private val muleSyncClient: MuleSyncClient by lazy { MuleSyncClient() }
 
     override val muleRepository: MuleRepository by lazy {
-        MuleRepository(database.pulledRecordDao(), settingsRepository, MulePullClient(bleConnectionLog), muleSyncClient, raceRepository, database.knownDeviceDao())
+        MuleRepository(
+            database.pulledRecordDao(), settingsRepository, MulePullClient(bleConnectionLog), muleSyncClient,
+            raceRepository, database.knownDeviceDao(), bluetoothStateRepository,
+        )
     }
 
     override val muleSyncEngine: MuleSyncEngine by lazy {

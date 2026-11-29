@@ -11,6 +11,7 @@ import mobile.racemaster.data.db.entity.NON_ENTRY_ACTIONS
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.BtPollingStatus
 import mobile.racemaster.data.mule.LocationStateRepository
+import mobile.racemaster.data.mule.ServerStatus
 import mobile.racemaster.data.mule.ServerStatusRepository
 import mobile.racemaster.data.mule.ServerStatusState
 import mobile.racemaster.data.repository.BibsModeRepository
@@ -49,6 +50,16 @@ data class RaceSummaryUiState(
     val lastSyncedAtMillis: Long?,
     val serverStatus: ServerStatusState,
     val progressText: String,
+)
+
+/** Mode Picker's reduced feedback card (TODO.md: "the mode picker screen should show the
+ *  feedback card even when no mode selected") — a race that exists but has no mode chosen yet
+ *  has no [HistoryMode] to pull sync/progress numbers from (see [RaceSummaryUiState]'s own
+ *  mode-dependent fields), so this carries only what a bare [mobile.racemaster.data.db.entity.RaceEntity]
+ *  itself already has. */
+data class ActiveRaceInfo(
+    val raceLabel: String,
+    val raceLocation: String,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -105,6 +116,24 @@ class ModePickerViewModel(
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    // See ActiveRaceInfo's own doc — independent of raceMode above, unlike raceSummary below,
+    // since a race's label/location exist from the moment it's set up regardless of mode.
+    val activeRaceInfo: StateFlow<ActiveRaceInfo?> = settingsRepository.activeRaceId
+        .flatMapLatest { raceId ->
+            if (raceId == null) {
+                flowOf(null)
+            } else {
+                raceRepository.observeRace(raceId).map { race -> race?.let { ActiveRaceInfo(it.label, it.location) } }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    // Server reachability is device-wide, not race- or mode-specific — exposed here directly
+    // (rather than only via raceSummary's own combine) so the reduced, no-mode-yet card above
+    // can show it too.
+    val serverStatus: StateFlow<ServerStatusState> = serverStatusRepository.state
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ServerStatusState(ServerStatus.UNKNOWN, null))
 
     // Once a race has genuinely been set up (a race exists AND its mode is known), the same
     // device/race/location/sync/progress summary the live mode screens themselves show (see

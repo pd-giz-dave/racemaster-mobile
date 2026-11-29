@@ -79,7 +79,7 @@ data class ConnectHealth(
  *  [bluetoothOff] mirrors [mobile.racemaster.data.settings.SettingsRepository.bluetoothOff] —
  *  this app's own in-app Bluetooth toggle, set from Mule Mode's own Setup Options screen, not
  *  the OS Bluetooth toggle. Confirmed in the field: a device left in this state shows nothing
- *  but a plain "Last polled by BT: never" on Count/Bibs/Time/Close mode's own screen —
+ *  but a plain "Last BT transaction: never" on Count/Bibs/Time/Close mode's own screen —
  *  indistinguishable from "nobody's nearby yet" — since nothing surfaced this setting outside
  *  the one screen that can actually flip it. Takes priority over [advertisingWarning] when both
  *  are set (advertising never even attempts to start while this is on, so any
@@ -162,18 +162,25 @@ class BluetoothStateRepository(private val context: Context) {
 
     private val lastPolledAtMillisFlow = MutableStateFlow<Long?>(null)
 
-    /** Null until any central (an ordinary Mule phone or the web app alike — unlike
-     *  [lastWebAppSeenAtMillis], this is never scoped to one identified address) has read this
-     *  device's own DEVICE_INFO characteristic at least once this process's life; the timestamp
-     *  of the most recent read after that. What lets a Time/Bibs/CP phone — which only ever
-     *  acts as a BLE peripheral, so it otherwise has zero visibility into whether anyone is
-     *  actually polling it — show the operator a plain "last polled" timestamp to judge
-     *  staleness by eye, the same way [lastWebAppSeenAtMillis] already lets Mule Mode judge the
-     *  web app specifically (see that field's own doc for why a plain timestamp, not a computed
-     *  live "stopped" state, is this app's established way of surfacing this). */
+    /** Null until this device has taken part in any successful BT transaction, either direction,
+     *  at least once this process's life; the timestamp of the most recent one after that —
+     *  shown on screen as "Last BT transaction" (see [mobile.racemaster.ui.components.BtPollingStatusLine]).
+     *  Covers both: (1) any central (an ordinary Mule phone or the web app alike — unlike
+     *  [lastWebAppSeenAtMillis], this is never scoped to one identified address) reading this
+     *  device's own DEVICE_INFO characteristic while THIS device is the peripheral, and (2) this
+     *  device successfully reading a peer's DEVICE_INFO while acting as the central itself (see
+     *  [MuleRepository.readDeviceInfo]'s own call to [recordPolled]) — confirmed in the field as
+     *  a real asymmetry otherwise: a device that only ever pulls (never gets polled) used to show
+     *  a permanent "never" here despite actively, successfully exchanging data the other way,
+     *  e.g. the puller's own side of a Count Mode same-mode peer pairing. What lets a Time/Bibs/
+     *  CP phone show the operator a plain timestamp to judge BT aliveness by eye, the same way
+     *  [lastWebAppSeenAtMillis] already lets Mule Mode judge the web app specifically (see that
+     *  field's own doc for why a plain timestamp, not a computed live "stopped" state, is this
+     *  app's established way of surfacing this). */
     val lastPolledAtMillis: StateFlow<Long?> = lastPolledAtMillisFlow.asStateFlow()
 
-    /** Called on every DEVICE_INFO read, from any central — see [lastPolledAtMillis]'s own doc. */
+    /** Called on every successful BT transaction, either direction — see [lastPolledAtMillis]'s
+     *  own doc for both call sites this covers. */
     fun recordPolled() {
         lastPolledAtMillisFlow.value = System.currentTimeMillis()
     }

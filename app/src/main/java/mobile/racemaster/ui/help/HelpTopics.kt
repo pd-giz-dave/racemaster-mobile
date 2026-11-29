@@ -99,9 +99,8 @@ object HelpTopics {
                 "the right place.",
             "Disabled while a race is already active — Reset it first, or use Progress's own " +
                 "\"Resume\" if it was stopped by accident.",
-            "Move (\"This Race\" in Bibs, Count, and Close Mode's own top bar) edits " +
-                "name/location/mode mid-race — location can change any time, name locks once " +
-                "the race has started. Time Mode has no Move of its own.",
+            "Move (\"This Race\" in every mode's own top bar) edits name/location/mode " +
+                "mid-race — location can change any time, name locks once the race has started.",
             "Moving to a location already visited picks up exactly where it left off, " +
                 "instead of starting over.",
         ),
@@ -117,6 +116,8 @@ object HelpTopics {
             "Undo last removes only the most recent split, back to this segment's own Start.",
             "A USB or Bluetooth clicker (or the volume buttons) can stand in for tapping SPLIT.",
             "Tap any split row to give it a short note.",
+            "Move (\"This Race\" in the top bar) edits this race's name/location/mode mid-race, " +
+                "same as every other mode.",
         ),
     )
 

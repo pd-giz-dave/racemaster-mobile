@@ -31,6 +31,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.ui.components.ScreenTopBar
 import mobile.racemaster.ui.help.HelpTopics
 import mobile.racemaster.ui.mulemode.ConnectivityStatusText
+import mobile.racemaster.ui.mulemode.MuleModeUiState
 import mobile.racemaster.ui.mulemode.MuleModeViewModel
 import mobile.racemaster.util.bluetoothPermissions
 import mobile.racemaster.util.hasAllPermissions
@@ -124,7 +125,31 @@ fun SetupDeviceScreen(
                 NotificationPermissionStatus()
             }
             ConnectivityStatusText(uiState)
+            DeviceFeedbackLines(uiState)
         }
+    }
+}
+
+/** Race/server/login feedback, specific to this hub screen (TODO.md: "add the race name as a
+ *  feedback line to the setup device screen, and the server url and logged-in user") — a
+ *  separate block from [ConnectivityStatusText] rather than folded into it, since that
+ *  composable is shared by every mode screen and these three facts are only relevant here,
+ *  where the Setup Server/Setup Race/login flows this screen's buttons lead into actually live. */
+@Composable
+private fun DeviceFeedbackLines(uiState: MuleModeUiState) {
+    Column {
+        Text(
+            "Race: ${uiState.activeRaceName ?: "none set up"}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            "Server: ${uiState.serverUrl ?: "not configured"}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            "Logged in as: ${uiState.loggedInUsername ?: "not logged in"}",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

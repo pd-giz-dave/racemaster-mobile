@@ -13,19 +13,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import mobile.racemaster.data.mule.BtPollingStatus
 
-/** Shared "last polled by BT: HH:MM" line for Time/Bibs/CP mode — a leaf device only ever acts
- *  as a BLE peripheral (advertise + serve GATT reads), so unlike Mule Mode's own Nearby Devices
- *  list it has no visibility of its own into who's actually connecting to it; this is that
- *  visibility, mirroring [ServerStatusLine]'s own shape (one state object in, one line out).
- *  [BtPollingStatus.advertisingWarning] — a definite, actively-detected failure, not a bare
- *  elapsed time — takes over the whole line when present, since a device that isn't even
- *  advertising couldn't be polled by anyone regardless of what [BtPollingStatus.lastPolledAtMillis]
- *  last said. Otherwise plain, uncoloured "last polled" text, same "operator judges staleness by
- *  eye" reasoning [BluetoothStateRepository.lastWebAppSeenAtMillis]'s own doc already establishes
- *  for the equivalent Mule Mode signal — deliberately no computed live "polling has stopped"
- *  threshold here, which would need its own ticker to actually update once minutes pass with no
- *  further poll, unlike this line, which already recomposes whenever a fresh poll bumps the
- *  timestamp it's reading.
+/** Shared "Last BT transaction: HH:MM" line for Time/Bibs/CP mode — any successful BT exchange,
+ *  either direction (see [BluetoothStateRepository.lastPolledAtMillis]'s own doc), so it
+ *  indicates BT is alive regardless of whether this device happens to be the one polling or the
+ *  one being polled right now, mirroring [ServerStatusLine]'s own shape (one state object in,
+ *  one line out). [BtPollingStatus.advertisingWarning] — a definite, actively-detected failure,
+ *  not a bare elapsed time — takes over the whole line when present, since a device that isn't
+ *  even advertising couldn't be polled by anyone regardless of what
+ *  [BtPollingStatus.lastPolledAtMillis] last said. Otherwise plain, uncoloured text, same
+ *  "operator judges staleness by eye" reasoning [BluetoothStateRepository.lastWebAppSeenAtMillis]'s
+ *  own doc already establishes for the equivalent Mule Mode signal — deliberately no computed
+ *  live "stopped" threshold here, which would need its own ticker to actually update once
+ *  minutes pass with no further transaction, unlike this line, which already recomposes
+ *  whenever a fresh one bumps the timestamp it's reading.
  *
  *  A second, separate warning line appears below whenever [BtPollingStatus.locationServicesEnabled]
  *  is false (see [mobile.racemaster.data.mule.LocationStateRepository]'s own doc for why this
@@ -34,8 +34,8 @@ import mobile.racemaster.data.mule.BtPollingStatus
  *  says nothing about whether this device's own advertising/polling is working.
  *
  *  [BtPollingStatus.bluetoothOff] instead appends a red " — Bluetooth off" suffix onto the same
- *  "Last polled by BT" line, rather than replacing it or adding a third line — direct feedback:
- *  a plain "Last polled by BT: never" on this line went unnoticed in the field (indistinguishable
+ *  "Last BT transaction" line, rather than replacing it or adding a third line — direct feedback:
+ *  a plain "Last BT transaction: never" on this line went unnoticed in the field (indistinguishable
  *  by eye from "nobody's nearby yet"), so the fix keeps the familiar line and makes the actual
  *  cause impossible to miss on it, instead of growing the line count further. */
 @Composable
@@ -48,7 +48,7 @@ fun BtPollingStatusLine(status: BtPollingStatus, modifier: Modifier = Modifier) 
         if (status.bluetoothOff) {
             Text(
                 buildAnnotatedString {
-                    append("Last polled by BT: $lastPolledText")
+                    append("Last BT transaction: $lastPolledText")
                     withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) {
                         append(" — Bluetooth off")
                     }
@@ -58,7 +58,7 @@ fun BtPollingStatusLine(status: BtPollingStatus, modifier: Modifier = Modifier) 
         } else if (status.advertisingWarning != null) {
             Text(status.advertisingWarning, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
         } else {
-            Text("Last polled by BT: $lastPolledText", style = MaterialTheme.typography.labelMedium)
+            Text("Last BT transaction: $lastPolledText", style = MaterialTheme.typography.labelMedium)
         }
         if (!status.locationServicesEnabled) {
             Text(

@@ -30,7 +30,7 @@ fun ViewModel.deviceNameFlow(settingsRepository: SettingsRepository): StateFlow<
  *  Setup Options screen — see [BtPollingStatus.bluetoothOff]'s own doc) — included here so a
  *  device left in that state shows it on every mode screen, not only the one screen that can
  *  actually flip it back. Confirmed in the field: an operator had no way to tell a device was
- *  deliberately not advertising at all (plain "Last polled by BT: never", indistinguishable from
+ *  deliberately not advertising at all (plain "Last BT transaction: never", indistinguishable from
  *  "nobody's nearby yet") versus actively failing, since nothing surfaced this setting outside
  *  Mule Mode's own screen. */
 fun ViewModel.btPollingStatusFlow(

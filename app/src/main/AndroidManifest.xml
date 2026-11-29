@@ -7,7 +7,7 @@
 
     <!-- Android 12+ (API 31+) Bluetooth permissions. neverForLocation on SCAN since Mule
          Mode only needs to find nearby devices advertising our GATT service, not their
-         physical location. Harmlessly ignored below API 31 (minSdk 24) rather than an error,
+         physical location. Harmlessly ignored below API 31 (minSdk 26) rather than an error,
          so it's kept as-is rather than split into a separate API-31 manifest overlay. -->
     <!-- Android 12+ (API 31+) Bluetooth permissions. No neverForLocation here (deliberately, as
          of this app's Program Beacons feature): confirmed on real hardware that Android's own

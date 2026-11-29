@@ -52,6 +52,7 @@ import mobile.racemaster.util.withClickSound
 fun TimeModeScreen(
     onHome: () -> Unit,
     onEditSplit: (splitId: Long) -> Unit,
+    onEditRace: (raceId: Long) -> Unit,
     viewModel: TimeModeViewModel = viewModel(factory = TimeModeViewModel.Factory),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -78,6 +79,8 @@ fun TimeModeScreen(
         topBar = {
             ModeScreenTopBar(
                 title = "Time Mode",
+                thisRaceEnabled = uiState.raceId != null,
+                onThisRace = { uiState.raceId?.let(onEditRace) },
                 onHome = onHome,
                 helpTopic = HelpTopics.TimeMode,
             )

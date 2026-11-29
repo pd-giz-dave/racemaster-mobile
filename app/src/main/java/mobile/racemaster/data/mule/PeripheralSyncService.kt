@@ -985,7 +985,7 @@ class PeripheralSyncService : Service() {
         if (!isAdvertising) return
         if (!hasAdvertisePermission()) return
         val advertisingSetLocal = advertisingSet
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && advertisingSetLocal != null) {
+        if (advertisingSetLocal != null) {
             advertisingSetLocal.setAdvertisingData(buildPrimaryAdvertiseData())
             buildScanResponseData()?.let { advertisingSetLocal.setScanResponseData(it) }
             return
@@ -1229,7 +1229,7 @@ class PeripheralSyncService : Service() {
     private suspend fun startAdvertisingAttempt(advertiserLocal: BluetoothLeAdvertiser) {
         val started = CompletableDeferred<Int>()
         pendingAdvertisingStart = started
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !advertisingSetUnsupported) {
+        if (!advertisingSetUnsupported) {
             startAdvertisingSetAttempt(advertiserLocal)
         } else {
             startLegacyAdvertisingAttempt(advertiserLocal)
@@ -1426,7 +1426,7 @@ class PeripheralSyncService : Service() {
     @SuppressLint("MissingPermission")
     private fun stopAdvertisingIfPossible() {
         if (hasAdvertisePermission()) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && advertisingSet != null) {
+            if (advertisingSet != null) {
                 advertiser?.stopAdvertisingSet(advertisingSetCallback)
             } else {
                 advertiser?.stopAdvertising(advertiseCallback)
@@ -2382,13 +2382,11 @@ class PeripheralSyncService : Service() {
     }
 
     private fun buildNotification(warning: String?): Notification {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "Race data sync", NotificationManager.IMPORTANCE_MIN),
-                )
-            }
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Race data sync", NotificationManager.IMPORTANCE_MIN),
+            )
         }
         val openAppIntent = PendingIntent.getActivity(
             this,

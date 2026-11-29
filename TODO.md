@@ -272,6 +272,29 @@ chipset capability, not an OS one.
       'Pen'
 - [x] when setup race completes and the user set a mode/location, go straight to that mode when
       the screen exits
+- [x] make min api level 26 not 24 (and remove the fallback for <26) — done: minSdk is 26.
+      The legacy BLE-advertising fallback itself (startLegacyAdvertisingAttempt/advertiseCallback
+      in PeripheralSyncService) stays — it's also the active fallback whenever the BT chipset
+      reports ADVERTISE_FAILED_FEATURE_UNSUPPORTED, which can happen on API 26+ hardware too,
+      unrelated to OS version — only the now-always-true SDK_INT >= O checks were dropped.
+- [x] add the 'move' feature to time mode to mimic that in bibs mode, this then
+      allows any mode and/or location to be moved to from anywhere — done.
+- [x] when time mode is selected in the 'Move' variant of the 'Setup Race' screen it should
+      hide the location just like setup race, do not duplicate code, these 2 variants should be
+      the same code — done: extracted ui/components/LocationField.kt, shared by both screens.
+- [x] the mode picker screen should show the feedback card even when no mode selected — done:
+      a reduced card (device name, race name/location, server/BT status, no sync/progress
+      numbers — those need a mode) shows once a race exists but before a mode is picked.
+- [x] The "Last polled by BT ..." line is confusing, what is it actually reflecting?
+      e.g. when 2 phones are count mode paired one shows last polled never and the other shows
+      a last polled time, instead of last polled by bt say "Last BT transaction" and include
+      any bt ping-pong in it, the objective is to indicate BT is alive to the user so any
+      successful tx-rx transaction qualifies in any direction — done: the line now reads "Last BT
+      transaction", and MuleRepository.readDeviceInfo now also records a transaction when this
+      device is the one pulling (central role), not just when it's being polled.
+- [x] add the race name as a feedback line to the setup device screen,
+      and the server url and logged-in user (blank user if not logged-in) — done: Setup Device
+      now shows "Race:"/"Server:"/"Logged in as:" lines below the connectivity status.
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -729,23 +752,14 @@ In outline the 'beacon plan' consists of:
 
 ## More Tweaks
 
-- [ ] implement the nearby peer sync mechanism for all modes except close
-- [ ] add the race name as a feedback line to the setup device screen,
-      and the server url and logged-in user (blank user if not logged-in)
-- [ ] need a battery health check on the phone - one of the XCover4 is a bit dodgy
-- [ ] make min api level 26 not 24 (and remove the fallback for <26)
-- [ ] add the 'move' feature to time mode to mimic that in bibs mode, this then 
-      allows any mode and/or location to be moved to from anywhere
-- [ ] when time mode is selected in the 'Move' variant of the 'Setup Race' screen it should
-      hide the location just like setup race, do not duplicate code, these 2 variants should be
-      the same code
-- [ ] the mode picker screen should show the feedback card even when no mode selected
-- [ ] The "Last polled by BT ..." line is confusing, what is it actually reflecting?
-      e.g. when 2 phones are count mode paired one shows last polled never and the other shows
-      a last polled time, instead of last polled by bt say "Last BT transaction" and include
-      any bt ping-pong in it, the objective is to indicate BT is alive to the user so any
-      successful tx-rx transaction qualifies in any direction
-- [ ] 
+- [ ] need a battery health check on the phone - one of the XCover4 is a bit dodgy — deferred:
+      clarified this means a capacity-based estimate (secondhand phones, unknown battery
+      history, deciding whether to replace the battery), not Android's OS health code, which is
+      largely unreliable/always "Good"/"Unknown" on real hardware. Approach: BATTERY_PROPERTY_CHARGE_COUNTER
+      (remaining µAh) ÷ current BATTERY_PROPERTY_CAPACITY percentage gives an estimated FULL
+      capacity right now, comparable against the XCover4's rated ~2800mAh spec as a health %.
+      Not implemented this round.
+- [ ] resolve the linting issues
 
 ## Factor out all the BLe stuff so there is a single source of truth
 
@@ -815,6 +829,7 @@ In outline the 'beacon plan' consists of:
 
 ## Start line
 
+- [ ] implement the 2 nearby peer sync system
 - [ ] mobile app needs to be able to record the mass start time as well as individual start times
       (bibs mode at a start location)
 - [ ] at the start location the mass start time is a manual action
@@ -831,6 +846,10 @@ In outline the 'beacon plan' consists of:
         same reason as above
 - [ ] the confirm action should be available by volume up/down, et al, like time mode
 - [ ] this behaviour change needs to be gated against an option in Setup Race - "Using beacons"
+
+## At a CP
+
+- [ ] implement the 2 nearby peer sync system
 
 ## Finish line
 

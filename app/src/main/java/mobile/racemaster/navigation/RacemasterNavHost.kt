@@ -180,6 +180,7 @@ fun RacemasterNavHost(modifier: Modifier = Modifier) {
                     TimeModeScreen(
                         onHome = { navController.navigateHome() },
                         onEditSplit = { splitId -> navController.navigate(Routes.editSplit(splitId)) },
+                        onEditRace = { raceId -> navController.navigate(Routes.raceDetails(raceId)) },
                     )
                 }
                 composable(Routes.BIBS_MODE) {

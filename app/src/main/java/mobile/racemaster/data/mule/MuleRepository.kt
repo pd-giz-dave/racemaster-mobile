@@ -49,6 +49,7 @@ class MuleRepository(
     private val syncClient: MuleSyncClient,
     private val raceRepository: RaceRepository,
     private val knownDeviceDao: KnownDeviceDao,
+    private val bluetoothStateRepository: BluetoothStateRepository,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -161,10 +162,18 @@ class MuleRepository(
         } else {
             emptyList()
         }
-        if (sinkConfirmedOrigins.isEmpty() && progressToDeliver == null) return pullClient.readDeviceInfo(advertisement)
+        if (sinkConfirmedOrigins.isEmpty() && progressToDeliver == null) {
+            val info = pullClient.readDeviceInfo(advertisement)
+            // See BluetoothStateRepository.recordPolled's own doc — this device acting as the
+            // central here is the other half of the "any successful BT transaction" signal that
+            // function's one other call site (PeripheralSyncService, the peripheral/served side)
+            // can't see on its own.
+            bluetoothStateRepository.recordPolled()
+            return info
+        }
         val myDeviceId = settingsRepository.getOrCreateDeviceId()
         val myDeviceName = settingsRepository.getOrCreateDeviceName()
-        return pullClient.readDeviceInfo(
+        val info = pullClient.readDeviceInfo(
             advertisement,
             myDeviceId,
             myDeviceName,
@@ -180,6 +189,8 @@ class MuleRepository(
             onAckFailure = onAckFailure,
             onProgressDeliveryFailure = onProgressDeliveryFailure,
         )
+        bluetoothStateRepository.recordPolled()
+        return info
     }
 
     // See MulePullClient.pullRelayManifest's own doc — a separate, chunked fetch of a peer's
