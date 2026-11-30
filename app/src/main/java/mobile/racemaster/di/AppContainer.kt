@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import mobile.racemaster.data.battery.BatteryRepository
 import mobile.racemaster.data.beacon.BeaconRepository
 import mobile.racemaster.data.beacon.BeaconScanEngine
 import mobile.racemaster.data.beacon.DxCp27Client
@@ -45,6 +46,7 @@ interface AppContainer {
     val serverStatusRepository: ServerStatusRepository
     val bluetoothStateRepository: BluetoothStateRepository
     val locationStateRepository: LocationStateRepository
+    val batteryRepository: BatteryRepository
     val progressRepository: ProgressRepository
     val bibSpeaker: BibSpeaker
     val beaconRepository: BeaconRepository
@@ -129,6 +131,10 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val locationStateRepository: LocationStateRepository by lazy {
         LocationStateRepository(context)
+    }
+
+    override val batteryRepository: BatteryRepository by lazy {
+        BatteryRepository(context)
     }
 
     override val progressRepository: ProgressRepository by lazy {

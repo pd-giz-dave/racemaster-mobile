@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import mobile.racemaster.ui.components.BatteryStatusLine
 import mobile.racemaster.ui.components.ScreenTopBar
 import mobile.racemaster.ui.help.HelpTopics
 import mobile.racemaster.ui.mulemode.ConnectivityStatusText
@@ -79,46 +82,55 @@ fun SetupDeviceScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(
-            modifier = Modifier.padding(padding).padding(16.dp),
+            // See BatteryStatusLine's own addition — this screen's status rows had already
+            // grown enough to overflow a non-scrolling Column on at least one real device
+            // (confirmed live: the last line clipped off-screen entirely on a 3-button-nav-bar
+            // device while fitting fine on a gesture-nav one of the identical model), and this
+            // screen will only keep growing more feedback lines over time.
+            modifier = Modifier.padding(padding).padding(horizontal = 16.dp, vertical = 4.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Button(
-                onClick = withClickSound(onSetupName),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(deviceName?.let { "Setup Name: $it" } ?: "Setup Name")
+            // Own tighter spacing than the outer Column's — these 4 are one visual group of
+            // actions, not independent sections the way the status rows below are.
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(
+                    onClick = withClickSound(onSetupName),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(deviceName?.let { "Setup Name: $it" } ?: "Setup Name")
+                }
+                Button(
+                    onClick = withClickSound(onSetupServer),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Setup Server") }
+                Button(
+                    onClick = withClickSound(onOptions),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Options") }
+                // Below Options, per TODO.md's phase 1 — the one place a race now gets created,
+                // reachable before any mode is selected so the device file can reach the server
+                // (or a mule) as soon as setup is done, independent of mode selection.
+                Button(
+                    onClick = withClickSound(onSetupRace),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Setup Race") }
             }
-            Button(
-                onClick = withClickSound(onSetupServer),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Setup Server") }
-            Button(
-                onClick = withClickSound(onOptions),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Options") }
-            // Below Options, per TODO.md's phase 1 — the one place a race now gets created,
-            // reachable before any mode is selected so the device file can reach the server (or
-            // a mule) as soon as setup is done, independent of mode selection.
-            Button(
-                onClick = withClickSound(onSetupRace),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Setup Race") }
             Column {
                 KeepScreenOnStatus()
                 BluetoothPermissionStatus()
@@ -126,6 +138,7 @@ fun SetupDeviceScreen(
             }
             ConnectivityStatusText(uiState)
             DeviceFeedbackLines(uiState)
+            BatteryStatusLine()
         }
     }
 }

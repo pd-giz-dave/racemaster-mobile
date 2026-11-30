@@ -295,6 +295,24 @@ chipset capability, not an OS one.
 - [x] add the race name as a feedback line to the setup device screen,
       and the server url and logged-in user (blank user if not logged-in) — done: Setup Device
       now shows "Race:"/"Server:"/"Logged in as:" lines below the connectivity status.
+- [x] need a battery health check on the phone - one of the XCover4 is a bit dodgy — clarified
+      this means a capacity-based estimate (secondhand phones, unknown battery history, deciding
+      whether to replace the battery), not Android's OS health code, which is largely
+      unreliable/always "Good"/"Unknown" on real hardware; also wanted a rolling run time
+      estimate while the app is running — done: new `data/battery/BatteryRepository.kt`, a
+      process-lifetime repository (self-starts sampling in `init{}`, same pattern as
+      `BleConnectionLog`) that reads `BATTERY_PROPERTY_CHARGE_COUNTER`/`BATTERY_PROPERTY_CAPACITY`
+      every 60s to compute an estimated full capacity vs. the XCover4's rated 2800mAh spec as a
+      health %, plus a rolling discharge-rate window (mirrors `BluetoothStateRepository.ConnectHealth`'s
+      own shape) projecting hours remaining once it's seen ≥5 minutes of history while not
+      charging. Surfaced as a new `BatteryStatusLine` on Setup Device, right after the existing
+      race/server/login feedback lines. Confirmed live on all 3 phones; also had to add
+      `verticalScroll` to that screen's Column — it was already tight enough to clip its last row
+      on at least one phone, and these 2 new lines pushed it over on that device. Also added just
+      the "Estimated run time: ..." line (not the health/capacity line — that stays Setup Device-
+      only) to Mode Picker's own feedback card (both RaceProgressSummary's and
+      ReducedRaceSummary's variants), via `BatteryStatusLine(showHealth = false)`, so the operator
+      can see mid-race whether the phone will last — confirmed live, no crashes.
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -752,14 +770,12 @@ In outline the 'beacon plan' consists of:
 
 ## More Tweaks
 
-- [ ] need a battery health check on the phone - one of the XCover4 is a bit dodgy — deferred:
-      clarified this means a capacity-based estimate (secondhand phones, unknown battery
-      history, deciding whether to replace the battery), not Android's OS health code, which is
-      largely unreliable/always "Good"/"Unknown" on real hardware. Approach: BATTERY_PROPERTY_CHARGE_COUNTER
-      (remaining µAh) ÷ current BATTERY_PROPERTY_CAPACITY percentage gives an estimated FULL
-      capacity right now, comparable against the XCover4's rated ~2800mAh spec as a health %.
-      Not implemented this round.
 - [ ] resolve the linting issues
+- [ ] re-factor the app to be "package by feature", the objective is to localise everything to do
+      with one feature (rather than the current "package by layer" which I find difficult to
+      follow), where something crosses feature boundaries create 'virtual' features, if I want
+      to change some behaviour I do not want to go hunting all over the place to find code that
+      needs tweaking
 
 ## Factor out all the BLe stuff so there is a single source of truth
 

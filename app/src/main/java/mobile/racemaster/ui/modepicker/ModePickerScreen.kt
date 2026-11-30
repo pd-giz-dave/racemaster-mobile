@@ -38,6 +38,7 @@ import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.data.mule.ServerStatusState
 import mobile.racemaster.data.repository.displayName
 import mobile.racemaster.data.settings.AppMode
+import mobile.racemaster.ui.components.BatteryStatusLine
 import mobile.racemaster.ui.components.BluetoothRadioStatusLine
 import mobile.racemaster.ui.components.BtPollingStatusLine
 import mobile.racemaster.ui.components.RaceProgressSummary
@@ -213,6 +214,10 @@ fun ModePickerScreen(
                         btPollingStatus = btPollingStatus,
                         progressText = summary.progressText,
                     )
+                    // Mode Picker-only (see BatteryStatusLine's showHealth doc) — mid-race,
+                    // "will this phone last the rest of it" belongs on the race card itself,
+                    // not buried on Setup Device.
+                    BatteryStatusLine(showHealth = false, style = MaterialTheme.typography.labelMedium)
                 }
             }
         } else if (hasActiveRace) {
@@ -231,6 +236,7 @@ fun ModePickerScreen(
                         raceLabel = info.raceLabel,
                         raceLocation = info.raceLocation,
                     )
+                    BatteryStatusLine(showHealth = false, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
