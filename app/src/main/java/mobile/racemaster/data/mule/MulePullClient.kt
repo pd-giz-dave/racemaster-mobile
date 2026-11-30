@@ -48,7 +48,10 @@ import kotlin.uuid.toKotlinUuid
 /** BLE central: scans for [MuleGattProfile.SERVICE_UUID], connects to a nearby Time/Bibs/Mule
  *  phone, and pulls whatever unsynced records it's holding. */
 @OptIn(ExperimentalUuidApi::class, ExperimentalCoroutinesApi::class)
-class MulePullClient(private val bleConnectionLog: BleConnectionLog) {
+class MulePullClient(
+    private val bleConnectionLog: BleConnectionLog,
+    private val bluetoothStateRepository: BluetoothStateRepository,
+) {
     // encodeDefaults = true — see PeripheralSyncService's own doc on its identically-configured
     // Json instance for why a default-valued field (e.g. AckPayload.isSink, PullRequest's null
     // origin fields) must not be silently omitted from the wire payload just because it
@@ -393,6 +396,11 @@ class MulePullClient(private val bleConnectionLog: BleConnectionLog) {
     private val sharedAdvertisements: SharedFlow<Advertisement> = desiredLowLatencyScanning
         .flatMapLatest { lowLatency -> (if (lowLatency) lowLatencyScanner else balancedScanner).advertisements }
         .onEach { advertisement ->
+            // See BluetoothStateRepository.lastScanResultAtMillis's own doc — this is the one
+            // choke point proving the shared native scan is actually delivering results at all,
+            // for every consumer (scanForDevices/scanForAdvertisements alike), regardless of
+            // whether this particular advertisement matches anyone's filter.
+            bluetoothStateRepository.recordScanResult()
             if (loggedRawAddresses.add(advertisement.identifier)) {
                 Log.d(
                     TAG,

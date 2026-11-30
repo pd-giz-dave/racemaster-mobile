@@ -105,6 +105,13 @@ class PeripheralSyncService : Service() {
         Log.e(TAG, "Uncaught exception in PeripheralSyncService — swallowed to avoid crashing the app", throwable)
     }
     private val serviceScope = CoroutineScope(serviceJob + Dispatchers.IO + exceptionHandler)
+
+    // Fallback baseline for startBleWedgeWatchdogLoop's own elapsed-time check, for the window
+    // before either BluetoothStateRepository.lastScanResultAtMillis/lastPolledAtMillis has ever
+    // been set at all (a fresh service start, or a radio that's been wedged since before this
+    // process even began) — without this, "never happened" (null) would otherwise have to be
+    // treated as "not stale yet" rather than potentially the most stale case of all.
+    private val serviceStartedAtMillis = System.currentTimeMillis()
     // encodeDefaults = true — kotlinx.serialization otherwise omits a field entirely from the
     // wire JSON whenever its value equals its Kotlin default, e.g. DeviceInfo.pollIntervalMs
     // when this device is running the stock RECOMMENDED_POLL_INTERVAL_MS value. That's harmless
@@ -430,6 +437,7 @@ class PeripheralSyncService : Service() {
         startTxActorLoop()
         startAdvertisingRetryLoop()
         startChunkWatchdogLoop()
+        startBleWedgeWatchdogLoop()
         container.muleSyncEngine.start()
         // Independent sibling of muleSyncEngine, not nested inside it — see PeerSyncEngine's own
         // doc for why this feature must keep running (and keep working) regardless of whether
@@ -724,6 +732,63 @@ class PeripheralSyncService : Service() {
                 }
                 wasActive = shouldBeActive
                 delay(BLUETOOTH_RECHECK_INTERVAL)
+            }
+        }
+    }
+
+    /** Catches a failure mode [startAdvertisingRetryLoop]/[handleEnsureUp] above can't: a silent
+     *  HCI/firmware-level BLE wedge, where no exception or failure callback ever fires, so
+     *  [isAdvertising] just stays `true` forever and that loop's own `!isAdvertising` branch
+     *  never triggers. NOT what actually caused the "Left the pen?" false-alarm incident this was
+     *  first written in response to (mighty-bunting/zingy-brook) — `dumpsys bluetooth_manager`'s
+     *  stale "last GATT activity" timestamp on both phones looked like this at first, but turned
+     *  out to be consistent with GATT connects/pulls genuinely having stopped while the shared
+     *  *scan* itself (no GATT involved) stayed alive the whole time — see
+     *  [mobile.racemaster.ui.countmode.CountModeViewModel.collectAdvertisements]'s own doc for
+     *  that incident's real root cause, a Count-Mode-specific bug with nothing to do with the
+     *  radio. This watchdog is kept anyway as a safety net for the genuinely different, already
+     *  separately-documented incident TODO.md records (an advertiser gone fully dark, recovered
+     *  only by a force-stop + relaunch) — a real scenario this file's own retry/warning paths
+     *  still can't catch, [BluetoothStateRepository.advertisingWarning] included, since that one
+     *  only reacts to an explicit OS failure callback, which a true silent wedge never fires.
+     *
+     *  Flags [BluetoothStateRepository.bleWedgedWarning] once BOTH
+     *  [BluetoothStateRepository.lastScanResultAtMillis] and
+     *  [BluetoothStateRepository.lastPolledAtMillis] have gone quiet for [BLE_WEDGE_THRESHOLD]
+     *  — either one alone recovering clears it, since either is independent proof the radio
+     *  isn't actually wedged. Gated on the same `shouldBeActive` policy
+     *  [startAdvertisingRetryLoop] itself computes (radio enabled, in-app Bluetooth not turned
+     *  off, an active race or unsynced data to justify BLE being on at all) so a device that
+     *  legitimately has nothing to do right now is never flagged. */
+    private fun startBleWedgeWatchdogLoop() {
+        serviceScope.launch {
+            while (isActive) {
+                delay(BLE_WEDGE_CHECK_INTERVAL)
+                val bluetoothOff = container.settingsRepository.bluetoothOff.first()
+                val hasActiveRace = container.settingsRepository.activeRaceId.first() != null
+                val hasUnsyncedData = container.raceRepository.unsyncedHistoryCountAcrossAllRaces.first() > 0
+                val shouldBeActive = !bluetoothOff && (hasActiveRace || hasUnsyncedData) && container.bluetoothStateRepository.isEnabled()
+                if (!shouldBeActive) {
+                    container.bluetoothStateRepository.recordBleHealthy()
+                    continue
+                }
+                val now = System.currentTimeMillis()
+                val lastScanResultAtMillis = container.bluetoothStateRepository.lastScanResultAtMillis.value ?: serviceStartedAtMillis
+                val lastTransactionAtMillis = container.bluetoothStateRepository.lastPolledAtMillis.value ?: serviceStartedAtMillis
+                val lastActivityAtMillis = maxOf(lastScanResultAtMillis, lastTransactionAtMillis)
+                if (now - lastActivityAtMillis >= BLE_WEDGE_THRESHOLD.inWholeMilliseconds) {
+                    // .log, not .warn — unlike every other BleConnectionLog.warn call site in
+                    // this file, this is a heuristic inference (a threshold crossed), not an
+                    // OS-confirmed failure, so it stays behind the same Setup Options toggle as
+                    // this file's routine trace rather than always writing regardless of it.
+                    container.bleConnectionLog.log(
+                        "watchdog",
+                        "no scan/BT activity for ${(now - lastActivityAtMillis) / 1000}s — BLE may be wedged",
+                    )
+                    container.bluetoothStateRepository.recordBleWedged()
+                } else {
+                    container.bluetoothStateRepository.recordBleHealthy()
+                }
             }
         }
     }
@@ -2429,6 +2494,16 @@ class PeripheralSyncService : Service() {
         private const val CHANNEL_ID = "mule_sync"
         private const val NOTIFICATION_ID = 1
         private val BLUETOOTH_RECHECK_INTERVAL = 3_000.milliseconds
+
+        // See startBleWedgeWatchdogLoop's own doc. CHECK_INTERVAL is well under THRESHOLD so the
+        // warning fires reasonably promptly once the threshold is actually crossed, rather than
+        // adding its own extra delay on top. THRESHOLD itself is deliberately generous (minutes,
+        // not seconds, unlike e.g. CountModeViewModel's own WALKED_AWAY_QUIET_MILLIS) — long
+        // enough that a phone legitimately alone with nothing nearby for a while never trips it,
+        // short enough to catch the problem well within a single race rather than after hours,
+        // as happened in the field incident this exists to catch.
+        private val BLE_WEDGE_CHECK_INTERVAL = 30_000.milliseconds
+        private val BLE_WEDGE_THRESHOLD = 180_000.milliseconds
         private const val MAX_SCAN_RESPONSE_ATTEMPTS = 2
         private const val MAX_CACHED_RESPONSES = 64
         private const val CACHED_RESPONSE_MAX_AGE_MS = 60_000L

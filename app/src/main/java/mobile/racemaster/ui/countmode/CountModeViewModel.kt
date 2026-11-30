@@ -743,16 +743,31 @@ class CountModeViewModel(
         collectAdvertisements()
     }
 
+    /** Confirmed live as the actual cause of a "no beacons seen" false alarm despite 5 being in
+     *  range: this used to catch-and-give-up on any exception, same anti-pattern
+     *  [mobile.racemaster.data.beacon.BeaconScanEngine.startScan]'s own doc names and specifically
+     *  avoids (see that function's doc) — one transient failure permanently and silently ended
+     *  Count Mode's own beacon detection for the rest of that screen visit, while every other
+     *  consumer of the exact same shared scan (Close Mode's own detection via
+     *  [mobile.racemaster.data.beacon.BeaconScanEngine], Mule/peer discovery) kept working fine,
+     *  since each has its own independent `.collect{}` against the one shared upstream flow —
+     *  a failure in this one's lambda never touches anyone else's. `while (isActive)` now retries
+     *  the same way that engine's own loop does, so Count Mode survives a transient failure for
+     *  as long as the operator stays on this screen, instead of needing to leave and re-enter it
+     *  (which creates a fresh ViewModel, and so a fresh collector) to recover. */
     private suspend fun collectAdvertisements() {
-        try {
-            muleRepository.scanForAdvertisements().collect { advertisement ->
-                val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
-                handleBeacon(beacon.beaconNumber, beacon.estimatedDistanceMeters)
+        while (viewModelScope.isActive) {
+            try {
+                muleRepository.scanForAdvertisements().collect { advertisement ->
+                    val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
+                    handleBeacon(beacon.beaconNumber, beacon.estimatedDistanceMeters)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "beacon scan failed — retrying", e)
+                delay(SCAN_RETRY_DELAY_MILLIS)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "beacon scan failed", e)
         }
     }
 
@@ -889,6 +904,9 @@ class CountModeViewModel(
 
     companion object {
         private const val TAG = "CountModeViewModel"
+
+        // See collectAdvertisements' own doc — same value BeaconScanEngine.SCAN_RETRY_DELAY uses.
+        private const val SCAN_RETRY_DELAY_MILLIS = 5_000L
 
         // See startDetectionAfterCrowdCheck's own doc. SETTLE is a short, bounded grace window
         // for a scan that simply hasn't found anyone yet (a fresh app launch); PAIRING_TIMEOUT is

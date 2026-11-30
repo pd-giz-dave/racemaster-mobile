@@ -185,6 +185,53 @@ class BluetoothStateRepository(private val context: Context) {
         lastPolledAtMillisFlow.value = System.currentTimeMillis()
     }
 
+    private val lastScanResultAtMillisFlow = MutableStateFlow<Long?>(null)
+
+    /** Null until this device's own shared BLE scan ([MulePullClient.sharedAdvertisements]) has
+     *  seen *any* advertisement — any nearby device, not just this app's own — at least once
+     *  this process's life; the timestamp of the most recent one after that. Fed from
+     *  [MulePullClient]'s own `.onEach {}` on that one shared scan, so it reflects whether the
+     *  native scan registration is actually delivering results at all, independent of whether
+     *  anything matched a filter. Combined with [lastPolledAtMillis] by
+     *  [PeripheralSyncService]'s own BLE-wedge watchdog (see that function's own doc) — confirmed
+     *  live as a genuine, distinct failure mode: a radio that's gone silent at the HCI/firmware
+     *  level reports no exception, no failed callback, nothing [advertisingWarning] or Kable's
+     *  own `UnmetRequirementException` retry (see [MulePullClient.sharedAdvertisements]'s own
+     *  doc) ever catches — the OS keeps claiming "Bluetooth: ON" and the scan client stays
+     *  "Registered" throughout, with zero actual scan/GATT activity for hours. */
+    val lastScanResultAtMillis: StateFlow<Long?> = lastScanResultAtMillisFlow.asStateFlow()
+
+    /** Called from [MulePullClient.sharedAdvertisements]'s own `.onEach {}` on every advertisement
+     *  the shared scan delivers — see [lastScanResultAtMillis]'s own doc. */
+    fun recordScanResult() {
+        lastScanResultAtMillisFlow.value = System.currentTimeMillis()
+    }
+
+    private val bleWedgedWarningFlow = MutableStateFlow<String?>(null)
+
+    /** Non-null once [PeripheralSyncService]'s BLE-wedge watchdog has found both
+     *  [lastScanResultAtMillis] and [lastPolledAtMillis] silent for too long while BLE should be
+     *  active — see that watchdog's own doc for the exact gating (and for why that watchdog
+     *  doesn't in fact explain the live incident this whole feature was first prompted by —
+     *  see its own doc for the real root cause). Surfaced as an immediate confirm dialog (see
+     *  [mobile.racemaster.ui.components.BleWedgedWarningDialog]), not a passive status line —
+     *  direct instruction: a plain, passively-displayed timestamp ([lastPolledAtMillis]'s own
+     *  "Last BT transaction" line) had already proven easy for an operator to not notice in
+     *  time during that same incident, regardless of what actually caused it. */
+    val bleWedgedWarning: StateFlow<String?> = bleWedgedWarningFlow.asStateFlow()
+
+    @Synchronized
+    fun recordBleWedged() {
+        bleWedgedWarningFlow.value =
+            "No Bluetooth activity for several minutes, even though it should be — the radio may " +
+                "be stuck. Restarting the app is the only fix confirmed to clear this."
+    }
+
+    @Synchronized
+    fun recordBleHealthy() {
+        bleWedgedWarningFlow.value = null
+    }
+
     // Identified by either PullRequest.isSink or AckPayload.isSink (see recordWebAppSeen/
     // recordWebAppPush) — both are set only by the racemaster web app's own BLE client, never
     // by an ordinary phone-to-phone Mule. Reassigned to whichever address most recently

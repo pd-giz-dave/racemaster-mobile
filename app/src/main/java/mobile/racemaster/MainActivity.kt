@@ -15,6 +15,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.navigation.RacemasterNavHost
 import mobile.racemaster.ui.components.AppBanner
+import mobile.racemaster.ui.components.BleWedgedWarningDialog
 import mobile.racemaster.ui.theme.RacemasterMobileTheme
 import mobile.racemaster.util.bluetoothPermissions
 import mobile.racemaster.util.hasAllPermissions
@@ -60,6 +61,10 @@ class MainActivity : ComponentActivity() {
                 ) { innerPadding ->
                     RacemasterNavHost(modifier = Modifier.padding(innerPadding))
                 }
+                // Outside Scaffold's own content slot (it's a dialog, not a layout element) but
+                // still composed once here — see BleWedgedWarningViewModel's own doc for why
+                // this, not RacemasterNavHost or any one mode screen, is where it lives.
+                BleWedgedWarningDialog()
             }
         }
     }

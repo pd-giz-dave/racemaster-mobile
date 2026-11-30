@@ -827,6 +827,34 @@ In outline the 'beacon plan' consists of:
       `peerStatusRowByBeacon`. Probably the one to implement; (a) only if (b) turns out not to
       cover some case.
 
+- [x] mighty-bunting and zingy-brook kept presenting "Left the pen?" despite 5 beacons in very
+      close range, reporting no recent BT transactions, while still shown online by the web app —
+      first suspected as a radio-level BLE wedge (confirmed via `dumpsys bluetooth_manager` that
+      both phones' last GATT activity was hours stale), but that theory was wrong: switching one
+      of the affected phones to Close Mode via the Beacon Operations hub could still see the same
+      5 nearby beacons, proving the shared scan itself was alive. Real root cause —
+      `CountModeViewModel.collectAdvertisements()` had no retry around its own
+      `muleRepository.scanForAdvertisements().collect{}`, unlike every other consumer of that
+      same shared scan (`BeaconScanEngine.startScan`, which Close Mode's own detection runs
+      through, already retries — see that function's own doc for the exact anti-pattern it
+      avoids). One transient exception there permanently and silently ended Count Mode's own
+      beacon detection for the rest of that screen visit while every other consumer kept working
+      fine on the same underlying scan, since each has its own independent collector. Fixed by
+      wrapping it in the same `while (isActive) { try {...} catch { delay; retry } }` loop
+      `BeaconScanEngine` already uses.
+- [x] separately, still worth having as a safety net even though it turned out not to be this
+      incident's cause: added genuine BLE-wedge detection + reporting + recovery —
+      `BluetoothStateRepository.lastScanResultAtMillis` (fed from `MulePullClient.sharedAdvertisements`'s
+      own `.onEach{}`, so it reflects the shared scan itself actually delivering results, not any
+      one consumer) combined with the existing `lastPolledAtMillis`; `PeripheralSyncService`'s new
+      `startBleWedgeWatchdogLoop()` flags `bleWedgedWarning` once both have gone quiet for 3
+      minutes while BLE should be active. Surfaced as an immediate confirm dialog
+      (`BleWedgedWarningDialog`, composed once in `MainActivity` alongside `AppBanner`, so it pops
+      up regardless of which screen is open) offering "Restart app now" (`util/AppRestart.kt` —
+      schedule a relaunch, then `Process.killProcess`, mirroring the force-stop+relaunch remedy
+      already confirmed to work for a genuine radio-level wedge) or "Stay" (re-asks after a
+      2-minute snooze if still wedged).
+
 ## Start line
 
 - [ ] implement the 2 nearby peer sync system
