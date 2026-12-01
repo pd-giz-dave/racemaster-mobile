@@ -41,6 +41,7 @@ import mobile.racemaster.data.repository.RaceRepository
 import mobile.racemaster.data.repository.parseBeaconClose
 import mobile.racemaster.data.repository.parseBeaconReopened
 import mobile.racemaster.data.settings.AppMode
+import mobile.racemaster.data.settings.DEFAULT_BEACON_IDENTIFY_DISTANCE_METERS
 import mobile.racemaster.data.settings.SettingsRepository
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.ui.btPollingStatusFlow
@@ -207,9 +208,19 @@ class CloseModeViewModel(
     private var eventsByBeaconNumber: Map<Int, List<CloseEvent>> = emptyMap()
     private var closedBeaconNumbers: Set<Int> = emptySet()
 
+    // TODO.md: "close beacon range should be close like the check beacon range" — a Close
+    // station is the same "one physical beacon at a time, held close" workflow
+    // IdentifyFobViewModel's own registration-desk check is, so this reuses that same setting
+    // rather than a separate one: a beacon still 3+ metres off (CountModeViewModel/
+    // BeaconScanEngine's own race-time range) is someone else's pile, not the one in the
+    // operator's hand. Snapshotted the same way bibByBeaconNumber above is, rather than a
+    // suspend .first() call per recompute tick (see that field's own doc).
+    private var closeRangeMeters: Double = DEFAULT_BEACON_IDENTIFY_DISTANCE_METERS
+
     init {
         viewModelScope.launch { collectAdvertisements() }
         viewModelScope.launch { recomputeLoop() }
+        viewModelScope.launch { settingsRepository.beaconIdentifyDistanceMeters.collectLatest { closeRangeMeters = it } }
         // Same feedback RaceProgressSummary already derives for Bibs/Time/Count Mode — see
         // CountModeViewModel's own identical collector for why this is a separate, independent
         // one rather than folded into recompute()/the combine below.
@@ -376,8 +387,11 @@ class CloseModeViewModel(
     private fun recompute() {
         val now = System.currentTimeMillis()
         trackingByAddress.entries.removeAll { (_, tracking) -> now - tracking.lastSeenAtMillis > STALE_AFTER_MILLIS }
-        val nearby = trackingByAddress.values.map { tracking ->
+        val nearby = trackingByAddress.values.mapNotNull { tracking ->
             val distanceMeters = BeaconScanDecoder.estimateDistanceMeters(tracking.measuredPowerDbm, tracking.smoothedRssi)
+            // See closeRangeMeters' own doc — someone else's beacon still across the room isn't
+            // "nearby" for a Close station's purposes.
+            if (distanceMeters > closeRangeMeters) return@mapNotNull null
             NearbyBeaconUi(
                 advertisement = tracking.advertisement,
                 beaconNumber = tracking.beaconNumber,

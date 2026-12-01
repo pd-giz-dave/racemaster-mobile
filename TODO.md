@@ -313,6 +313,17 @@ chipset capability, not an OS one.
       only) to Mode Picker's own feedback card (both RaceProgressSummary's and
       ReducedRaceSummary's variants), via `BatteryStatusLine(showHealth = false)`, so the operator
       can see mid-race whether the phone will last — confirmed live, no crashes.
+- [x] close beacon range should be close like the check beacon range — done:
+      `CloseModeViewModel.recompute()` previously showed every tracked beacon with no distance
+      cutoff at all (confirmed live: a beacon at -98dBm/~17.4m was still sitting in the "nearby"
+      list). Fixed by filtering against `SettingsRepository.beaconIdentifyDistanceMeters` (the
+      same 0.5m setting `IdentifyFobViewModel`'s "check beacon" screen already uses) rather than
+      a separate constant — same reasoning: both are a "one physical beacon at a time, held
+      close" workflow, so a beacon still across the room is someone else's pile, not the one in
+      hand. Snapshotted into a plain field (`closeRangeMeters`) the same way this file's existing
+      `bibByBeaconNumber`/etc. are, rather than a suspend read per recompute tick. Confirmed live
+      on humble-ibis: "No beacons nearby" with 5 known beacons in the room but none within range,
+      versus previously showing all of them regardless of distance.
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -778,7 +789,6 @@ In outline the 'beacon plan' consists of:
       needs tweaking
 - [ ] can the device itself determine what its battery capacity should be rather than it being
       a burned-in constant (2800mAh for the XCover4)
-- [ ] close beacon range should be close like the check beacon range
 - [ ] when attempt to delete a race from the races page that is active and it asks to reset
       first, if the user selects reset instead of returning to the race list re-show the delete
       dialog so the user can go on to do the actual delete as it is not blocked by the active mode
