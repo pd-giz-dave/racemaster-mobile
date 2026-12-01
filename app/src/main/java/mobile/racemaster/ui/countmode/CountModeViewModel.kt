@@ -80,8 +80,10 @@ data class OutstandingBeaconUi(
 // originDeviceName is non-null exactly for a same-group peer's own report of this beacon that
 // THIS device has never itself recorded (see recomputeOutstanding) — same-mode peer-sync
 // feature, Phase 4. Null means an ordinary local COUNT_SEEN row, same as before this field
-// existed. A peer-sourced entry has no local row to target, so CountModeScreen must not offer
-// its own "Eject" link for one (ejectBeacon would just silently no-op against it).
+// existed. CountModeScreen's own "Eject" link is offered for one just the same (ejectBeacon
+// accepts a peer-only-seen beacon via allowWithoutLocalRecord — TODO.md "a bib must be ejectable
+// no matter what phone did the initial detection") — originDeviceName here is purely for the
+// "(via <device>)" display text, not an eject-availability gate.
 //
 // TODO.md "count mode lines need to follow the red->orange->green colour scheme" — syncState is
 // this device's own local row's sync status (see recomputeOutstanding), null for a peer-sourced

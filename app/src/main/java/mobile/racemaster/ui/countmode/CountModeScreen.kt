@@ -374,18 +374,17 @@ fun CountModeScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = rowColor,
                         )
-                        // A peer-sourced entry (same-mode peer-sync feature, Phase 4 — see
-                        // SeenBeaconUi's own doc) has no local row of this device's own for
-                        // Eject to target, so the link is withheld entirely rather than offering
-                        // a tap that would just silently no-op.
-                        if (seen.originDeviceName == null) {
-                            Text(
-                                "Eject",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable(onClick = withClickSound { pendingEjectBeaconNumber = seen.beaconNumber }),
-                            )
-                        }
+                        // Shown for a peer-sourced entry too (same-mode peer-sync feature, Phase
+                        // 4 — see SeenBeaconUi's own doc) — TODO.md "a bib must be ejectable no
+                        // matter what phone did the initial detection": CountModeViewModel.ejectBeacon
+                        // already accepts a peer-only-seen beacon (allowWithoutLocalRecord), so
+                        // withholding this link for one would only hide a working action.
+                        Text(
+                            "Eject",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(onClick = withClickSound { pendingEjectBeaconNumber = seen.beaconNumber }),
+                        )
                     }
                 }
             }

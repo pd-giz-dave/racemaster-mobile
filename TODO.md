@@ -509,7 +509,11 @@ In outline the 'beacon plan' consists of:
       take an `allowWithoutLocalRecord` flag so a beacon only ever counted by a peer can still be
       ejected (and a peer's own eject un-ejected) from this phone, writing a plain
       non-fold-targeting row with the race-wide beacon→bib mapping standing in for the bib number
-      a local row would otherwise have supplied.
+      a local row would otherwise have supplied. Follow-up fix: the "Seen" list's own Eject link
+      in `CountModeScreen` was still withholding itself for a peer-only-seen beacon
+      (`seen.originDeviceName != null`), on the stale assumption that `ejectBeacon` would silently
+      no-op against one — it doesn't any more, so that gate just hid a working action. Removed;
+      the link now shows for every seen beacon regardless of which phone first detected it.
 - [x] detect and rectify two count phones going out of sync with each other about beacons
       seen/ejected (eg. after one wanders out of BLE range and back), keeping the normal
       inter-change delta based — **done**: `DeviceInfo.countStatusDigest` carries a cheap content
