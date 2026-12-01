@@ -324,6 +324,24 @@ chipset capability, not an OS one.
       `bibByBeaconNumber`/etc. are, rather than a suspend read per recompute tick. Confirmed live
       on humble-ibis: "No beacons nearby" with 5 known beacons in the room but none within range,
       versus previously showing all of them regardless of distance.
+- [x] can the device itself determine what its battery capacity should be rather than it being
+      a burned-in constant (2800mAh for the XCover4) — evaluated first: no, confirmed live.
+      BatteryManager's public API has no "rated capacity" property, and the one sysfs path that
+      looked like a workaround (/sys/class/power_supply/battery/charge_full) is a static
+      per-driver constant, not a real reading, and came back permission-denied outright — even to
+      `shell` — on both a Samsung XCover7 (Android 16) and a Xiaomi Mi 9 SE (Android 10) when
+      actually tested on real hardware, so it's not something other phones joining the fleet can
+      fall back on either. No reliable device-side source exists. Also researched whether some
+      online phone-spec database could be scraped to populate/maintain a lookup table instead —
+      GSMArena has the best coverage but no API and dislikes scraping, every unofficial wrapper
+      found is small/unmaintained, and a rated capacity never changes once a phone ships, so
+      there's nothing to keep in sync after a one-time lookup anyway. Implemented instead: a
+      hand-maintained per-model lookup table, `data/battery/BatteryCapacityDatabase.kt`, keyed on
+      `Build.MODEL` (currently XCover4/XCover7/Mi 9 SE; see that file's own doc for how to add a
+      model and where its numbers came from), wired into `BatteryRepository`/`BatteryStatusLine`
+      — a model missing from the table reads as "health not available" rather than a wrong
+      number. Verified live on an XCover7 (82% health, rated 4050mAh) and a Mi 9 SE (89% health,
+      rated 3070mAh), both correct and distinct from the XCover4's 2800mAh.
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -787,8 +805,6 @@ In outline the 'beacon plan' consists of:
       follow), where something crosses feature boundaries create 'virtual' features, if I want
       to change some behaviour I do not want to go hunting all over the place to find code that
       needs tweaking
-- [ ] can the device itself determine what its battery capacity should be rather than it being
-      a burned-in constant (2800mAh for the XCover4)
 - [ ] when attempt to delete a race from the races page that is active and it asks to reset
       first, if the user selects reset instead of returning to the race list re-show the delete
       dialog so the user can go on to do the actual delete as it is not blocked by the active mode

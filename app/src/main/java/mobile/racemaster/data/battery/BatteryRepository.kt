@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -27,13 +28,19 @@ import kotlinx.coroutines.launch
  *  report the battery's current condition directly. [estimatedHoursRemaining] is the one that
  *  actually needs history: see [sampleOnce]'s own doc for the rolling window it's drawn from.
  *
- *  [RATED_FULL_CAPACITY_UAH] is hardcoded to the XCover4's own rated spec, not configurable per
- *  model — this fleet is deliberately one model throughout (see CLAUDE.md), so a per-model
- *  lookup would be speculative complexity for a need that doesn't exist yet. */
+ *  The rated capacity [healthPercent] is computed against comes from [BatteryCapacityDatabase],
+ *  keyed on this phone's own [Build.MODEL] — see that object's own doc for why a per-model table
+ *  (not a single hardcoded constant) once the fleet grew beyond one phone model, and why it's a
+ *  hand-maintained table rather than anything fetched live. */
 class BatteryStatus(
     val currentLevelPercent: Int? = null,
     val healthPercent: Int? = null,
     val estimatedFullCapacityMAh: Int? = null,
+    // Null exactly when healthPercent is — this phone's own BatteryCapacityDatabase entry, for
+    // BatteryStatusLine's own "of rated Xmah" wording (see that composable) — carried here rather
+    // than read straight off Build.MODEL in the UI layer, since the UI shouldn't need to know
+    // where the number came from.
+    val ratedCapacityMAh: Int? = null,
     val isCharging: Boolean = false,
     val estimatedHoursRemaining: Double? = null,
 )
@@ -69,9 +76,11 @@ class BatteryRepository(private val context: Context) {
      *  (both available since API 21, well within minSdk 26, no permission needed) give this
      *  device's own current level % and remaining charge in µAh — `chargeCounterUAh ÷
      *  (capacityPercent / 100.0)` is an estimate of the battery's actual FULL capacity right now,
-     *  comparable against [RATED_FULL_CAPACITY_UAH] as a health %. Either property reads back
-     *  negative on hardware that doesn't support it — left `null` in [BatteryStatus] rather than
-     *  computing a number from a sentinel.
+     *  comparable against this phone's own [BatteryCapacityDatabase] entry as a health %. Either
+     *  property reads back negative on hardware that doesn't support it — left `null` in
+     *  [BatteryStatus] rather than computing a number from a sentinel. A model missing from
+     *  [BatteryCapacityDatabase] behaves the same way — `null`, not a guess borrowed from some
+     *  other phone's rated capacity.
      *
      *  [estimatedHoursRemaining] needs actual history, not a single read: [samples] is a rolling
      *  window of (timestamp, charge-counter) pairs, capped via `takeLast` the same way
@@ -94,7 +103,12 @@ class BatteryRepository(private val context: Context) {
         } else {
             null
         }
-        val healthPercent = estimatedFullCapacityUAh?.let { (it * 100.0 / RATED_FULL_CAPACITY_UAH).toInt() }
+        val ratedCapacityUAh = BatteryCapacityDatabase.ratedCapacityUAhFor(Build.MODEL)
+        val healthPercent = if (estimatedFullCapacityUAh != null && ratedCapacityUAh != null) {
+            (estimatedFullCapacityUAh * 100.0 / ratedCapacityUAh).toInt()
+        } else {
+            null
+        }
 
         if (charging || chargeCounterUAh == null) {
             samples = emptyList()
@@ -107,6 +121,7 @@ class BatteryRepository(private val context: Context) {
             currentLevelPercent = levelPercent,
             healthPercent = healthPercent,
             estimatedFullCapacityMAh = estimatedFullCapacityUAh?.let { (it / 1000).toInt() },
+            ratedCapacityMAh = ratedCapacityUAh?.let { (it / 1000).toInt() },
             isCharging = charging,
             estimatedHoursRemaining = estimatedHoursRemaining,
         )
@@ -126,7 +141,6 @@ class BatteryRepository(private val context: Context) {
         const val TAG = "BatteryRepository"
         const val SAMPLE_INTERVAL_MILLIS = 60_000L
         const val SAMPLE_WINDOW = 30
-        const val RATED_FULL_CAPACITY_UAH = 2_800_000L
     }
 }
 

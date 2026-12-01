@@ -27,8 +27,8 @@ fun BatteryStatusLine(
     val lineStyle = style ?: MaterialTheme.typography.bodySmall
     Column {
         if (showHealth) {
-            val healthText = if (status.healthPercent != null && status.estimatedFullCapacityMAh != null) {
-                "health ${status.healthPercent}% (est. full ${status.estimatedFullCapacityMAh}mAh of rated 2800mAh)"
+            val healthText = if (status.healthPercent != null && status.estimatedFullCapacityMAh != null && status.ratedCapacityMAh != null) {
+                "health ${status.healthPercent}% (est. full ${status.estimatedFullCapacityMAh}mAh of rated ${status.ratedCapacityMAh}mAh)"
             } else {
                 "health not available on this device"
             }
