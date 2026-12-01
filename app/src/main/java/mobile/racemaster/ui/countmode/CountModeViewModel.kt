@@ -298,7 +298,30 @@ class CountModeViewModel(
     // the live "currently visible" highlight (TODO.md), recomputed into
     // CountModeUiState.outstanding's own currentlyVisible flag by the ticker in init{}. Never
     // read by commitDetection/recordCount — detection gating is unaffected by this map.
+    //
+    // In-memory only — wiped by any ViewModel recreation, including a full app process restart.
+    // Confirmed live as a real bug (TODO.md): a Mi 9 SE's app process crashed mid-Count-Mode
+    // (traced to a BLE connect failure — see MulePullClient's own "Cannot connect peripheral that
+    // has been cancelled" doc), and the fresh ViewModel it came back up as started this map empty
+    // — since checkWalkedAwayFromPen's own quiet-timer can't start counting from a `null` last-
+    // detection time, the "left the pen" notice stayed silent for tens of minutes afterward,
+    // until some later beacon sighting (not a fresh count — all 5 were already counted — just a
+    // still-broadcasting beacon nearby refreshing this map without writing anything new) finally
+    // gave it something to measure quietness against. restoredLastActivityAtMillis below is what
+    // actually fixes that: checkWalkedAwayFromPen takes the max of this map and that field, so a
+    // freshly recreated ViewModel still has a real timestamp to work from immediately.
     private val lastDetectedAtMillis = ConcurrentHashMap<Int, Long>()
+
+    // See lastDetectedAtMillis's own doc for why this exists: a durable floor under its own
+    // quiet-timer, re-derived from this race's own persisted COUNT_SEEN/COUNT_EJECTED/
+    // COUNT_UNEJECTED rows (via the statusEvents already collected below for statusByBeacon) every
+    // time that Flow re-emits — current-segment-scoped the same way observeStatusEvents already
+    // is, so an old segment from before a relocate/reset never leaks in. Null exactly when this
+    // race's current Count Mode segment has no such row yet at all (a genuinely fresh headcount,
+    // nobody's walked away from anything) — checkWalkedAwayFromPen must stay silent then, the same
+    // as it always has, not presume isolation from the very first tick.
+    @Volatile
+    private var restoredLastActivityAtMillis: Long? = null
 
     private var bibByBeaconNumber: Map<Int, Int> = emptyMap()
 
@@ -438,6 +461,7 @@ class CountModeViewModel(
                     localStatusRowByBeacon = emptyMap()
                     peerStatusRowByBeacon = emptyMap()
                     linesWithAnySyncSet = emptySet()
+                    restoredLastActivityAtMillis = null
                     _uiState.update {
                         it.copy(outstanding = emptyList(), seen = emptyList(), totalIssued = 0, uniqueBeaconsSeen = 0)
                     }
@@ -463,6 +487,10 @@ class CountModeViewModel(
                     // peer's own reported events, see mergedStatusByBeacon's own doc.
                     statusByBeacon = mergedStatusByBeacon(statusEvents, peerStatusRows)
                     notYetReseenBeacons = notYetReseenBeacons(statusEvents, peerStatusRows)
+                    // See restoredLastActivityAtMillis's own doc — statusEvents is already this
+                    // race's current-segment COUNT_SEEN/COUNT_EJECTED/COUNT_UNEJECTED rows, so
+                    // this is free (no separate query) and stays current every time it re-emits.
+                    restoredLastActivityAtMillis = statusEvents.maxOfOrNull { it.timestampMillis }
                     localStatusRowByBeacon = latestCountEventRowByBeacon(statusEvents)
                     peerStatusRowByBeacon = latestPeerCountEventRowByBeacon(peerStatusRows)
                     peerSeenOriginByBeacon = peerSeen
@@ -524,11 +552,23 @@ class CountModeViewModel(
      *  signals meant waiting on the partner link, defeating the point. Beacon silence alone is
      *  the authoritative, short-range signal for "not at the pen anymore"; partner presence here
      *  is only ever a one-time history check (has this device ever had a partner at all), never
-     *  a timing gate. */
+     *  a timing gate.
+     *
+     *  [lastBeaconAtMillis] takes the max of [lastDetectedAtMillis] (this ViewModel's own live
+     *  detections) and [restoredLastActivityAtMillis] (this race's persisted Count Mode history)
+     *  rather than just the former — see [lastDetectedAtMillis]'s own doc for the confirmed field
+     *  bug that's for: a ViewModel recreated after a crash (or any other process restart) starts
+     *  the live map empty, and without a persisted floor to fall back on this function could only
+     *  ever start measuring quietness from whatever the NEXT beacon sighting happens to be — which
+     *  may be a long time coming, or never, exactly backwards from what's wanted the moment after
+     *  a crash. */
     private fun checkWalkedAwayFromPen() {
         if (peerSyncEngine.partnerLastSeenAtMillis.value == null) return
         val now = System.currentTimeMillis()
-        val lastBeaconAtMillis = lastDetectedAtMillis.values.maxOrNull()
+        val lastBeaconAtMillis = maxOf(
+            lastDetectedAtMillis.values.maxOrNull() ?: Long.MIN_VALUE,
+            restoredLastActivityAtMillis ?: Long.MIN_VALUE,
+        ).takeIf { it != Long.MIN_VALUE }
         val beaconQuietLongEnough = lastBeaconAtMillis != null && now - lastBeaconAtMillis >= WALKED_AWAY_QUIET_MILLIS
         if (!beaconQuietLongEnough) {
             walkedAwaySnoozedUntilMillis = 0L
