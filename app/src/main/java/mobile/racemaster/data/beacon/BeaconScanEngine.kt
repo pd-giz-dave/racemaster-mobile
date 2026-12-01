@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.MuleRepository
 import mobile.racemaster.data.mule.ProgressRepository
@@ -80,6 +81,7 @@ class BeaconScanEngine(
     private val bibSpeaker: BibSpeaker,
     private val beeper: Beeper,
     private val bluetoothStateRepository: BluetoothStateRepository,
+    private val bleConnectionLog: BleConnectionLog,
 ) {
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "Uncaught exception in BeaconScanEngine — swallowed to avoid crashing the app", throwable)
@@ -163,12 +165,17 @@ class BeaconScanEngine(
     private var scanJob: Job? = null
 
     /** Collects the one shared scan [MuleRepository.scanForAdvertisements] exposes (fans out the
-     *  same native scan Mule Mode's own scanning uses, rather than opening a second one). Unlike
-     *  [mobile.racemaster.ui.beaconidentify.IdentifyFobViewModel]'s identical collect-and-catch
-     *  shape, this engine runs for an entire multi-hour race rather than one screen's lifetime, so
-     *  a transient upstream failure retries instead of silently ending detection for the rest of
-     *  the race — the `while (isActive)` here is this specific launched coroutine's own
-     *  liveness, same as [mobile.racemaster.data.mule.MuleSyncEngine]'s loops use. */
+     *  same native scan Mule Mode's own scanning uses, rather than opening a second one). This
+     *  engine runs for an entire multi-hour race rather than one screen's lifetime, so a transient
+     *  upstream failure retries instead of silently ending detection for the rest of the race —
+     *  the `while (isActive)` here is this specific launched coroutine's own liveness, same as
+     *  [mobile.racemaster.data.mule.MuleSyncEngine]'s loops use, and the same fix
+     *  [mobile.racemaster.ui.countmode.CountModeViewModel], [mobile.racemaster.ui.closemode.CloseModeViewModel]
+     *  and [mobile.racemaster.ui.beaconidentify.IdentifyFobViewModel]'s own identical collectors
+     *  all needed for the same reason: each stays open for hours too, just across separate
+     *  screens rather than this process-lifetime engine. [RangeCalibrationViewModel] is the one
+     *  deliberate exception — a short, actively operator-watched diagnostic tool where a dead
+     *  scan is immediately obvious. */
     private fun startScan() {
         if (scanJob?.isActive == true) return
         scanJob = engineScope.launch {
@@ -178,7 +185,10 @@ class BeaconScanEngine(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "beacon scan failed — retrying", e)
+                    // Gated behind the Bluetooth logging toggle, not .warn() — see
+                    // CountModeViewModel/CloseModeViewModel's identical collectors for why this
+                    // family of failure needs a persisted trail, not just logcat.
+                    bleConnectionLog.log("beacon-scan", "failed — retrying: $e")
                     delay(SCAN_RETRY_DELAY)
                 }
             }

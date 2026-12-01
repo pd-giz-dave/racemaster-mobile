@@ -1,6 +1,5 @@
 package mobile.racemaster.ui.closemode
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -28,6 +27,7 @@ import mobile.racemaster.data.beacon.BeaconRepository
 import mobile.racemaster.data.beacon.BeaconScanDecoder
 import mobile.racemaster.data.beacon.DxCp27Protocol
 import mobile.racemaster.data.db.entity.HistoryAction
+import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.BtPollingStatus
 import mobile.racemaster.data.mule.LocationStateRepository
@@ -154,6 +154,7 @@ class CloseModeViewModel(
     bluetoothStateRepository: BluetoothStateRepository,
     locationStateRepository: LocationStateRepository,
     private val serverStatusRepository: ServerStatusRepository,
+    private val bleConnectionLog: BleConnectionLog,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(CloseModeUiState())
     val uiState: StateFlow<CloseModeUiState> = _uiState.asStateFlow()
@@ -302,34 +303,48 @@ class CloseModeViewModel(
         _uiState.update { it.copy(closed = closed) }
     }
 
+    // Retries on failure rather than giving up for the rest of the screen visit — same fix, same
+    // reasoning, as CountModeViewModel's own identical collector (confirmed live: a transient
+    // upstream failure here silently and permanently ended Close Mode's "nearby beacons" list for
+    // hours, recovering only once the operator left and re-entered the screen, which is exactly
+    // what re-creating this ViewModel did for CountModeViewModel's own pre-fix bug).
     private suspend fun collectAdvertisements() {
-        try {
-            muleRepository.scanForAdvertisements().collect { advertisement ->
-                val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
-                handleReopenDetection(beacon.beaconNumber)
-                val now = System.currentTimeMillis()
-                trackingByAddress.compute(beacon.address) { _, existing ->
-                    if (existing == null) {
-                        Tracking(
-                            beaconNumber = beacon.beaconNumber,
-                            measuredPowerDbm = beacon.measuredPowerDbm,
-                            advertisement = advertisement,
-                            smoothedRssi = beacon.rssi.toDouble(),
-                            lastSeenAtMillis = now,
-                        )
-                    } else {
-                        existing.apply {
-                            this.advertisement = advertisement
-                            smoothedRssi = RSSI_SMOOTHING_ALPHA * beacon.rssi + (1 - RSSI_SMOOTHING_ALPHA) * smoothedRssi
-                            lastSeenAtMillis = now
+        while (viewModelScope.isActive) {
+            try {
+                muleRepository.scanForAdvertisements().collect { advertisement ->
+                    val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
+                    handleReopenDetection(beacon.beaconNumber)
+                    val now = System.currentTimeMillis()
+                    trackingByAddress.compute(beacon.address) { _, existing ->
+                        if (existing == null) {
+                            Tracking(
+                                beaconNumber = beacon.beaconNumber,
+                                measuredPowerDbm = beacon.measuredPowerDbm,
+                                advertisement = advertisement,
+                                smoothedRssi = beacon.rssi.toDouble(),
+                                lastSeenAtMillis = now,
+                            )
+                        } else {
+                            existing.apply {
+                                this.advertisement = advertisement
+                                smoothedRssi = RSSI_SMOOTHING_ALPHA * beacon.rssi + (1 - RSSI_SMOOTHING_ALPHA) * smoothedRssi
+                                lastSeenAtMillis = now
+                            }
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Gated behind the Bluetooth logging toggle, not .warn() — a caught exception
+                // from the shared scan, not a confirmed OS/hardware failure. See
+                // CountModeViewModel's identical call for why this is logged at all: this exact
+                // failure, in this exact collector, is what left the "nearby beacons" list dead
+                // for hours in the field with nothing left in logcat to diagnose it by the time
+                // anyone looked.
+                bleConnectionLog.log("beacon-scan", "failed — retrying: $e")
+                delay(SCAN_RETRY_DELAY_MILLIS)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "beacon scan failed", e)
         }
     }
 
@@ -454,7 +469,6 @@ class CloseModeViewModel(
     }
 
     companion object {
-        private const val TAG = "CloseModeViewModel"
         private val RECOMPUTE_INTERVAL = 300.milliseconds
 
         // Hysteresis for the nearby list (TODO.md: "beacons that are very close drop out of the
@@ -472,6 +486,10 @@ class CloseModeViewModel(
         private const val RSSI_SMOOTHING_ALPHA = 0.15
         private const val RESULT_DISPLAY_MILLIS = 5_000L
 
+        // See collectAdvertisements' own doc — same value CountModeViewModel/BeaconScanEngine's
+        // own SCAN_RETRY_DELAY(_MILLIS) use.
+        private const val SCAN_RETRY_DELAY_MILLIS = 5_000L
+
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val container = appContainer()
@@ -485,6 +503,7 @@ class CloseModeViewModel(
                     container.bluetoothStateRepository,
                     container.locationStateRepository,
                     container.serverStatusRepository,
+                    container.bleConnectionLog,
                 )
             }
         }

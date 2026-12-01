@@ -118,7 +118,10 @@ class DefaultAppContainer(context: Context) : AppContainer {
     }
 
     override val beaconScanEngine: BeaconScanEngine by lazy {
-        BeaconScanEngine(muleRepository, progressRepository, settingsRepository, raceRepository, bibsModeRepository, bibSpeaker, Beeper(context), bluetoothStateRepository)
+        BeaconScanEngine(
+            muleRepository, progressRepository, settingsRepository, raceRepository, bibsModeRepository, bibSpeaker,
+            Beeper(context), bluetoothStateRepository, bleConnectionLog,
+        )
     }
 
     override val serverStatusRepository: ServerStatusRepository by lazy {

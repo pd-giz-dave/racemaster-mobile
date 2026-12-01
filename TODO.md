@@ -776,6 +776,13 @@ In outline the 'beacon plan' consists of:
       follow), where something crosses feature boundaries create 'virtual' features, if I want
       to change some behaviour I do not want to go hunting all over the place to find code that
       needs tweaking
+- [ ] can the device itself determine what its battery capacity should be rather than it being
+      a burned-in constant (2800mAh for the XCover4)
+- [ ] close beacon range should be close like the check beacon range
+- [ ] when attempt to delete a race from the races page that is active and it asks to reset
+      first, if the user selects reset instead of returning to the race list re-show the delete
+      dialog so the user can go on to do the actual delete as it is not blocked by the active mode
+- [ ] only show the back icon (<-) if its destination differs from home, otherwise just show home
 
 ## Factor out all the BLe stuff so there is a single source of truth
 
@@ -870,6 +877,35 @@ In outline the 'beacon plan' consists of:
       schedule a relaunch, then `Process.killProcess`, mirroring the force-stop+relaunch remedy
       already confirmed to work for a genuine radio-level wedge) or "Stay" (re-asks after a
       2-minute snooze if still wedged).
+- [x] **correction to the entry above**: "Close Mode's own detection runs through
+      `BeaconScanEngine`" was wrong — `BeaconScanEngine` is BIBS Mode's own auto-commit detector
+      only; Close Mode's "nearby beacons" list is a completely separate collector,
+      `CloseModeViewModel.collectAdvertisements()`, which had the exact same missing-retry bug
+      `CountModeViewModel`'s did and was never fixed at the same time. Confirmed live:
+      humble-ibis's Close Mode lost all 5 nearby beacons for several hours (also tripping the
+      BLE-wedge "stuck" dialog above), recovering the instant the operator left and re-entered
+      the screen — exactly the signature of a dead, un-retried collector, not an actual radio
+      wedge. Fixed with the identical `while (isActive) { try {...} catch { delay; retry } }`
+      wrap. `RangeCalibrationViewModel` checked too and deliberately left as-is — a short,
+      actively operator-watched calibration tool where a dead scan is immediately obvious.
+      `IdentifyFobViewModel` initially judged the same way, but **corrected per explicit
+      direction**: it's the Identify Fob (Check Beacon) screen, left open for an entire
+      registration session that can itself span hours, not a quick one-off check — so it needed
+      the identical fix too, applied separately below.
+- [x] `IdentifyFobViewModel.collectAdvertisements()` had the same missing-retry bug, missed above
+      because its own doc undersold how long it's actually left open for (registration can run
+      for hours, not "check one fob and move on") — fixed with the same
+      `while (isActive) { try {...} catch { delay; retry } }` wrap.
+- [x] per explicit direction, audited every `BleConnectionLog.warn()`/plain `Log.w` call site for
+      whether BLE failures are "always behind the Bluetooth logging gate" — found every existing
+      `.warn()` already legitimate (a real caught exception or OS status code, not a heuristic),
+      but the "beacon/peer scan failed — retrying" family (`CountModeViewModel`,
+      `CloseModeViewModel`, `BeaconScanEngine`, `PeerSyncEngine`'s discovery scan,
+      `IdentifyFobViewModel`) only ever logged to plain `Log.w` — no persisted record, which is
+      exactly why there was nothing left in logcat to diagnose the humble-ibis incident above by
+      the time it was reported hours later. Wired `BleConnectionLog` into `CloseModeViewModel`/
+      `BeaconScanEngine`/`IdentifyFobViewModel` (all newly) and added a gated `.log(...)` call
+      alongside the existing `Log.w` in all five.
 
 ## Start line
 

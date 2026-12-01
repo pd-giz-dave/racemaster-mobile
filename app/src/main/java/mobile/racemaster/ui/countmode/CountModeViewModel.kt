@@ -1,6 +1,5 @@
 package mobile.racemaster.ui.countmode
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -765,7 +764,13 @@ class CountModeViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "beacon scan failed — retrying", e)
+                // Gated behind the Bluetooth logging toggle, not .warn() — this is a caught
+                // exception from the shared scan, not a confirmed OS/hardware failure, and the
+                // whole point is a persisted trail to look back on after the fact (confirmed
+                // missing in the field — see CloseModeViewModel's identical collector, which hit
+                // this same failure with nothing left in logcat hours later by the time anyone
+                // looked).
+                bleConnectionLog.log("beacon-scan", "failed — retrying: $e")
                 delay(SCAN_RETRY_DELAY_MILLIS)
             }
         }
@@ -903,8 +908,6 @@ class CountModeViewModel(
     }
 
     companion object {
-        private const val TAG = "CountModeViewModel"
-
         // See collectAdvertisements' own doc — same value BeaconScanEngine.SCAN_RETRY_DELAY uses.
         private const val SCAN_RETRY_DELAY_MILLIS = 5_000L
 

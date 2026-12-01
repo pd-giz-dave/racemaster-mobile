@@ -403,7 +403,10 @@ class PeerSyncEngine(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "peer-sync discovery scan failed — retrying", e)
+                    // Gated behind the Bluetooth logging toggle, not .warn() — same reasoning as
+                    // every other "shared scan failed — retrying" catch in this codebase now
+                    // uses (see CountModeViewModel/CloseModeViewModel/BeaconScanEngine).
+                    bleConnectionLog.log("peer-discovery-scan", "failed — retrying: $e")
                 }
                 delay(DISCOVERY_RETRY_DELAY)
             }
