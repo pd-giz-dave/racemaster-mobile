@@ -29,6 +29,7 @@ import mobile.racemaster.ui.modepicker.ModePickerScreen
 import mobile.racemaster.ui.modepicker.NameDeviceScreen
 import mobile.racemaster.ui.modepicker.SetupDeviceScreen
 import mobile.racemaster.ui.mulemode.MuleModeScreen
+import mobile.racemaster.ui.mulemode.LocalServerSetupScreen
 import mobile.racemaster.ui.mulemode.MuleServerSetupScreen
 import mobile.racemaster.ui.mulemode.SetupOptionsScreen
 import mobile.racemaster.ui.racedetails.RaceDetailsScreen
@@ -125,6 +126,7 @@ fun RacemasterNavHost(modifier: Modifier = Modifier) {
                         onSetupServer = { navController.navigate(Routes.MULE_SERVER_SETUP) },
                         onOptions = { navController.navigate(Routes.SETUP_OPTIONS) },
                         onSetupRace = { navController.navigate(Routes.SETUP_RACE) },
+                        onLocalServerSetup = { navController.navigate(Routes.LOCAL_SERVER_SETUP) },
                     )
                 }
                 composable(Routes.IDENTIFY_FOB) {
@@ -224,6 +226,12 @@ fun RacemasterNavHost(modifier: Modifier = Modifier) {
                 }
                 composable(Routes.MULE_SERVER_SETUP) {
                     MuleServerSetupScreen(
+                        onDone = { navController.popBackStack() },
+                        onHome = { navController.navigateHome() },
+                    )
+                }
+                composable(Routes.LOCAL_SERVER_SETUP) {
+                    LocalServerSetupScreen(
                         onDone = { navController.popBackStack() },
                         onHome = { navController.navigateHome() },
                     )

@@ -12,6 +12,7 @@ import mobile.racemaster.data.beacon.DxCp27Client
 import mobile.racemaster.data.beacon.RangeSampleLogger
 import mobile.racemaster.data.db.MIGRATION_41_42
 import mobile.racemaster.data.db.RacemasterDatabase
+import mobile.racemaster.data.localserver.LocalServerRepository
 import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.LocationStateRepository
@@ -57,6 +58,7 @@ interface AppContainer {
     val peerGroupDetector: PeerGroupDetector
     val peerSyncEngine: PeerSyncEngine
     val bleConnectionLog: BleConnectionLog
+    val localServerRepository: LocalServerRepository
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
@@ -160,5 +162,9 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val peerSyncRepository: PeerSyncRepository by lazy {
         PeerSyncRepository(database.peerSeenRecordDao())
+    }
+
+    override val localServerRepository: LocalServerRepository by lazy {
+        LocalServerRepository(context, settingsRepository, raceRepository, muleRepository, progressRepository)
     }
 }

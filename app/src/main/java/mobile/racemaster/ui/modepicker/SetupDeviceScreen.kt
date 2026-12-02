@@ -65,6 +65,7 @@ fun SetupDeviceScreen(
     onSetupServer: () -> Unit,
     onOptions: () -> Unit,
     onSetupRace: () -> Unit,
+    onLocalServerSetup: () -> Unit,
     connectivityViewModel: MuleModeViewModel = viewModel(factory = MuleModeViewModel.Factory),
 ) {
     val uiState by connectivityViewModel.uiState.collectAsStateWithLifecycle()
@@ -130,6 +131,16 @@ fun SetupDeviceScreen(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Setup Race") }
+                // TODO.md's "Mule mode tweak" — lets the web app connect over the dongle-provided
+                // WiFi this device is on, instead of Bluetooth from the browser.
+                Button(
+                    onClick = withClickSound(onLocalServerSetup),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Connect to Web App via WiFi") }
             }
             Column {
                 KeepScreenOnStatus()

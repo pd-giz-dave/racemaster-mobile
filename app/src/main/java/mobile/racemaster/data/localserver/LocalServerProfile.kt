@@ -1,0 +1,88 @@
+package mobile.racemaster.data.localserver
+
+import kotlinx.serialization.Serializable
+import mobile.racemaster.data.mule.ProgressPayload
+import mobile.racemaster.data.mule.SyncRecord
+
+/**
+ * Wire shapes for the phone's own local HTTP server (see [LocalHttpServer]) — the WiFi twin of
+ * [mobile.racemaster.data.mule.MuleGattProfile]'s BLE wire shapes. Deliberately reuses
+ * [SyncRecord]/[ProgressPayload] as-is rather than a parallel server-string-timestamp shape
+ * (unlike [mobile.racemaster.data.mule.MuleSyncClient]'s private `ServerSyncRecord`): the
+ * consumer here (the racemaster web app's own `phone-wifi-connect.js`) already has to speak
+ * this exact raw-epoch shape for its existing Bluetooth path (`mule-ble.js`), and does its own
+ * conversion to the remote server's formatted-timestamp shape before ever pushing onward — see
+ * TODO.md's "Mule mode tweak" for why this device still relays to the remote server on its own
+ * schedule regardless of this feature.
+ */
+
+/** `GET /api/local/status` — a cheap summary of what this phone currently holds for its own
+ *  active race, so the web app can decide whether a pull is even worth making. */
+@Serializable
+data class LocalDeviceStatus(
+    val deviceId: String,
+    val deviceName: String,
+    val raceLabel: String,
+    val lastLineNumber: Long,
+)
+
+/** `POST /api/local/{raceLabel}` body — the web app pushing records it holds (e.g. typed
+ *  directly into the browser, or relayed from a different device it only ever reached itself)
+ *  into this phone, so [mobile.racemaster.data.mule.MuleRepository.pushToServer] picks them up
+ *  on its own next push cycle. [deviceName] identifies the web app itself as the record's
+ *  origin for Race History's "From {name}" display — not a real nearby phone's deviceId. */
+@Serializable
+data class LocalSyncPushRequest(
+    val deviceName: String = "RaceMaster (web)",
+    val records: List<SyncRecord>,
+)
+
+@Serializable
+data class LocalSyncPushResponse(val added: Int)
+
+/** Uniform JSON error body for every non-2xx response this server sends — mirrors the
+ *  racemaster server's own `{"error": "..."}` shape (see `server/http-utils.js`) purely for
+ *  familiarity, not because any shared client code decodes both. */
+@Serializable
+data class LocalErrorResponse(val error: String)
+
+/** `GET /api/local/{raceLabel}/history?since=` response — this device's own history past
+ *  `since`, the pull direction the remote server's own API never needed (it's always the one
+ *  being pushed to, never pulled from) — see [LocalHttpServer]'s own route table doc. */
+@Serializable
+data class LocalSyncPullResponse(val records: List<SyncRecord>)
+
+/** `POST /api/local/{raceLabel}/ack` body — the web app confirming it has durably received and
+ *  stored up to [lineNumbers], the HTTP twin of
+ *  [mobile.racemaster.data.mule.MuleGattProfile.ACK_CHARACTERISTIC_UUID]'s own `isSink = true`
+ *  BLE ack from the exact same web app over Bluetooth. */
+@Serializable
+data class LocalAckRequest(val lineNumbers: List<Long>)
+
+/** `GET /api/local/{raceLabel}/progress` response — null body (via a 404) means this device
+ *  holds no progress for that race yet, same convention as the remote server's own
+ *  `GET .../progress`. */
+@Serializable
+data class LocalProgressResponse(val payload: ProgressPayload)
+
+/** What the Setup screen shows the operator to type into the web app once, and what
+ *  `GET /api/local/pair` re-displays to an already-paired caller. [address] is this device's
+ *  best-known current WiFi IP — null if it can't be determined (no WiFi connection right now).
+ *  [mdnsName] is the name actually confirmed by [NsdAdvertiser] — may differ from what was
+ *  requested if Android renamed it to avoid a collision — null while advertising hasn't
+ *  succeeded (yet, or at all on this device/network). */
+@Serializable
+data class PairingInfo(
+    val token: String,
+    val address: String?,
+    val port: Int,
+    val mdnsName: String?,
+)
+
+/** Fixed local-server port — deliberately not user-configurable (see TODO.md's own plan doc for
+ *  why: a port conflict is an unlikely-enough failure mode that it isn't worth the support
+ *  surface of a configurable value yet). Chosen clear of 3000, the port
+ *  `scripts/dev-server.sh`'s own local companion-server dev loop already uses on a developer's
+ *  machine (irrelevant on a real phone, but worth staying clear of during development/testing on
+ *  the same machine/emulator). */
+const val LOCAL_SERVER_PORT = 8787

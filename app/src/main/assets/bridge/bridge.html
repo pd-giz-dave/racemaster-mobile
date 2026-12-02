@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RaceMaster phone bridge</title>
+<style>
+  body { font-family: sans-serif; padding: 24px; color: #222; background: #fafafa; }
+  #status { font-size: 14px; color: #555; }
+</style>
+</head>
+<body>
+<p id="status">Connecting to RaceMaster web app&hellip;</p>
+<script>
+// Served by the phone's own local HTTP server (see LocalHttpServer.kt) so it can talk to that
+// same server's API same-origin, with no mixed-content block — the HTTPS web app never fetches
+// this phone's plain http:// address directly, only exchanges postMessage with this page, which
+// it opened as a popup. See TODO.md's "Mule mode tweak" plan for the design this implements.
+(function () {
+  "use strict";
+
+  var params = new URLSearchParams(window.location.search);
+  var expectedOrigin = params.get("origin");
+  var statusEl = document.getElementById("status");
+
+  if (!window.opener || !expectedOrigin) {
+    statusEl.textContent = "This page is only useful opened as a popup from the RaceMaster web app.";
+    return;
+  }
+
+  function setStatus(text) {
+    statusEl.textContent = text;
+  }
+
+  function postToOpener(message) {
+    window.opener.postMessage(message, expectedOrigin);
+  }
+
+  window.addEventListener("message", function (event) {
+    // Strict origin AND source checks — the token itself (carried in each request's own
+    // payload, never the URL) is the boundary against another DEVICE on the same WiFi; this is
+    // the boundary against another PAGE on this same browser hijacking the channel.
+    if (event.origin !== expectedOrigin || event.source !== window.opener) return;
+    var msg = event.data;
+    if (!msg || msg.type !== "bridge-request") return;
+
+    var id = msg.id;
+    var init = {
+      method: msg.method,
+      headers: { Authorization: "Bearer " + msg.token },
+    };
+    if (msg.body !== undefined && msg.body !== null) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(msg.body);
+    }
+
+    fetch(msg.path, init)
+      .then(function (response) {
+        var status = response.status;
+        return response
+          .json()
+          .catch(function () { return null; })
+          .then(function (body) {
+            postToOpener({ type: "bridge-response", id: id, status: status, body: body });
+          });
+      })
+      .catch(function (err) {
+        postToOpener({ type: "bridge-response", id: id, status: 0, body: null, error: String(err) });
+      });
+  });
+
+  setStatus("Connected — keep this window open (minimise it if you like). Closing it ends the connection.");
+  postToOpener({ type: "bridge-ready" });
+})();
+</script>
+</body>
+</html>

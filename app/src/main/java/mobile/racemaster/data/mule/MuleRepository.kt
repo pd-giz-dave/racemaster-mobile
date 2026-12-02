@@ -24,6 +24,13 @@ import mobile.racemaster.data.settings.SettingsRepository
 
 private const val TAG = "MuleRepository"
 
+// See MuleRepository.storeRecordsFromLocalPush's own doc. Distinct from
+// PeripheralSyncService's own WEB_APP_TARGET_ID ("racemaster-web") — that one names the web app
+// as a SINK (something an ack confirms data reached); this names it as a pulled-records SOURCE
+// (something that pushed new data in), a different PulledRecordEntity identity even though both
+// ultimately mean "the racemaster web app, talking to this exact phone."
+private const val LOCAL_PUSH_SOURCE_DEVICE_ID = "racemaster-web-local"
+
 // deviceName comes from the entity's own column, not the decoded record — SyncRecord itself
 // carries no per-line device name (see its own doc). syncedToLabel mirrors a local race's own
 // LineSyncEntity.targetName (see PulledRecordEntity.syncedTargetName's own doc) so a pulled
@@ -459,6 +466,25 @@ class MuleRepository(
         )
         return records.size
     }
+
+    /** Called by the new local HTTP server (see
+     *  [mobile.racemaster.data.localserver.LocalHttpServer]) when the web app pushes records
+     *  into this phone over its WiFi bridge rather than this phone pulling them from a BLE
+     *  peripheral — the local-WiFi twin of [storePulledRecords]'s own BLE call site. Lands in
+     *  the exact same pulled-records inbox, under [raceLabel] (this device's own active race,
+     *  not a genuinely different device's), so [pushToServer] relays it to the remote server on
+     *  its own next cycle exactly like any other Mule-pulled data — see TODO.md's own "Mule mode
+     *  tweak" plan for why nothing further needs to change for that half. `direct = true`: this
+     *  came straight from the pushing party (the web app) itself, never relayed through another
+     *  mule, so generation ordering never has reason to refuse it. */
+    suspend fun storeRecordsFromLocalPush(raceLabel: String, deviceName: String, records: List<SyncRecord>): Int =
+        storePulledRecords(
+            sourceRaceLabel = raceLabel,
+            sourceDeviceId = LOCAL_PUSH_SOURCE_DEVICE_ID,
+            sourceDeviceName = deviceName,
+            records = records,
+            direct = true,
+        )
 
     suspend fun login(baseUrl: String, username: String, password: String) {
         val normalizedUrl = normalizeBaseUrl(baseUrl)

@@ -25,6 +25,9 @@ object Routes {
     // now gets created, independent of mode selection.
     const val SETUP_RACE = "setup_race"
     const val MULE_SERVER_SETUP = "mule_server_setup"
+    // TODO.md's "Mule mode tweak" — pairing/token/address for the web app's WiFi connection,
+    // distinct from MULE_SERVER_SETUP above (the unrelated remote-server login).
+    const val LOCAL_SERVER_SETUP = "local_server_setup"
 
     // Mode Picker's "Beacons" button lands here, not straight on any one operation — see
     // BeaconOperationsScreen's own doc for why a hub beat a 4th top-level button.

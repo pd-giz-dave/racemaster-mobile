@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.data.mule.BtPollingStatus
+import mobile.racemaster.data.localserver.LocalServerService
 import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.data.mule.ServerStatusState
 import mobile.racemaster.data.repository.displayName
@@ -257,6 +258,10 @@ fun ModePickerScreen(
                         // (see PeripheralSyncService.stop's own doc). Confirmed in the field
                         // as Bluetooth staying visibly active after Exit was confirmed.
                         activity?.let { PeripheralSyncService.stop(it) }
+                        // Same reasoning as PeripheralSyncService.stop above — a laptop control
+                        // page has no business staying reachable once the operator has
+                        // deliberately exited the whole app.
+                        activity?.let { LocalServerService.stop(it) }
                         activity?.finish()
                     },
                 ) { Text("Exit") }

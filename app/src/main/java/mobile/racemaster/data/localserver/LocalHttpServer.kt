@@ -1,0 +1,199 @@
+package mobile.racemaster.data.localserver
+
+import android.content.Context
+import android.util.Log
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.call
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.receive
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
+import mobile.racemaster.data.db.entity.RaceEntity
+import mobile.racemaster.data.mule.MuleRepository
+import mobile.racemaster.data.mule.ProgressRepository
+import mobile.racemaster.data.mule.toPayload
+import mobile.racemaster.data.mule.toSyncRecord
+import mobile.racemaster.data.repository.RaceRepository
+import mobile.racemaster.data.settings.SettingsRepository
+
+private const val TAG = "LocalHttpServer"
+
+/**
+ * The phone's own embedded HTTP server — see TODO.md's "Mule mode tweak" plan this implements.
+ * Binds every interface (`0.0.0.0`), not just loopback, since its whole purpose is being
+ * reachable from a laptop on the same dongle-provided WiFi network, not just this process.
+ *
+ * Route table (bearer-gated via [requireLocalToken] except the first three):
+ *  - `GET /`, `GET /bridge.html` — the bridge page a laptop opens in a popup (see
+ *    `app/src/main/assets/bridge/bridge.html`); must be reachable before the operator has ever
+ *    typed the pairing token anywhere.
+ *  - `GET /api/local/ping` — no-auth reachability probe.
+ *  - `GET /api/local/pair` — re-displays [PairingInfo] to an already-paired caller.
+ *  - `GET /api/local/status` — [LocalDeviceStatus] for this device's own active race.
+ *  - `GET /api/local/{raceLabel}/history?since=` — this device's own history past `since`
+ *    (the pull direction the remote server's own API never needed — it's always pushed to,
+ *    never pulled from).
+ *  - `POST /api/local/{raceLabel}` — the web app pushing records into this phone (see
+ *    [MuleRepository.storeRecordsFromLocalPush]).
+ *  - `POST /api/local/{raceLabel}/ack` — the web app confirming receipt, the HTTP twin of its
+ *    own BLE ack (`isSink = true`) — see [RaceRepository.recordLineSyncs].
+ *  - `GET`/`POST /api/local/{raceLabel}/progress` — passthrough to/from [ProgressRepository].
+ *
+ * Calls only [raceRepository]/[muleRepository]/[progressRepository] — never a raw DAO — per
+ * this app's own layering rule (see STRUCTURE.md).
+ */
+class LocalHttpServer(
+    private val context: Context,
+    private val raceRepository: RaceRepository,
+    private val muleRepository: MuleRepository,
+    private val progressRepository: ProgressRepository,
+    private val settingsRepository: SettingsRepository,
+) {
+    private var server: EmbeddedServer<*, *>? = null
+
+    // Same "active race" resolution PeripheralSyncService's own servingState tracks — see
+    // SettingsRepository.activeRaceId's own doc. Re-read on every request rather than cached,
+    // since this server's own request rate is far lower than BLE's hot path ever was.
+    private suspend fun activeRace(): RaceEntity? =
+        settingsRepository.activeRaceId.first()?.let { raceRepository.getRace(it) }
+
+    /** Starts the server on [LOCAL_SERVER_PORT], gated by [token]. No-op if already running. */
+    fun start(token: String) {
+        if (server != null) return
+        server = embeddedServer(CIO, port = LOCAL_SERVER_PORT, host = "0.0.0.0") {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+            routing {
+                get("/") { call.respondBridgePage() }
+                get("/bridge.html") { call.respondBridgePage() }
+
+                get("/api/local/ping") {
+                    call.respond(mapOf("ok" to true))
+                }
+
+                get("/api/local/pair") {
+                    if (!call.requireLocalToken(token)) return@get
+                    val deviceName = settingsRepository.getOrCreateDeviceName()
+                    call.respond(PairingInfo(token = token, address = null, port = LOCAL_SERVER_PORT, mdnsName = deviceName))
+                }
+
+                get("/api/local/status") {
+                    if (!call.requireLocalToken(token)) return@get
+                    val deviceId = settingsRepository.getOrCreateDeviceId()
+                    val deviceName = settingsRepository.getOrCreateDeviceName()
+                    val race = activeRace()
+                    call.respond(
+                        LocalDeviceStatus(
+                            deviceId = deviceId,
+                            deviceName = deviceName,
+                            raceLabel = race?.label.orEmpty(),
+                            lastLineNumber = (race?.nextLineNumber ?: 1L) - 1L,
+                        ),
+                    )
+                }
+
+                get("/api/local/{raceLabel}/history") {
+                    if (!call.requireLocalToken(token)) return@get
+                    val raceLabel = call.parameters["raceLabel"].orEmpty()
+                    val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+                    val race = raceRepository.getRaceByLabel(raceLabel)
+                    if (race == null) {
+                        call.respond(LocalSyncPullResponse(emptyList()))
+                        return@get
+                    }
+                    val records = raceRepository.getHistorySinceLineNumber(race.id, since)
+                        .map { it.toSyncRecord(race.timeModeStartedAtMillis) }
+                    call.respond(LocalSyncPullResponse(records))
+                }
+
+                post("/api/local/{raceLabel}") {
+                    if (!call.requireLocalToken(token)) return@post
+                    val raceLabel = call.parameters["raceLabel"].orEmpty()
+                    val body = call.receive<LocalSyncPushRequest>()
+                    val added = muleRepository.storeRecordsFromLocalPush(raceLabel, body.deviceName, body.records)
+                    call.respond(LocalSyncPushResponse(added))
+                }
+
+                post("/api/local/{raceLabel}/ack") {
+                    if (!call.requireLocalToken(token)) return@post
+                    val raceLabel = call.parameters["raceLabel"].orEmpty()
+                    val body = call.receive<LocalAckRequest>()
+                    val race = raceRepository.getRaceByLabel(raceLabel)
+                    if (race != null && body.lineNumbers.isNotEmpty()) {
+                        raceRepository.recordLineSyncs(
+                            race.id, body.lineNumbers,
+                            targetId = WEB_APP_WIFI_TARGET_ID, targetName = WEB_APP_WIFI_TARGET_NAME, isSink = true,
+                        )
+                    }
+                    call.respond(HttpStatusCode.OK)
+                }
+
+                get("/api/local/{raceLabel}/progress") {
+                    if (!call.requireLocalToken(token)) return@get
+                    val current = progressRepository.current.value
+                    val raceLabel = call.parameters["raceLabel"].orEmpty()
+                    if (current == null || current.raceLabel != raceLabel) {
+                        call.respond(HttpStatusCode.NotFound, LocalErrorResponse("No progress recorded for this race yet"))
+                        return@get
+                    }
+                    call.respond(LocalProgressResponse(current.toPayload()))
+                }
+
+                post("/api/local/{raceLabel}/progress") {
+                    if (!call.requireLocalToken(token)) return@post
+                    val raceLabel = call.parameters["raceLabel"].orEmpty()
+                    val body = call.receive<LocalProgressResponse>()
+                    val race = raceRepository.getRaceByLabel(raceLabel)
+                    if (race != null) {
+                        progressRepository.storeFromBle(race.id, raceLabel, body.payload)
+                    }
+                    call.respond(HttpStatusCode.OK)
+                }
+            }
+        }
+        try {
+            server?.start(wait = false)
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't start the local HTTP server", e)
+            server = null
+        }
+    }
+
+    fun stop() {
+        server?.stop(gracePeriodMillis = 500, timeoutMillis = 1_000)
+        server = null
+    }
+
+    private suspend fun ApplicationCall.respondBridgePage() {
+        val html = runCatching {
+            context.assets.open("bridge/bridge.html").bufferedReader().use { it.readText() }
+        }.getOrNull()
+        if (html == null) {
+            respond(HttpStatusCode.InternalServerError)
+        } else {
+            respondText(html, ContentType.Text.Html)
+        }
+    }
+
+    companion object {
+        // Mirrors PeripheralSyncService's own WEB_APP_TARGET_NAME convention (a human-readable
+        // "synced to" label), but a distinct id — this ack travels over WiFi, not Bluetooth, and
+        // the two transports' own sink confirmations should never be conflated when Race History
+        // shows which route actually confirmed a line.
+        private const val WEB_APP_WIFI_TARGET_ID = "racemaster-web-wifi"
+        private const val WEB_APP_WIFI_TARGET_NAME = "RaceMaster (web, WiFi)"
+    }
+}

@@ -39,6 +39,12 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!-- mDNS (NsdManager) advertising is multicast — needed so the local WiFi server's
+         NsdAdvertiser can hold a WifiManager.MulticastLock while advertising; several OEM WiFi
+         stacks otherwise silently drop outgoing multicast packets. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Android 13+ (API 33+) runtime permission to post/update the ongoing sync notification
          (PeripheralSyncService.updateNotification) — requested alongside the Bluetooth trio in
@@ -112,6 +118,20 @@
             android:name=".data.mule.PeripheralSyncService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="true" />
+
+        <!-- Android 14+ (API 34+) requires every foreground service to declare a type and, for
+             restricted types, a justification for Play Console review. Justification: this
+             service runs a small local HTTP server (TODO.md's own "Mule mode tweak") so the
+             companion web app, running on a laptop tethered to this phone via a WiFi dongle with
+             no internet, can pull/push race data directly rather than over Bluetooth —
+             dataSync is the type Android defines for exactly this "syncing app data with a
+             remote service" case, and the corresponding FOREGROUND_SERVICE_DATA_SYNC permission
+             above is the type-specific permission Android 14+ requires alongside it. -->
+        <service
+            android:name=".data.localserver.LocalServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
             android:stopWithTask="true" />
 
         <!-- Backs RangeSampleLogger.shareIntent() — the app's only file-export path (Beacons >

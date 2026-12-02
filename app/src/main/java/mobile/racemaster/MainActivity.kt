@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import mobile.racemaster.data.localserver.LocalServerService
 import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.navigation.RacemasterNavHost
 import mobile.racemaster.ui.components.AppBanner
@@ -82,6 +83,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         PeripheralSyncService.startIfPermitted(this)
+        LocalServerService.startIfPermitted(this)
         // Cheap and idempotent — re-asserted on every resume (not just onCreate) as a
         // defensive measure against any OS/OEM quirk that clears window flags across a
         // background/foreground cycle, matching the same "don't trust a single one-shot
