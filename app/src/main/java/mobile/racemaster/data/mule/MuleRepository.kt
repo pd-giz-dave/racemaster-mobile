@@ -19,6 +19,7 @@ import mobile.racemaster.data.db.entity.HistoryAction
 import mobile.racemaster.data.db.entity.KnownDeviceEntity
 import mobile.racemaster.data.db.entity.PulledRecordEntity
 import mobile.racemaster.data.db.entity.SERVER_TARGET_ID
+import mobile.racemaster.data.localserver.AnnouncedRaceRepository
 import mobile.racemaster.data.repository.RaceRepository
 import mobile.racemaster.data.settings.SettingsRepository
 
@@ -57,6 +58,7 @@ class MuleRepository(
     private val raceRepository: RaceRepository,
     private val knownDeviceDao: KnownDeviceDao,
     private val bluetoothStateRepository: BluetoothStateRepository,
+    private val announcedRaceRepository: AnnouncedRaceRepository,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -575,25 +577,67 @@ class MuleRepository(
 
     /** Setup Race's own online branch — races this owner has recent server-side progress for,
      *  within [maxAgeDays] (see [SettingsRepository.raceStaleAfterDays]), for the operator to
-     *  pick from instead of typing a name manually. Returns null — never an empty list, which
-     *  means "reachable, genuinely nothing recent" — for "couldn't ask at all": not logged in,
-     *  or the request itself failed even after one reauthenticate attempt on a 401/403 (same
-     *  one-shot recovery [pushToServer] already has, see [reauthenticate]'s own doc; scoped to
-     *  right here since this is never called from that loop). The caller's job either way is the
-     *  same — fall back to manual race-name entry — but null vs. empty lets the screen say
-     *  *why* there's nothing to pick from. */
-    suspend fun getAvailableRaces(maxAgeDays: Int): List<AvailableRace>? {
-        val baseUrl = settingsRepository.serverBaseUrl.first() ?: return null
-        var token = settingsRepository.authToken.first() ?: return null
-        return try {
+     *  pick from instead of typing a name manually. Merged with [availableRacesFromMule] — every
+     *  race label this phone has directly pulled from a genuinely different device over BLE —
+     *  so the picker still has something to offer with [SettingsRepository.serverSyncOff] set or
+     *  the server plain unreachable: with sync off, a Mule phone is meant to be totally reliant
+     *  on the BLE path for both directions of data (see [MuleSyncEngine.startProgressPollLoop]'s
+     *  own matching gate on the push/poll side), so the server is never even contacted here in
+     *  that case — [availableRacesFromMule] alone is returned, no network attempt at all. A
+     *  server-side entry always wins over a same-label Mule one in the merge (see
+     *  [mergeAvailableRaces]) since it alone carries a real raceName/date; a Mule-only entry
+     *  carries just the bare label, which [AvailableRacesDialog] already renders fine (falls
+     *  back to showing the label twice when raceName is blank). */
+    suspend fun getAvailableRaces(maxAgeDays: Int): List<AvailableRace> {
+        val muleRaces = availableRacesFromMule()
+        if (settingsRepository.serverSyncOff.first()) return muleRaces
+        val baseUrl = settingsRepository.serverBaseUrl.first() ?: return muleRaces
+        var token = settingsRepository.authToken.first() ?: return muleRaces
+        val serverRaces = try {
             syncClient.getAvailableRaces(baseUrl, token, maxAgeDays)
         } catch (e: ServerRequestException) {
-            if (e.statusCode != 401 && e.statusCode != 403) return null
-            token = reauthenticate(baseUrl) ?: return null
-            runCatching { syncClient.getAvailableRaces(baseUrl, token, maxAgeDays) }.getOrNull()
+            if (e.statusCode != 401 && e.statusCode != 403) {
+                null
+            } else {
+                token = reauthenticate(baseUrl) ?: return muleRaces
+                runCatching { syncClient.getAvailableRaces(baseUrl, token, maxAgeDays) }.getOrNull()
+            }
         } catch (_: Exception) {
             null
         }
+        return mergeAvailableRaces(serverRaces.orEmpty(), muleRaces)
+    }
+
+    /** Whatever the web app most recently announced, over the local WiFi bridge, as its own
+     *  currently-loaded race(s) — see [AnnouncedRaceRepository]'s own doc. Carries a real
+     *  raceName/raceDate (unlike a BLE-sourced guess ever could), so this is genuinely
+     *  "identical in shape to the server's own list," not just a bare label — [getAvailableRaces]'
+     *  own doc covers how it's merged with (or substituted for) the server's own list. This same
+     *  [announced] value is also what [MuleSyncEngine] relays on over Bluetooth to every nearby
+     *  peer it connects to (see [announcedRaces]/[deliverAnnouncedRaces] below) — a peer with no
+     *  WiFi-bridge connection of its own still ends up with the same list, via its own identical
+     *  [AnnouncedRaceRepository] instance, once that BLE write lands. */
+    private suspend fun availableRacesFromMule(): List<AvailableRace> = announcedRaceRepository.announced.first()
+
+    /** [availableRacesFromMule]'s own backing flow, exposed for [MuleSyncEngine] to read without
+     *  needing a direct [AnnouncedRaceRepository] reference of its own. */
+    val announcedRaces: Flow<List<AvailableRace>> = announcedRaceRepository.announced
+
+    /** Hands [races] on to [advertisement] over BLE — [MuleSyncEngine]'s own broadcast-to-every-
+     *  visible-peer counterpart to [deliverTargetedProgress] above, just un-targeted (every peer
+     *  gets the same list) and small enough to need no chunking (see
+     *  [MulePullClient.deliverAnnouncedRaces]'s own doc). */
+    suspend fun deliverAnnouncedRaces(advertisement: Advertisement, races: List<AvailableRace>) {
+        pullClient.deliverAnnouncedRaces(advertisement, races)
+    }
+
+    /** [serverRaces] entries win over a same-[AvailableRace.raceLabel] entry from [muleRaces] —
+     *  see [getAvailableRaces]' own doc for why a server-sourced entry is always the richer one. */
+    private fun mergeAvailableRaces(serverRaces: List<AvailableRace>, muleRaces: List<AvailableRace>): List<AvailableRace> {
+        val byLabel = LinkedHashMap<String, AvailableRace>()
+        for (race in serverRaces) byLabel[race.raceLabel] = race
+        for (race in muleRaces) byLabel.putIfAbsent(race.raceLabel, race)
+        return byLabel.values.toList()
     }
 
     /** Pushes on to the server everything this device knows about for every race label it has

@@ -115,6 +115,18 @@ object MuleGattProfile {
      *  silently losing data) and, if so, resend just those chunks itself. */
     val PEER_PUSH_STATUS_CHARACTERISTIC_UUID: UUID = UUID.fromString("6d6f6269-6c65-2e72-6163-00000000000b")
 
+    /** Write: the central (a Mule relaying what its own WiFi-bridge connection told it — see
+     *  [mobile.racemaster.data.localserver.AnnouncedRaceRepository]'s own doc) writes a bare,
+     *  un-chunked JSON array of [AvailableRace] here on every connection it makes to a peer — a
+     *  flat broadcast, not targeted at a specific device the way [PROGRESS_CHARACTERISTIC_UUID]'s
+     *  own payload can be (see [ProgressPayload.targetDeviceId]). A handful of short strings
+     *  (race labels/names/dates for, at most, a couple of courses) comfortably fits one write
+     *  well under [MAX_SAFE_CHUNK_SIZE_BYTES], so — unlike [PROGRESS_CHARACTERISTIC_UUID] — this
+     *  needs no [END_OF_STREAM_MARKER] chunk-termination framing at all; one write is the whole
+     *  payload, the same single-shot shape [CONTROL_CHARACTERISTIC_UUID]/[ACK_CHARACTERISTIC_UUID]
+     *  already use. */
+    val ANNOUNCED_RACES_CHARACTERISTIC_UUID: UUID = UUID.fromString("6d6f6269-6c65-2e72-6163-00000000000c")
+
     /** Advertised (primary-packet) only — never registered as an actual GATT service, since an
      *  advertised service UUID is purely an advertisement-layer claim to begin with (the web
      *  app's own `connectAndVerify` in mule-ble.js already treats it that way, confirming via a

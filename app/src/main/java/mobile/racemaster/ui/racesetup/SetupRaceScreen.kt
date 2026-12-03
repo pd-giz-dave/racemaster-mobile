@@ -125,12 +125,6 @@ fun SetupRaceScreen(
     LaunchedEffect(name, location, mode) {
         if (draftSeeded) viewModel.saveDraft(name, location, mode)
     }
-    // One-shot connectivity hint for Scan Server's own enablement — see
-    // MuleServerSetupScreen's identical `hasInternet` pattern for why this is checked once on
-    // entry rather than subscribed to live.
-    var hasInternet by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(Unit) { hasInternet = viewModel.hasInternetConnectivity() }
-
     // A blank name is allowed — it defaults to "unknown" at save time (see effectiveName below),
     // ToDo: a blank name is not allowed
     // a real fallback *value* rather than just UI chrome, flagging to the web app that this
@@ -185,19 +179,23 @@ fun SetupRaceScreen(
                 )
             }
 
-            // Online branch — scan the server for this owner's own recent races and pick one to
-            // fill in the name field below, instead of typing it. Picking a race here is purely
-            // an autofill (see SetupRaceScreen's own onPick below) — Save is the one and only
-            // place anything actually gets written, so this needs no location/mode chosen first.
+            // Race picker — scans for this owner's own recent races (the server, nearby Mule/BLE
+            // peers, or both — see SetupRaceViewModel.scanServer's own doc) and picks one to fill
+            // in the name field below, instead of typing it. No connectivity gate on `enabled`
+            // any more: the Mule/BLE half works with no internet at all, which is exactly the
+            // case (server sync off, or no network) this needs to keep working for. Picking a
+            // race here is purely an autofill (see SetupRaceScreen's own onPick below) — Save is
+            // the one and only place anything actually gets written, so this needs no
+            // location/mode chosen first.
             OutlinedButton(
                 onClick = withClickSound { viewModel.scanServer() },
-                enabled = !hasActiveRace && availableRaces != AvailableRacesState.Loading && hasInternet == true,
+                enabled = !hasActiveRace && availableRaces != AvailableRacesState.Loading,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Scan Server for a race name or enter it") }
+            ) { Text("Scan for a race name or enter it") }
             when (val state = availableRaces) {
                 AvailableRacesState.Loading -> CircularProgressIndicator(modifier = Modifier.padding(8.dp))
                 AvailableRacesState.Unavailable -> Text(
-                    "No recent race found on the server (or it's unreachable) — enter a race name below instead.",
+                    "No recent race found on the server or via nearby Mule phones — enter a race name below instead.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 AvailableRacesState.NotChecked -> {}

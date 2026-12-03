@@ -558,6 +558,27 @@ class MulePullClient(
         } }
     }
 
+    /** Broadcasts [races] to [advertisement] over BLE — [MuleSyncEngine]'s own un-targeted
+     *  counterpart to [deliverTargetedProgress] just above: every peer this phone connects to
+     *  gets the same list (see [MuleGattProfile.ANNOUNCED_RACES_CHARACTERISTIC_UUID]'s own doc
+     *  for why no chunking is needed here, unlike progress). Shares the same mutex/connect/
+     *  settle/evict machinery as every other connection in this file, same as
+     *  [deliverTargetedProgress]. Throws on failure — the caller ([MuleSyncEngine]) decides
+     *  whether a failed handoff matters, via its own runCatching. */
+    suspend fun deliverAnnouncedRaces(advertisement: Advertisement, races: List<AvailableRace>) {
+        sharedConnectSemaphore.withPermit { mutexFor(advertisement).withLock {
+            val peripheral = peripheralFor(advertisement)
+            connectOrEvict(advertisement, peripheral)
+            var succeeded = false
+            try {
+                withTimeout(ANNOUNCED_RACES_DELIVERY_TIMEOUT) { writeAnnouncedRaces(peripheral, races) }
+                succeeded = true
+            } finally {
+                endConnection(advertisement, peripheral, succeeded)
+            }
+        } }
+    }
+
     private suspend fun readDeviceInfoOnce(
         advertisement: Advertisement,
         pullerDeviceId: String?,
@@ -1145,6 +1166,18 @@ class MulePullClient(
         peripheral.write(progressCharacteristic, byteArrayOf(MuleGattProfile.END_OF_STREAM_MARKER), WriteType.WithResponse)
     }
 
+    // Writes [races] to the peer's ANNOUNCED_RACES_CHARACTERISTIC_UUID as one single write — no
+    // chunking/terminator needed, unlike deliverProgressPayload just above (see that
+    // characteristic's own doc in MuleGattProfile for why: a handful of short race strings never
+    // comes close to MAX_SAFE_CHUNK_SIZE_BYTES).
+    private suspend fun writeAnnouncedRaces(peripheral: Peripheral, races: List<AvailableRace>) {
+        val announcedRacesCharacteristic = characteristicOf(
+            MuleGattProfile.SERVICE_UUID.toKotlinUuid(), MuleGattProfile.ANNOUNCED_RACES_CHARACTERISTIC_UUID.toKotlinUuid(),
+        )
+        val bytes = json.encodeToString(races).toByteArray(Charsets.UTF_8)
+        peripheral.write(announcedRacesCharacteristic, bytes, WriteType.WithResponse)
+    }
+
     // Shared by pull()/pullRelayManifest(): negotiates MTU, subscribes to the DATA
     // characteristic, writes [requestJson] to CONTROL, and reassembles the notified chunks
     // into one payload string once the END_OF_STREAM_MARKER lands — everything both requests
@@ -1230,6 +1263,10 @@ class MulePullClient(
         // (see MAX_SAFE_CHUNK_SIZE_BYTES), so this covers the entire delivery rather than being
         // shared with ACK_WRITE_TIMEOUT's own single-write budget.
         private val PROGRESS_DELIVERY_TIMEOUT = 15_000.milliseconds
+
+        // Bounds deliverAnnouncedRaces' own single write — a connect-plus-one-write, not a
+        // multi-chunk loop, so this stays well under PROGRESS_DELIVERY_TIMEOUT's own budget.
+        private val ANNOUNCED_RACES_DELIVERY_TIMEOUT = 10_000.milliseconds
 
         // See readDeviceInfo's own doc for why this retry exists and why both of these are kept
         // small — 3 total attempts (matching the web app's own DEVICE_INFO_ATTEMPTS) with a

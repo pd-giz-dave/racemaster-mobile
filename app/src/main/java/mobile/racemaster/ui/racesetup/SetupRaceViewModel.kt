@@ -1,6 +1,5 @@
 package mobile.racemaster.ui.racesetup
 
-import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -25,10 +24,8 @@ import mobile.racemaster.data.settings.AppMode
 import mobile.racemaster.data.settings.SettingsRepository
 import mobile.racemaster.data.settings.SetupRaceDraft
 import mobile.racemaster.di.appContainer
-import mobile.racemaster.di.applicationContext
 import mobile.racemaster.ui.locationHistoryFlow
 import mobile.racemaster.ui.raceNameHistoryFlow
-import mobile.racemaster.util.hasInternetConnectivity
 
 /** Setup Race's online branch — see [SetupRaceViewModel.scanServer]/[SetupRaceViewModel.availableRaces]. */
 sealed interface AvailableRacesState {
@@ -36,8 +33,9 @@ sealed interface AvailableRacesState {
     data object NotChecked : AvailableRacesState
     data object Loading : AvailableRacesState
     data class Found(val races: List<AvailableRace>) : AvailableRacesState
-    /** Couldn't reach the server, not logged in, or reachable but genuinely nothing recent —
-     *  see [MuleRepository.getAvailableRaces]'s own doc for why those aren't told apart here:
+    /** Nothing to offer from either the server or the Mule/BLE path — see
+     *  [MuleRepository.getAvailableRaces]'s own doc. Covers "couldn't reach the server", "not
+     *  logged in", "server sync is off", and "reachable but genuinely nothing recent" alike:
      *  either way the operator's only path forward is the manual name field below. */
     data object Unavailable : AvailableRacesState
 }
@@ -57,16 +55,7 @@ class SetupRaceViewModel(
     private val raceRepository: RaceRepository,
     private val settingsRepository: SettingsRepository,
     private val muleRepository: MuleRepository,
-    // Application, not Context — see ViewModelFactorySupport.applicationContext's own doc for
-    // why that's what keeps Lint's StaticFieldLeak check from flagging a ViewModel field here.
-    private val context: Application,
 ) : ViewModel() {
-
-    // One-shot, checked-once-on-entry connectivity hint for Scan Server's own enablement — same
-    // non-live-subscription convention MuleServerSetupViewModel.hasInternetConnectivity already
-    // uses (see NetworkStatus.hasInternetConnectivity's own doc for why a live subscription isn't
-    // needed here either).
-    fun hasInternetConnectivity(): Boolean = hasInternetConnectivity(context)
 
     val hasActiveRace: StateFlow<Boolean> = settingsRepository.activeRaceId
         .flatMapLatest { raceId ->
@@ -143,19 +132,21 @@ class SetupRaceViewModel(
     private val _availableRaces = MutableStateFlow<AvailableRacesState>(AvailableRacesState.NotChecked)
     val availableRaces: StateFlow<AvailableRacesState> = _availableRaces.asStateFlow()
 
-    /** Setup Race's online branch: scans the server for this owner's own recent races (within
-     *  [SettingsRepository.raceStaleAfterDays]), for the operator to pick from instead of typing
-     *  a name manually — see [MuleRepository.getAvailableRaces]. Safe to call with no active
-     *  network/login; [AvailableRacesState.Unavailable] is the graceful degrade-to-manual-entry
-     *  outcome for every such case, not an error the screen needs to handle specially. Picking a
-     *  race (see SetupRaceScreen's own `onPick`) only ever fills in the name field — [save] is
-     *  the one and only place anything is actually written. */
+    /** Setup Race's own race-picker: scans for this owner's own recent races (within
+     *  [SettingsRepository.raceStaleAfterDays]) — the server's own list, the Mule/BLE path, or
+     *  both merged — for the operator to pick from instead of typing a name manually; see
+     *  [MuleRepository.getAvailableRaces] for exactly how those two sources combine, including
+     *  why the server is never even contacted while server sync is off. Safe to call with no
+     *  active network/login/BLE peers either; [AvailableRacesState.Unavailable] is the graceful
+     *  degrade-to-manual-entry outcome for every such case, not an error the screen needs to
+     *  handle specially. Picking a race (see SetupRaceScreen's own `onPick`) only ever fills in
+     *  the name field — [save] is the one and only place anything is actually written. */
     fun scanServer() {
         viewModelScope.launch {
             _availableRaces.value = AvailableRacesState.Loading
             val maxAgeDays = settingsRepository.raceStaleAfterDays.first()
             val races = muleRepository.getAvailableRaces(maxAgeDays)
-            _availableRaces.value = if (races.isNullOrEmpty()) AvailableRacesState.Unavailable else AvailableRacesState.Found(races)
+            _availableRaces.value = if (races.isEmpty()) AvailableRacesState.Unavailable else AvailableRacesState.Found(races)
         }
     }
 
@@ -171,7 +162,7 @@ class SetupRaceViewModel(
                 val container = appContainer()
                 SetupRaceViewModel(
                     container.raceRepository, container.settingsRepository,
-                    container.muleRepository, applicationContext(),
+                    container.muleRepository,
                 )
             }
         }

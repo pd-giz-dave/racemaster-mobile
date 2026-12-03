@@ -698,23 +698,16 @@ class PeripheralSyncService : Service() {
                 // it off in-app leaves the system radio on, so this loop has to tear both down
                 // itself rather than just skipping the (re)start below.
                 val bluetoothOff = container.settingsRepository.bluetoothOff.first()
-                // Also gated on having an actual race set up — a Reset walking all the way back
-                // to a race's own first segment reverts this device to "no race set up" (see
-                // RaceRepository.abandonRaceSetup's own doc), which must include actually going
-                // quiet on the radio, not just advertising an empty/blank identity. But not
-                // *immediately* quiet: if that very walk-back left anything still unsynced (most
-                // notably its own final Reset row — the signal every other recipient needs to
-                // actually learn this race is gone), the radio must stay discoverable until a
-                // passing Mule can still pick it up, even though there's no longer an active
-                // race to advertise a real identity for (TODO.md: "it should keep sync'ing until
-                // any pending lines (including the final reset) are sync'd, so the rest of the
-                // world knows its gone"). unsyncedHistoryCountAcrossAllRaces already covers every
-                // race this device has ever recorded, not just whichever one used to be active,
-                // so this self-heals the instant the server (or a relay) confirms it — no
-                // separate "still finishing up" state to track here.
-                val hasActiveRace = container.settingsRepository.activeRaceId.first() != null
-                val hasUnsyncedData = container.raceRepository.unsyncedHistoryCountAcrossAllRaces.first() > 0
-                val shouldBeActive = !bluetoothOff && (hasActiveRace || hasUnsyncedData) && container.bluetoothStateRepository.isEnabled()
+                // Used to also require an active race (or unsynced history left over from one)
+                // before advertising at all — but that left a phone with no race set up
+                // completely invisible over BLE, including to a Mule, which is exactly the
+                // device that needs to *find* this phone to hand it the web app's currently
+                // announced race (see AnnouncedRaceRepository / the ANNOUNCED_RACES BLE write in
+                // MuleSyncEngine.deliverAnnouncedRacesIfAny). A phone must stay discoverable
+                // purely on "radio enabled, not explicitly turned off in-app" — race state only
+                // affects WHAT identity it advertises (see ServingState/buildScanResponseData),
+                // never WHETHER it advertises.
+                val shouldBeActive = !bluetoothOff && container.bluetoothStateRepository.isEnabled()
                 // This loop is now a pure policy producer — it decides WHETHER the GATT
                 // server/advertiser should be up, but never touches either directly; see
                 // startTxActorLoop's own doc for why every actual touch funnels through there
@@ -758,16 +751,13 @@ class PeripheralSyncService : Service() {
      *  — either one alone recovering clears it, since either is independent proof the radio
      *  isn't actually wedged. Gated on the same `shouldBeActive` policy
      *  [startAdvertisingRetryLoop] itself computes (radio enabled, in-app Bluetooth not turned
-     *  off, an active race or unsynced data to justify BLE being on at all) so a device that
-     *  legitimately has nothing to do right now is never flagged. */
+     *  off) so a device that's deliberately gone fully quiet is never flagged. */
     private fun startBleWedgeWatchdogLoop() {
         serviceScope.launch {
             while (isActive) {
                 delay(BLE_WEDGE_CHECK_INTERVAL)
                 val bluetoothOff = container.settingsRepository.bluetoothOff.first()
-                val hasActiveRace = container.settingsRepository.activeRaceId.first() != null
-                val hasUnsyncedData = container.raceRepository.unsyncedHistoryCountAcrossAllRaces.first() > 0
-                val shouldBeActive = !bluetoothOff && (hasActiveRace || hasUnsyncedData) && container.bluetoothStateRepository.isEnabled()
+                val shouldBeActive = !bluetoothOff && container.bluetoothStateRepository.isEnabled()
                 if (!shouldBeActive) {
                     container.bluetoothStateRepository.recordBleHealthy()
                     continue
@@ -1128,6 +1118,11 @@ class PeripheralSyncService : Service() {
             BluetoothGattCharacteristic.PROPERTY_WRITE,
             BluetoothGattCharacteristic.PERMISSION_WRITE,
         )
+        val announcedRacesCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.ANNOUNCED_RACES_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
         dataCharacteristic = dataCharacteristicLocal
 
         // The Mule Mode peer-sync feature's own bidirectional exchange — see
@@ -1179,6 +1174,7 @@ class PeripheralSyncService : Service() {
             addCharacteristic(dataCharacteristicLocal)
             addCharacteristic(ackCharacteristic)
             addCharacteristic(progressCharacteristic)
+            addCharacteristic(announcedRacesCharacteristic)
             addCharacteristic(peerHelloCharacteristic)
             addCharacteristic(peerSinceCharacteristic)
             addCharacteristic(peerPullDataCharacteristicLocal)
@@ -1758,6 +1754,22 @@ class PeripheralSyncService : Service() {
                             }
                         }
                     } else if (responseNeeded) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    }
+                }
+                MuleGattProfile.ANNOUNCED_RACES_CHARACTERISTIC_UUID -> {
+                    // One single write, no chunk buffering — see that characteristic's own doc
+                    // in MuleGattProfile for why this payload never needs it. Replaces this
+                    // device's own AnnouncedRaceRepository outright (see its own doc on why a
+                    // plain overwrite, not a merge, is an accepted simplification for now) — the
+                    // same leaf object LocalHttpServer's WiFi-announce route writes into, so
+                    // MuleRepository.getAvailableRaces picks this up with no further plumbing,
+                    // regardless of whether it arrived over WiFi or (as here) Bluetooth.
+                    val races = runCatching { json.decodeFromString<List<AvailableRace>>(String(value, Charsets.UTF_8)) }.getOrNull()
+                    if (races != null) {
+                        container.announcedRaceRepository.replace(races)
+                    }
+                    if (responseNeeded) {
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
                     }
                 }

@@ -21,8 +21,11 @@ import io.ktor.server.routing.routing
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import mobile.racemaster.data.db.entity.RaceEntity
+import mobile.racemaster.data.mule.AvailableRace
 import mobile.racemaster.data.mule.MuleRepository
 import mobile.racemaster.data.mule.ProgressRepository
+import mobile.racemaster.data.mule.RelayManifestEntry
+import mobile.racemaster.data.mule.formatServerTimestamp
 import mobile.racemaster.data.mule.toPayload
 import mobile.racemaster.data.mule.toSyncRecord
 import mobile.racemaster.data.repository.RaceRepository
@@ -45,6 +48,16 @@ private const val TAG = "LocalHttpServer"
  *  - `GET /api/local/{raceLabel}/history?since=` — this device's own history past `since`
  *    (the pull direction the remote server's own API never needed — it's always pushed to,
  *    never pulled from).
+ *  - `GET /api/local/relay/manifest` — every other, genuinely different device this Mule is
+ *    holding pulled (via BLE) but not-yet-forwarded records for — see [LocalRelayManifestResponse].
+ *  - `GET /api/local/relay/history?sourceDeviceId=&sourceRaceLabel=&since=` — that one relayed
+ *    source's own records past `since`, the WiFi twin of [MuleRepository.relayedRecordsSince].
+ *  - `POST /api/local/relay/ack` — the web app confirming receipt of a relayed source's records,
+ *    the relay twin of `POST /api/local/{raceLabel}/ack` below (see [LocalRelayAckRequest]).
+ *  - `POST /api/local/announce-race` — the web app telling this phone which race(s) it currently
+ *    has loaded (see [AnnouncedRaceRepository]'s own doc and [LocalAnnounceRaceRequest]) — this
+ *    phone also relays it on over Bluetooth to its own nearby peers (see
+ *    [mobile.racemaster.data.mule.MuleSyncEngine]'s own announce-to-peers logic).
  *  - `POST /api/local/{raceLabel}` — the web app pushing records into this phone (see
  *    [MuleRepository.storeRecordsFromLocalPush]).
  *  - `POST /api/local/{raceLabel}/ack` — the web app confirming receipt, the HTTP twin of its
@@ -60,6 +73,7 @@ class LocalHttpServer(
     private val muleRepository: MuleRepository,
     private val progressRepository: ProgressRepository,
     private val settingsRepository: SettingsRepository,
+    private val announcedRaceRepository: AnnouncedRaceRepository,
 ) {
     private var server: EmbeddedServer<*, *>? = null
 
@@ -117,6 +131,42 @@ class LocalHttpServer(
                     val records = raceRepository.getHistorySinceLineNumber(race.id, since)
                         .map { it.toSyncRecord(race.timeModeStartedAtMillis) }
                     call.respond(LocalSyncPullResponse(records))
+                }
+
+                get("/api/local/relay/manifest") {
+                    if (!call.requireLocalToken(token)) return@get
+                    val entries = muleRepository.sourceSummaries.first().map {
+                        RelayManifestEntry(it.sourceDeviceId, it.deviceName, it.sourceRaceLabel, it.lastLineNumber)
+                    }
+                    call.respond(LocalRelayManifestResponse(entries))
+                }
+
+                get("/api/local/relay/history") {
+                    if (!call.requireLocalToken(token)) return@get
+                    val sourceDeviceId = call.request.queryParameters["sourceDeviceId"].orEmpty()
+                    val sourceRaceLabel = call.request.queryParameters["sourceRaceLabel"].orEmpty()
+                    val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+                    val records = muleRepository.relayedRecordsSince(sourceDeviceId, sourceRaceLabel, since)
+                    call.respond(LocalSyncPullResponse(records))
+                }
+
+                post("/api/local/relay/ack") {
+                    if (!call.requireLocalToken(token)) return@post
+                    val body = call.receive<LocalRelayAckRequest>()
+                    muleRepository.markRelayedRecordsSynced(
+                        body.sourceDeviceId, body.sourceRaceLabel, body.lineNumbers, WEB_APP_WIFI_TARGET_NAME,
+                    )
+                    call.respond(HttpStatusCode.OK)
+                }
+
+                post("/api/local/announce-race") {
+                    if (!call.requireLocalToken(token)) return@post
+                    val body = call.receive<LocalAnnounceRaceRequest>()
+                    val now = formatServerTimestamp(System.currentTimeMillis())
+                    announcedRaceRepository.replace(
+                        body.races.map { AvailableRace(it.raceLabel, it.raceName, it.raceDate, now) },
+                    )
+                    call.respond(HttpStatusCode.OK)
                 }
 
                 post("/api/local/{raceLabel}") {

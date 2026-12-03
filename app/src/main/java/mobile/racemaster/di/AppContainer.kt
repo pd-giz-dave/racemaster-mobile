@@ -12,6 +12,7 @@ import mobile.racemaster.data.beacon.DxCp27Client
 import mobile.racemaster.data.beacon.RangeSampleLogger
 import mobile.racemaster.data.db.MIGRATION_41_42
 import mobile.racemaster.data.db.RacemasterDatabase
+import mobile.racemaster.data.localserver.AnnouncedRaceRepository
 import mobile.racemaster.data.localserver.LocalServerRepository
 import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
@@ -59,6 +60,7 @@ interface AppContainer {
     val peerSyncEngine: PeerSyncEngine
     val bleConnectionLog: BleConnectionLog
     val localServerRepository: LocalServerRepository
+    val announcedRaceRepository: AnnouncedRaceRepository
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
@@ -97,10 +99,14 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     private val muleSyncClient: MuleSyncClient by lazy { MuleSyncClient() }
 
+    // Dependency-free leaf object — see its own doc for why neither MuleRepository nor
+    // LocalServerRepository/LocalHttpServer can depend on the other directly.
+    override val announcedRaceRepository: AnnouncedRaceRepository by lazy { AnnouncedRaceRepository() }
+
     override val muleRepository: MuleRepository by lazy {
         MuleRepository(
             database.pulledRecordDao(), settingsRepository, MulePullClient(bleConnectionLog, bluetoothStateRepository), muleSyncClient,
-            raceRepository, database.knownDeviceDao(), bluetoothStateRepository,
+            raceRepository, database.knownDeviceDao(), bluetoothStateRepository, announcedRaceRepository,
         )
     }
 
@@ -165,6 +171,6 @@ class DefaultAppContainer(context: Context) : AppContainer {
     }
 
     override val localServerRepository: LocalServerRepository by lazy {
-        LocalServerRepository(context, settingsRepository, raceRepository, muleRepository, progressRepository)
+        LocalServerRepository(context, settingsRepository, raceRepository, muleRepository, progressRepository, announcedRaceRepository)
     }
 }

@@ -36,9 +36,12 @@ class LocalServerRepository(
     raceRepository: RaceRepository,
     muleRepository: MuleRepository,
     progressRepository: ProgressRepository,
+    announcedRaceRepository: AnnouncedRaceRepository,
 ) {
     private val appContext = context.applicationContext
-    private val server = LocalHttpServer(appContext, raceRepository, muleRepository, progressRepository, settingsRepository)
+    private val server = LocalHttpServer(
+        appContext, raceRepository, muleRepository, progressRepository, settingsRepository, announcedRaceRepository,
+    )
     private val nsdAdvertiser = NsdAdvertiser(appContext)
     private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 

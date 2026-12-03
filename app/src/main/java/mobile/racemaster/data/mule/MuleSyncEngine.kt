@@ -617,7 +617,13 @@ class MuleSyncEngine(
     // sharing a budget with scanning/connecting) — see PROGRESS_POLL_INTERVAL's own doc.
     // Silently does nothing on any tick where there's no active race, no configured server, or
     // no login yet, exactly the same "not an error, just nothing to do right now" posture
-    // autoPullIfArmed's own gates already use elsewhere in this engine.
+    // autoPullIfArmed's own gates already use elsewhere in this engine. Also silently skipped
+    // whenever serverSyncOff is set — same gate pushIfNeeded already applies to the push side
+    // (see its own doc) — a phone with server sync turned off must be totally reliant on the
+    // Mule/BLE path for both directions of data, not just pushing; this loop (and the adoption
+    // relay call it makes every tick regardless of race state) is the one background path that
+    // used to keep hitting the server — a real HTTP round-trip, not just a local check — even
+    // with sync switched off, confirmed in the field as still fetching progress.json.
     //
     // Also where server-side adoption lands (TODO.md "Concept gap"): the web app records "this
     // device, pushing under this arbitrary race name, is really race X" as a marker in the folder
@@ -629,6 +635,7 @@ class MuleSyncEngine(
         engineScope.launch {
             while (isActive) {
                 delay(PROGRESS_POLL_INTERVAL)
+                if (muleRepository.serverSyncOff.first()) continue
                 val baseUrl = settingsRepository.serverBaseUrl.first() ?: continue
                 val token = settingsRepository.authToken.first() ?: continue
                 relayPeerAdoptions()
@@ -748,6 +755,7 @@ class MuleSyncEngine(
         val since = muleRepository.lastPulledLineNumber(info.deviceId, info.raceLabel)
         mergeDeviceInfo(key, device, info, since)
         deliverTargetedProgressIfPending(device.requiredAdvertisement, info.deviceId, peerLabel)
+        deliverAnnouncedRacesIfAny(device.requiredAdvertisement, peerLabel)
     }
 
     // Phase 3: if this device is holding a targeted-relay progress payload (see
@@ -771,6 +779,22 @@ class MuleSyncEngine(
                 Log.d(TAG, "targeted progress handed off: targetDeviceId=$targetDeviceId via=$peerLabel")
             }
             .onFailure { Log.w(TAG, "targeted progress handoff failed: targetDeviceId=$targetDeviceId via=$peerLabel", it) }
+    }
+
+    /** Broadcasts whatever this device's own [MuleRepository.announcedRaces] currently holds
+     *  (the web app's own currently-loaded race(s), relayed from its WiFi-bridge connection — see
+     *  [mobile.racemaster.data.localserver.AnnouncedRaceRepository]'s own doc) to [advertisement]
+     *  — the un-targeted counterpart to [deliverTargetedProgressIfPending] just above: every
+     *  peer this phone connects to gets the same list, not just one specific target. A no-op
+     *  when there's nothing announced yet, same "not an error, just nothing to do right now"
+     *  posture every other gate in this engine already uses. Best-effort — a failed handoff
+     *  simply retries on this peer's own next reconnect, same as every other delivery here. */
+    private suspend fun deliverAnnouncedRacesIfAny(advertisement: Advertisement, peerLabel: String) {
+        val races = muleRepository.announcedRaces.first()
+        if (races.isEmpty()) return
+        runCatching { muleRepository.deliverAnnouncedRaces(advertisement, races) }
+            .onSuccess { Log.d(TAG, "announced races handed off to peer=$peerLabel") }
+            .onFailure { Log.w(TAG, "announced races handoff failed: peer=$peerLabel", it) }
     }
 
     /** "Forget" a device — purges any live entry for it from [discoveredFlow]/[relayFlow]
@@ -1082,6 +1106,7 @@ class MuleSyncEngine(
                 val effectiveSince = effectiveSince(freshInfo.lastLineNumber, since)
                 mergeDeviceInfo(key, device, freshInfo, effectiveSince)
                 deliverTargetedProgressIfPending(device.requiredAdvertisement, freshInfo.deviceId, peerLabel)
+                deliverAnnouncedRacesIfAny(device.requiredAdvertisement, peerLabel)
                 val hasNewData = freshInfo.lastLineNumber - effectiveSince > 0
                 Log.d(TAG, "pull decision: key=$key deviceId=${freshInfo.deviceId} lastLineNumber=${freshInfo.lastLineNumber} since=$effectiveSince raceLikelyReset=$raceLikelyReset hasNewData=$hasNewData")
                 if (hasNewData) {

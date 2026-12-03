@@ -1,7 +1,9 @@
 package mobile.racemaster.data.localserver
 
 import kotlinx.serialization.Serializable
+import mobile.racemaster.data.mule.AvailableRace
 import mobile.racemaster.data.mule.ProgressPayload
+import mobile.racemaster.data.mule.RelayManifestEntry
 import mobile.racemaster.data.mule.SyncRecord
 
 /**
@@ -64,6 +66,45 @@ data class LocalAckRequest(val lineNumbers: List<Long>)
  *  `GET .../progress`. */
 @Serializable
 data class LocalProgressResponse(val payload: ProgressPayload)
+
+/** `GET /api/local/relay/manifest` response — every genuinely different OTHER device this Mule
+ *  is holding pulled-but-not-yet-forwarded records for on its own race's behalf (see
+ *  [mobile.racemaster.data.mule.MuleRepository.sourceSummaries]/`pulled_records`), the WiFi
+ *  twin of BLE's own [RelayManifestEntry] pull (`PullRequest.requestRelayManifest`). Without
+ *  this, a web app connected over WiFi to a Mule phone only ever saw that phone's OWN active
+ *  race — empty for a device running pure Mule Mode with no race of its own — and every record
+ *  it was relaying on another nearby phone's behalf over BLE never reached the web app at all.
+ *  Reuses [RelayManifestEntry] as-is, same reasoning as this file's own doc for reusing
+ *  [SyncRecord]/[ProgressPayload] rather than a parallel shape. */
+@Serializable
+data class LocalRelayManifestResponse(val entries: List<RelayManifestEntry>)
+
+/** `POST /api/local/relay/ack` body — the relay-pull twin of [LocalAckRequest], identifying
+ *  which origin device/race these [lineNumbers] belong to since a relay ack (unlike a direct
+ *  race ack) isn't already scoped by a `{raceLabel}` path segment — a Mule can be relaying
+ *  several different origin devices' races at once, including ones sharing the same raceLabel. */
+@Serializable
+data class LocalRelayAckRequest(
+    val sourceDeviceId: String,
+    val sourceRaceLabel: String,
+    val lineNumbers: List<Long>,
+)
+
+/** `POST /api/local/announce-race` body — the web app telling this phone which race(s) it
+ *  currently has loaded (see [AnnouncedRaceRepository]'s own doc for why: the offline-safe
+ *  substitute Setup Race's picker falls back to when it can't ask the real server, which this
+ *  phone also relays on over Bluetooth to its own nearby peers). A bare, label-less
+ *  [raceName]/[raceDate] default (never actually sent blank by the web app, which only ever
+ *  announces a race it already has a name/date for) matches [AvailableRace]'s own defaults. */
+@Serializable
+data class LocalAnnouncedRace(
+    val raceLabel: String,
+    val raceName: String = "",
+    val raceDate: String = "",
+)
+
+@Serializable
+data class LocalAnnounceRaceRequest(val races: List<LocalAnnouncedRace>)
 
 /** What the Setup screen shows the operator to type into the web app once, and what
  *  `GET /api/local/pair` re-displays to an already-paired caller. [address] is this device's

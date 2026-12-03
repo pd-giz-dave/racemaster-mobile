@@ -581,6 +581,62 @@ In outline the 'beacon plan' consists of:
       clears `mergedStatusByBeacon`'s own entry for that beacon back to null by the time this
       runs, so a real re-sighting is never blocked, only a stale one old enough to predate the
       eject/uneject itself.
+- [x] mighty-bunting and zingy-brook kept presenting "Left the pen?" despite 5 beacons in very
+      close range, reporting no recent BT transactions, while still shown online by the web app —
+      first suspected as a radio-level BLE wedge (confirmed via `dumpsys bluetooth_manager` that
+      both phones' last GATT activity was hours stale), but that theory was wrong: switching one
+      of the affected phones to Close Mode via the Beacon Operations hub could still see the same
+      5 nearby beacons, proving the shared scan itself was alive. Real root cause —
+      `CountModeViewModel.collectAdvertisements()` had no retry around its own
+      `muleRepository.scanForAdvertisements().collect{}`, unlike every other consumer of that
+      same shared scan (`BeaconScanEngine.startScan`, which Close Mode's own detection runs
+      through, already retries — see that function's own doc for the exact anti-pattern it
+      avoids). One transient exception there permanently and silently ended Count Mode's own
+      beacon detection for the rest of that screen visit while every other consumer kept working
+      fine on the same underlying scan, since each has its own independent collector. Fixed by
+      wrapping it in the same `while (isActive) { try {...} catch { delay; retry } }` loop
+      `BeaconScanEngine` already uses.
+- [x] separately, still worth having as a safety net even though it turned out not to be this
+      incident's cause: added genuine BLE-wedge detection + reporting + recovery —
+      `BluetoothStateRepository.lastScanResultAtMillis` (fed from `MulePullClient.sharedAdvertisements`'s
+      own `.onEach{}`, so it reflects the shared scan itself actually delivering results, not any
+      one consumer) combined with the existing `lastPolledAtMillis`; `PeripheralSyncService`'s new
+      `startBleWedgeWatchdogLoop()` flags `bleWedgedWarning` once both have gone quiet for 3
+      minutes while BLE should be active. Surfaced as an immediate confirm dialog
+      (`BleWedgedWarningDialog`, composed once in `MainActivity` alongside `AppBanner`, so it pops
+      up regardless of which screen is open) offering "Restart app now" (`util/AppRestart.kt` —
+      schedule a relaunch, then `Process.killProcess`, mirroring the force-stop+relaunch remedy
+      already confirmed to work for a genuine radio-level wedge) or "Stay" (re-asks after a
+      2-minute snooze if still wedged).
+- [x] **correction to the entry above**: "Close Mode's own detection runs through
+      `BeaconScanEngine`" was wrong — `BeaconScanEngine` is BIBS Mode's own auto-commit detector
+      only; Close Mode's "nearby beacons" list is a completely separate collector,
+      `CloseModeViewModel.collectAdvertisements()`, which had the exact same missing-retry bug
+      `CountModeViewModel`'s did and was never fixed at the same time. Confirmed live:
+      humble-ibis's Close Mode lost all 5 nearby beacons for several hours (also tripping the
+      BLE-wedge "stuck" dialog above), recovering the instant the operator left and re-entered
+      the screen — exactly the signature of a dead, un-retried collector, not an actual radio
+      wedge. Fixed with the identical `while (isActive) { try {...} catch { delay; retry } }`
+      wrap. `RangeCalibrationViewModel` checked too and deliberately left as-is — a short,
+      actively operator-watched calibration tool where a dead scan is immediately obvious.
+      `IdentifyFobViewModel` initially judged the same way, but **corrected per explicit
+      direction**: it's the Identify Fob (Check Beacon) screen, left open for an entire
+      registration session that can itself span hours, not a quick one-off check — so it needed
+      the identical fix too, applied separately below.
+- [x] `IdentifyFobViewModel.collectAdvertisements()` had the same missing-retry bug, missed above
+      because its own doc undersold how long it's actually left open for (registration can run
+      for hours, not "check one fob and move on") — fixed with the same
+      `while (isActive) { try {...} catch { delay; retry } }` wrap.
+- [x] per explicit direction, audited every `BleConnectionLog.warn()`/plain `Log.w` call site for
+      whether BLE failures are "always behind the Bluetooth logging gate" — found every existing
+      `.warn()` already legitimate (a real caught exception or OS status code, not a heuristic),
+      but the "beacon/peer scan failed — retrying" family (`CountModeViewModel`,
+      `CloseModeViewModel`, `BeaconScanEngine`, `PeerSyncEngine`'s discovery scan,
+      `IdentifyFobViewModel`) only ever logged to plain `Log.w` — no persisted record, which is
+      exactly why there was nothing left in logcat to diagnose the humble-ibis incident above by
+      the time it was reported hours later. Wired `BleConnectionLog` into `CloseModeViewModel`/
+      `BeaconScanEngine`/`IdentifyFobViewModel` (all newly) and added a gated `.log(...)` call
+      alongside the existing `Log.w` in all five.
 
 ## Tweaks/Bugs
 
@@ -808,7 +864,7 @@ In outline the 'beacon plan' consists of:
       with one feature (rather than the current "package by layer" which I find difficult to
       follow), where something crosses feature boundaries create 'virtual' features, if I want
       to change some behaviour I do not want to go hunting all over the place to find code that
-      needs tweaking
+      needs tweaking, make the features as small as possible, 
 - [ ] when attempt to delete a race from the races page that is active and it asks to reset
       first, if the user selects reset instead of returning to the race list re-show the delete
       dialog so the user can go on to do the actual delete as it is not blocked by the active mode
@@ -879,63 +935,6 @@ In outline the 'beacon plan' consists of:
       `CountModeViewModel.recomputeOutstanding`'s sync-state computation alongside/instead of
       `peerStatusRowByBeacon`. Probably the one to implement; (a) only if (b) turns out not to
       cover some case.
-
-- [x] mighty-bunting and zingy-brook kept presenting "Left the pen?" despite 5 beacons in very
-      close range, reporting no recent BT transactions, while still shown online by the web app —
-      first suspected as a radio-level BLE wedge (confirmed via `dumpsys bluetooth_manager` that
-      both phones' last GATT activity was hours stale), but that theory was wrong: switching one
-      of the affected phones to Close Mode via the Beacon Operations hub could still see the same
-      5 nearby beacons, proving the shared scan itself was alive. Real root cause —
-      `CountModeViewModel.collectAdvertisements()` had no retry around its own
-      `muleRepository.scanForAdvertisements().collect{}`, unlike every other consumer of that
-      same shared scan (`BeaconScanEngine.startScan`, which Close Mode's own detection runs
-      through, already retries — see that function's own doc for the exact anti-pattern it
-      avoids). One transient exception there permanently and silently ended Count Mode's own
-      beacon detection for the rest of that screen visit while every other consumer kept working
-      fine on the same underlying scan, since each has its own independent collector. Fixed by
-      wrapping it in the same `while (isActive) { try {...} catch { delay; retry } }` loop
-      `BeaconScanEngine` already uses.
-- [x] separately, still worth having as a safety net even though it turned out not to be this
-      incident's cause: added genuine BLE-wedge detection + reporting + recovery —
-      `BluetoothStateRepository.lastScanResultAtMillis` (fed from `MulePullClient.sharedAdvertisements`'s
-      own `.onEach{}`, so it reflects the shared scan itself actually delivering results, not any
-      one consumer) combined with the existing `lastPolledAtMillis`; `PeripheralSyncService`'s new
-      `startBleWedgeWatchdogLoop()` flags `bleWedgedWarning` once both have gone quiet for 3
-      minutes while BLE should be active. Surfaced as an immediate confirm dialog
-      (`BleWedgedWarningDialog`, composed once in `MainActivity` alongside `AppBanner`, so it pops
-      up regardless of which screen is open) offering "Restart app now" (`util/AppRestart.kt` —
-      schedule a relaunch, then `Process.killProcess`, mirroring the force-stop+relaunch remedy
-      already confirmed to work for a genuine radio-level wedge) or "Stay" (re-asks after a
-      2-minute snooze if still wedged).
-- [x] **correction to the entry above**: "Close Mode's own detection runs through
-      `BeaconScanEngine`" was wrong — `BeaconScanEngine` is BIBS Mode's own auto-commit detector
-      only; Close Mode's "nearby beacons" list is a completely separate collector,
-      `CloseModeViewModel.collectAdvertisements()`, which had the exact same missing-retry bug
-      `CountModeViewModel`'s did and was never fixed at the same time. Confirmed live:
-      humble-ibis's Close Mode lost all 5 nearby beacons for several hours (also tripping the
-      BLE-wedge "stuck" dialog above), recovering the instant the operator left and re-entered
-      the screen — exactly the signature of a dead, un-retried collector, not an actual radio
-      wedge. Fixed with the identical `while (isActive) { try {...} catch { delay; retry } }`
-      wrap. `RangeCalibrationViewModel` checked too and deliberately left as-is — a short,
-      actively operator-watched calibration tool where a dead scan is immediately obvious.
-      `IdentifyFobViewModel` initially judged the same way, but **corrected per explicit
-      direction**: it's the Identify Fob (Check Beacon) screen, left open for an entire
-      registration session that can itself span hours, not a quick one-off check — so it needed
-      the identical fix too, applied separately below.
-- [x] `IdentifyFobViewModel.collectAdvertisements()` had the same missing-retry bug, missed above
-      because its own doc undersold how long it's actually left open for (registration can run
-      for hours, not "check one fob and move on") — fixed with the same
-      `while (isActive) { try {...} catch { delay; retry } }` wrap.
-- [x] per explicit direction, audited every `BleConnectionLog.warn()`/plain `Log.w` call site for
-      whether BLE failures are "always behind the Bluetooth logging gate" — found every existing
-      `.warn()` already legitimate (a real caught exception or OS status code, not a heuristic),
-      but the "beacon/peer scan failed — retrying" family (`CountModeViewModel`,
-      `CloseModeViewModel`, `BeaconScanEngine`, `PeerSyncEngine`'s discovery scan,
-      `IdentifyFobViewModel`) only ever logged to plain `Log.w` — no persisted record, which is
-      exactly why there was nothing left in logcat to diagnose the humble-ibis incident above by
-      the time it was reported hours later. Wired `BleConnectionLog` into `CloseModeViewModel`/
-      `BeaconScanEngine`/`IdentifyFobViewModel` (all newly) and added a gated `.log(...)` call
-      alongside the existing `Log.w` in all five.
 
 ## Start line
 
@@ -1036,7 +1035,7 @@ so ~12p per band.
 
 No cost advantage over the 'other' beacons on order (£3.50 each).
 
-## Mule mode tweak
+## Mule mode tweaks
 
 To facilitate phone to browser connection over (dongle provided) WiFi, implement a small server
 on the phone that the web-app can connect to. Do this in preference to a bluetooth connection
@@ -1044,8 +1043,38 @@ from the browser (as that is not universally available). This is two-way, so the
 send data to the phone via its server and the other modes in the phone can pick it up from there.
 
 In fact, make this local server always the way other modes send/receive data, and when the phone
-is online it just relays to/from the remote server from/to the local one. The web-browser
+is online it just relays to/from the remote server from/to the local one. The web-app
 bluetooth stuff can then be dropped.
 
 An auto way to detect the phone when it connects to the dongle Wifi would be nice,
 if not it can show its address and that be entered into the web-app manually.
+
+For more detail see the "Phone access via laptop dongle" in my Claude conversation web history.
+This is a public link to that conversation: https://claude.ai/share/9ead4b0f-51fd-4868-a001-eeb45b49c042
+
+### 3-way data source/sink
+
+There are 3 ways a phone can get/put data:
+
+- [ ] direct from the server when it is reachable
+- [ ] from the web-app when that connects to this phone
+- [ ] via a mule when neither of the above are available
+      (and the mule may have all 3 options available to it)
+
+Behaviour should be identical no matter how the data is accessed.
+
+### a 4th way
+
+A likely scenario in the finish area is this:
+
+- [ ] two phones are co-ordinating to record finishers via beacons,
+      they sync to each other via the peer-to-peer sync mechanism
+- [ ] the web-app laptop is nearby (ie. the phones are within its dongle WiFi range) 
+      and connects to one of the finish phones
+- [ ] the web-app pulls finish records from the connected phone and relies on the 2 phones sync'ing
+      with each (as the web-app can only connect to 1 phone)
+- [ ] no mule involved
+
+### hmmm...
+
+What is to stop the web-app connecting to multiple phones?
