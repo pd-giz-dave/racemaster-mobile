@@ -555,19 +555,35 @@ class CountModeViewModel(
      *  a timing gate.
      *
      *  [lastBeaconAtMillis] takes the max of [lastDetectedAtMillis] (this ViewModel's own live
-     *  detections) and [restoredLastActivityAtMillis] (this race's persisted Count Mode history)
-     *  rather than just the former — see [lastDetectedAtMillis]'s own doc for the confirmed field
-     *  bug that's for: a ViewModel recreated after a crash (or any other process restart) starts
-     *  the live map empty, and without a persisted floor to fall back on this function could only
-     *  ever start measuring quietness from whatever the NEXT beacon sighting happens to be — which
-     *  may be a long time coming, or never, exactly backwards from what's wanted the moment after
-     *  a crash. */
+     *  detections) and [restoredLastActivityAtMillis] (this race's persisted Count Mode history,
+     *  capped by [RESTORED_ACTIVITY_MAX_AGE_MILLIS] — see its own doc) rather than just the
+     *  former — see [lastDetectedAtMillis]'s own doc for the confirmed field bug that's for: a
+     *  ViewModel recreated after a crash (or any other process restart) starts the live map
+     *  empty, and without a persisted floor to fall back on this function could only ever start
+     *  measuring quietness from whatever the NEXT beacon sighting happens to be — which may be a
+     *  long time coming, or never, exactly backwards from what's wanted the moment after a crash.
+     *  The age cap matters just as much: confirmed live, entering Count Mode on a segment that
+     *  already has some old COUNT_SEEN row (e.g. a beacon tested during setup, or just reopening
+     *  a parked segment later) showed this dialog immediately, before this screen visit had seen
+     *  anything itself — because that floor is, by definition, already "stale" the instant it's
+     *  read. Only a floor young enough to plausibly be "still mid-quiet-period from just before a
+     *  crash" is honored; anything older is treated the same as no persisted history at all.
+     *
+     *  Also gated on [bibByBeaconNumber] being non-empty — confirmed live, this is actually the
+     *  common case the age cap alone didn't cover: entering Count Mode before any beacons have
+     *  been issued for this race yet (progress.json hasn't synced, or this course isn't using
+     *  Beacons at all) means there's no expectation list at all, i.e. no race actively being
+     *  counted — see [handleBeacon]'s own identical gate. There's nothing to have "walked away"
+     *  from when nothing is being counted, so this presumption has no business running at all,
+     *  independent of how old or young any leftover history happens to be. */
     private fun checkWalkedAwayFromPen() {
+        if (bibByBeaconNumber.isEmpty()) return
         if (peerSyncEngine.partnerLastSeenAtMillis.value == null) return
         val now = System.currentTimeMillis()
+        val restoredFloor = restoredLastActivityAtMillis?.takeIf { now - it <= RESTORED_ACTIVITY_MAX_AGE_MILLIS }
         val lastBeaconAtMillis = maxOf(
             lastDetectedAtMillis.values.maxOrNull() ?: Long.MIN_VALUE,
-            restoredLastActivityAtMillis ?: Long.MIN_VALUE,
+            restoredFloor ?: Long.MIN_VALUE,
         ).takeIf { it != Long.MIN_VALUE }
         val beaconQuietLongEnough = lastBeaconAtMillis != null && now - lastBeaconAtMillis >= WALKED_AWAY_QUIET_MILLIS
         if (!beaconQuietLongEnough) {
@@ -979,6 +995,15 @@ class CountModeViewModel(
         // longer — how long "Stay" holds off a re-ask, not a detection threshold.
         private const val WALKED_AWAY_QUIET_MILLIS = 8_000L
         private const val WALKED_AWAY_SNOOZE_MILLIS = 20_000L
+
+        // See restoredLastActivityAtMillis's own doc and checkWalkedAwayFromPen's use of this —
+        // bounds how old that persisted floor is allowed to be before it's trusted as "still
+        // mid-quiet-period from before a crash" rather than just old, unrelated history (e.g. a
+        // beacon test from earlier setup, or simply reopening a parked segment later) that
+        // happens to already be stale by definition the moment it's read. A real crash/process
+        // restart re-launches within seconds, never minutes — generous relative to that, tight
+        // relative to "opened this screen again much later."
+        private const val RESTORED_ACTIVITY_MAX_AGE_MILLIS = 60_000L
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

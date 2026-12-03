@@ -93,6 +93,19 @@ fun ModePickerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
     ) {
+        // Always visible, even with no race set up yet — unlike the old "Device name: ..." line
+        // (still shown further down, inside the race-summary cards), this and nearbyMuleNames
+        // are both device-wide and don't need a race to mean anything. "none" rather than
+        // omitting the clause entirely (unlike that line's own "omit when empty" convention) —
+        // this is the one place on the picker an operator checks "is a Mule actually in range
+        // right now," so a blank/missing second half would read as not-yet-loaded, not "no".
+        if (!deviceName.isNullOrBlank()) {
+            val muleText = if (nearbyMuleNames.isEmpty()) "none" else nearbyMuleNames.joinToString(", ")
+            Text(
+                "I am $deviceName. Visible mule is $muleText",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
         // Routes into SetupDeviceScreen — the one hub every mode (Time/Bibs/CP/Mule alike)
         // reaches name/server/connectivity setup through, which used to only be reachable from
         // inside Mule Mode's own screen. That stopped making sense once Time/Bibs/CP phones
@@ -166,16 +179,6 @@ fun ModePickerScreen(
         // skips New Race.
         ModeButton(if (muleSyncEnabled) "Mule Mode — ON" else "Mule Mode — OFF") {
             if (muleSyncEnabled) onMuleModeSelected() else onMuleSetupNeeded()
-        }
-        // Feedback that a Mule is in BLE range at all, independent of whether this phone itself
-        // has Mule syncing on — same "omitted entirely rather than shown as 'none' when empty"
-        // pattern as RaceProgressSummary's own "Nearby: ..." line. See
-        // ModePickerViewModel.nearbyMuleNames's own doc for how this is detected.
-        if (nearbyMuleNames.isNotEmpty()) {
-            Text(
-                "Mule visible: ${nearbyMuleNames.joinToString(", ")}",
-                style = MaterialTheme.typography.labelMedium,
-            )
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(

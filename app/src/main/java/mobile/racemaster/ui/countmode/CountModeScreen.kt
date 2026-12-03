@@ -171,7 +171,7 @@ fun CountModeScreen(
             title = { Text("Left the pen?") },
             text = {
                 Text(
-                    "No peer and no beacons seen for a while — this phone looks like it's left " +
+                    "No beacons seen for a while — this phone looks like it's left " +
                         "the pen. Exit Count Mode?",
                 )
             },

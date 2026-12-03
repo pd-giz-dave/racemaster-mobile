@@ -935,6 +935,18 @@ In outline the 'beacon plan' consists of:
       `CountModeViewModel.recomputeOutstanding`'s sync-state computation alongside/instead of
       `peerStatusRowByBeacon`. Probably the one to implement; (a) only if (b) turns out not to
       cover some case.
+- [x] entering Count Mode on a segment that already had some old COUNT_SEEN/EJECTED/UNEJECTED
+      row (e.g. a beacon tested during setup, or just reopening a parked segment later) showed
+      the "Left the pen?" dialog immediately, before this screen visit had detected anything
+      itself — `checkWalkedAwayFromPen`'s own persisted-history floor
+      (`restoredLastActivityAtMillis`, added in `375477a` to survive a crash-restart) is, by
+      definition, already "stale" the instant it's read back, so it read identically to a phone
+      that really had just gone quiet. Capped at `RESTORED_ACTIVITY_MAX_AGE_MILLIS` (60s,
+      generous for a genuine crash/relaunch, tight for "reopened much later") — older than that,
+      treated the same as no persisted history at all. Also gated `checkWalkedAwayFromPen` on
+      `bibByBeaconNumber` being non-empty — the actual common case (no beacons issued for this
+      race yet means no expectation list, i.e. no race actively being counted, so there's nothing
+      to have walked away from, regardless of any leftover history's age).
 
 ## Start line
 
