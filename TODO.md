@@ -1052,6 +1052,21 @@ if not it can show its address and that be entered into the web-app manually.
 For more detail see the "Phone access via laptop dongle" in my Claude conversation web history.
 This is a public link to that conversation: https://claude.ai/share/9ead4b0f-51fd-4868-a001-eeb45b49c042
 
+- [x] Mule Mode's own "Web app last seen"/"Web app last pushed to" lines (WebAppStatusLines in
+      MuleModeScreen.kt) used to be a pure BLE-only signal — PeripheralSyncService's GATT handlers
+      were the only writers of BluetoothStateRepository.lastWebAppSeenAtMillis/
+      lastWebAppPushedAtMillis, so a phone the web app only ever reached over the WiFi bridge
+      looked permanently "never seen" even while actively serving it every poll tick. Added
+      WifiWebAppStatusRepository, a dependency-free leaf LocalHttpServer's own routes now bump
+      (every bearer-gated route counts as "seen"; the two `/ack` routes additionally count as
+      "pushed to"), and MuleModeViewModel now takes the max of both transports' timestamps.
+- [x] Mode Picker now shows "Mule visible: <name>" whenever a nearby phone is advertising with
+      Mule syncing on (MULE_MODE_MARKER_SERVICE_UUID), regardless of whether this phone's own
+      Mule syncing is on — a cheap scan-only signal (MuleRepository.scanForMules, no GATT
+      connect), unlike MuleSyncEngine.discoveredDevices which only populates once a real pull has
+      happened. Lets an operator confirm a Mule is in range before relying on it for offline
+      race-list/data sync.
+
 ### 3-way data source/sink
 
 There are 3 ways a phone can get/put data:

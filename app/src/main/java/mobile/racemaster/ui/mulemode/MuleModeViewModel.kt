@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import mobile.racemaster.data.db.dao.PulledSourceSummary
 import mobile.racemaster.data.db.entity.KnownDeviceEntity
+import mobile.racemaster.data.localserver.WifiWebAppStatusRepository
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.ConnectHealth
 import mobile.racemaster.data.mule.DiscoveredDevice
@@ -117,6 +118,7 @@ class MuleModeViewModel(
     private val bibSpeaker: BibSpeaker,
     private val bluetoothStateRepository: BluetoothStateRepository,
     private val raceRepository: RaceRepository,
+    private val wifiWebAppStatusRepository: WifiWebAppStatusRepository,
 ) : ViewModel() {
 
     val deviceName: StateFlow<String?> = muleRepository.deviceName
@@ -228,6 +230,8 @@ class MuleModeViewModel(
         activeRaceNameFlow,
         settingsRepository.serverBaseUrl,
         settingsRepository.authUsername,
+        wifiWebAppStatusRepository.lastSeenAtMillis,
+        wifiWebAppStatusRepository.lastPushedAtMillis,
     ) { values ->
         val isLoggedIn = values[3] as Boolean
         val autoSyncStopped = values[7] as Boolean
@@ -240,8 +244,10 @@ class MuleModeViewModel(
         val muleSyncEnabled = values[15] as Boolean
         val sourceSummaries = values[16] as List<PulledSourceSummary>
         val lastPushAttemptAtMillis = values[17] as Long?
-        val lastWebAppSeenAtMillis = values[18] as Long?
-        val lastWebAppPushedAtMillis = values[19] as Long?
+        // Merged across both transports — see WifiWebAppStatusRepository's own doc for why the
+        // BLE-only pair at [18]/[19] can't see a phone the web app only ever reaches over WiFi.
+        val lastWebAppSeenAtMillis = listOfNotNull(values[18] as Long?, values[27] as Long?).maxOrNull()
+        val lastWebAppPushedAtMillis = listOfNotNull(values[19] as Long?, values[28] as Long?).maxOrNull()
         val serverStatus = values[20] as ServerStatusState
         val connectHealth = values[21] as ConnectHealth
         val peerSyncOff = values[22] as Boolean
@@ -364,6 +370,7 @@ class MuleModeViewModel(
                     container.bibSpeaker,
                     container.bluetoothStateRepository,
                     container.raceRepository,
+                    container.wifiWebAppStatusRepository,
                 )
             }
         }

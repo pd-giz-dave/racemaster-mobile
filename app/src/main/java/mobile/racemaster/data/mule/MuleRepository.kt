@@ -122,6 +122,9 @@ class MuleRepository(
 
     fun scanForDevices(): Flow<Advertisement> = pullClient.scanForDevices()
 
+    /** See [MulePullClient.scanForMules]'s own doc. */
+    fun scanForMules(): Flow<Advertisement> = pullClient.scanForMules()
+
     /** See [MulePullClient.scanForAdvertisements]'s own doc — the unfiltered counterpart to
      *  [scanForDevices], for a beacon-detection consumer that isn't looking for other
      *  RaceMaster phones at all. */

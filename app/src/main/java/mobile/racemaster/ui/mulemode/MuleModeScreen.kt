@@ -102,37 +102,42 @@ fun MuleModeScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Mule Mode's layout is due a larger rework — parked here plainly for now.
-            if (!deviceName.isNullOrBlank()) {
-                Text(text = "Device name: $deviceName", style = MaterialTheme.typography.labelMedium)
-            }
-            SyncStatusLine(uiState.unsyncedCount, uiState.lastSyncedAtMillis)
-            ConnectivityStatusText(uiState)
-            // The three "is everything actually working" feedback groups: this device's own
-            // data reaching the server, a Bluetooth sink (the web app) reading from this
-            // device, and — down in NearbyDevicesSection, per row rather than aggregated here —
-            // this device pulling from every nearby device. An operator judges each by how
-            // stale it looks, exactly the same way they already judge NearbyDevicesSection's
-            // own red/green colouring; none of these carries its own separate warning state.
-            ServerStatusLine(uiState.serverStatus)
-            LastPushLine(uiState)
-            WebAppStatusLines(uiState)
+            // Packed tight (0dp) down to NearbyDevicesSection below — these are all one-line
+            // status readouts meant to be scanned together, not separate groups that need the
+            // outer Column's own 16dp breathing room between them.
+            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                if (!deviceName.isNullOrBlank()) {
+                    Text(text = "Device name: $deviceName", style = MaterialTheme.typography.labelMedium)
+                }
+                SyncStatusLine(uiState.unsyncedCount, uiState.lastSyncedAtMillis)
+                ConnectivityStatusText(uiState)
+                // The three "is everything actually working" feedback groups: this device's own
+                // data reaching the server, a Bluetooth sink (the web app) reading from this
+                // device, and — down in NearbyDevicesSection, per row rather than aggregated here —
+                // this device pulling from every nearby device. An operator judges each by how
+                // stale it looks, exactly the same way they already judge NearbyDevicesSection's
+                // own red/green colouring; none of these carries its own separate warning state.
+                ServerStatusLine(uiState.serverStatus)
+                LastPushLine(uiState)
+                WebAppStatusLines(uiState)
 
-            uiState.statusMessage?.let { message ->
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable(onClick = withClickSound(viewModel::dismissStatusMessage)),
-                )
-            }
-            // Was computed (MuleSyncEngine.autoWarningFlow) but never actually rendered anywhere
-            // — found while chasing TODO.md's Sony-Mule report: a device can show "has new
-            // data" (a successful DeviceInfo read) yet never catch up because its own
-            // background pullFrom keeps failing, and that failure message existed only in this
-            // state, invisible on screen. Self-clearing (see its own doc), so no dismiss action
-            // needed here the way statusMessage's manual-action result has.
-            uiState.autoWarning?.let { warning ->
-                Text(warning, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                uiState.statusMessage?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(onClick = withClickSound(viewModel::dismissStatusMessage)),
+                    )
+                }
+                // Was computed (MuleSyncEngine.autoWarningFlow) but never actually rendered anywhere
+                // — found while chasing TODO.md's Sony-Mule report: a device can show "has new
+                // data" (a successful DeviceInfo read) yet never catch up because its own
+                // background pullFrom keeps failing, and that failure message existed only in this
+                // state, invisible on screen. Self-clearing (see its own doc), so no dismiss action
+                // needed here the way statusMessage's manual-action result has.
+                uiState.autoWarning?.let { warning ->
+                    Text(warning, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                }
             }
 
             NearbyDevicesSection(uiState, onForget = viewModel::forgetDevice)

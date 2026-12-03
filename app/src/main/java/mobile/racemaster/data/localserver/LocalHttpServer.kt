@@ -66,6 +66,11 @@ private const val TAG = "LocalHttpServer"
  *
  * Calls only [raceRepository]/[muleRepository]/[progressRepository] — never a raw DAO — per
  * this app's own layering rule (see STRUCTURE.md).
+ *
+ * Every bearer-gated route (i.e. every one but `/api/local/ping`) also bumps
+ * [wifiWebAppStatusRepository], the WiFi twin of the BLE side's own recordWebAppSeen/
+ * recordWebAppPush — see its own doc for why `ping` itself is deliberately excluded (no-auth,
+ * too weak a signal to count as "the web app talked to me").
  */
 class LocalHttpServer(
     private val context: Context,
@@ -74,6 +79,7 @@ class LocalHttpServer(
     private val progressRepository: ProgressRepository,
     private val settingsRepository: SettingsRepository,
     private val announcedRaceRepository: AnnouncedRaceRepository,
+    private val wifiWebAppStatusRepository: WifiWebAppStatusRepository,
 ) {
     private var server: EmbeddedServer<*, *>? = null
 
@@ -100,12 +106,14 @@ class LocalHttpServer(
 
                 get("/api/local/pair") {
                     if (!call.requireLocalToken(token)) return@get
+                    wifiWebAppStatusRepository.recordSeen()
                     val deviceName = settingsRepository.getOrCreateDeviceName()
                     call.respond(PairingInfo(token = token, address = null, port = LOCAL_SERVER_PORT, mdnsName = deviceName))
                 }
 
                 get("/api/local/status") {
                     if (!call.requireLocalToken(token)) return@get
+                    wifiWebAppStatusRepository.recordSeen()
                     val deviceId = settingsRepository.getOrCreateDeviceId()
                     val deviceName = settingsRepository.getOrCreateDeviceName()
                     val race = activeRace()
@@ -121,6 +129,7 @@ class LocalHttpServer(
 
                 get("/api/local/{raceLabel}/history") {
                     if (!call.requireLocalToken(token)) return@get
+                    wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
                     val race = raceRepository.getRaceByLabel(raceLabel)
@@ -135,6 +144,7 @@ class LocalHttpServer(
 
                 get("/api/local/relay/manifest") {
                     if (!call.requireLocalToken(token)) return@get
+                    wifiWebAppStatusRepository.recordSeen()
                     val entries = muleRepository.sourceSummaries.first().map {
                         RelayManifestEntry(it.sourceDeviceId, it.deviceName, it.sourceRaceLabel, it.lastLineNumber)
                     }
@@ -143,6 +153,7 @@ class LocalHttpServer(
 
                 get("/api/local/relay/history") {
                     if (!call.requireLocalToken(token)) return@get
+                    wifiWebAppStatusRepository.recordSeen()
                     val sourceDeviceId = call.request.queryParameters["sourceDeviceId"].orEmpty()
                     val sourceRaceLabel = call.request.queryParameters["sourceRaceLabel"].orEmpty()
                     val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
@@ -152,6 +163,7 @@ class LocalHttpServer(
 
                 post("/api/local/relay/ack") {
                     if (!call.requireLocalToken(token)) return@post
+                    wifiWebAppStatusRepository.recordPush()
                     val body = call.receive<LocalRelayAckRequest>()
                     muleRepository.markRelayedRecordsSynced(
                         body.sourceDeviceId, body.sourceRaceLabel, body.lineNumbers, WEB_APP_WIFI_TARGET_NAME,
@@ -161,6 +173,7 @@ class LocalHttpServer(
 
                 post("/api/local/announce-race") {
                     if (!call.requireLocalToken(token)) return@post
+                    wifiWebAppStatusRepository.recordSeen()
                     val body = call.receive<LocalAnnounceRaceRequest>()
                     val now = formatServerTimestamp(System.currentTimeMillis())
                     announcedRaceRepository.replace(
@@ -171,6 +184,7 @@ class LocalHttpServer(
 
                 post("/api/local/{raceLabel}") {
                     if (!call.requireLocalToken(token)) return@post
+                    wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val body = call.receive<LocalSyncPushRequest>()
                     val added = muleRepository.storeRecordsFromLocalPush(raceLabel, body.deviceName, body.records)
@@ -179,6 +193,7 @@ class LocalHttpServer(
 
                 post("/api/local/{raceLabel}/ack") {
                     if (!call.requireLocalToken(token)) return@post
+                    wifiWebAppStatusRepository.recordPush()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val body = call.receive<LocalAckRequest>()
                     val race = raceRepository.getRaceByLabel(raceLabel)
@@ -193,6 +208,7 @@ class LocalHttpServer(
 
                 get("/api/local/{raceLabel}/progress") {
                     if (!call.requireLocalToken(token)) return@get
+                    wifiWebAppStatusRepository.recordSeen()
                     val current = progressRepository.current.value
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     if (current == null || current.raceLabel != raceLabel) {
@@ -204,6 +220,7 @@ class LocalHttpServer(
 
                 post("/api/local/{raceLabel}/progress") {
                     if (!call.requireLocalToken(token)) return@post
+                    wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val body = call.receive<LocalProgressResponse>()
                     val race = raceRepository.getRaceByLabel(raceLabel)

@@ -37,10 +37,12 @@ class LocalServerRepository(
     muleRepository: MuleRepository,
     progressRepository: ProgressRepository,
     announcedRaceRepository: AnnouncedRaceRepository,
+    wifiWebAppStatusRepository: WifiWebAppStatusRepository,
 ) {
     private val appContext = context.applicationContext
     private val server = LocalHttpServer(
         appContext, raceRepository, muleRepository, progressRepository, settingsRepository, announcedRaceRepository,
+        wifiWebAppStatusRepository,
     )
     private val nsdAdvertiser = NsdAdvertiser(appContext)
     private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

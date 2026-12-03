@@ -14,6 +14,7 @@ import mobile.racemaster.data.db.MIGRATION_41_42
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.data.localserver.AnnouncedRaceRepository
 import mobile.racemaster.data.localserver.LocalServerRepository
+import mobile.racemaster.data.localserver.WifiWebAppStatusRepository
 import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.LocationStateRepository
@@ -61,6 +62,7 @@ interface AppContainer {
     val bleConnectionLog: BleConnectionLog
     val localServerRepository: LocalServerRepository
     val announcedRaceRepository: AnnouncedRaceRepository
+    val wifiWebAppStatusRepository: WifiWebAppStatusRepository
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
@@ -102,6 +104,8 @@ class DefaultAppContainer(context: Context) : AppContainer {
     // Dependency-free leaf object — see its own doc for why neither MuleRepository nor
     // LocalServerRepository/LocalHttpServer can depend on the other directly.
     override val announcedRaceRepository: AnnouncedRaceRepository by lazy { AnnouncedRaceRepository() }
+
+    override val wifiWebAppStatusRepository: WifiWebAppStatusRepository by lazy { WifiWebAppStatusRepository() }
 
     override val muleRepository: MuleRepository by lazy {
         MuleRepository(
@@ -171,6 +175,9 @@ class DefaultAppContainer(context: Context) : AppContainer {
     }
 
     override val localServerRepository: LocalServerRepository by lazy {
-        LocalServerRepository(context, settingsRepository, raceRepository, muleRepository, progressRepository, announcedRaceRepository)
+        LocalServerRepository(
+            context, settingsRepository, raceRepository, muleRepository, progressRepository, announcedRaceRepository,
+            wifiWebAppStatusRepository,
+        )
     }
 }

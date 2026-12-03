@@ -67,6 +67,7 @@ fun ModePickerScreen(
     val deviceName by viewModel.deviceName.collectAsStateWithLifecycle()
     val btPollingStatus by viewModel.btPollingStatus.collectAsStateWithLifecycle()
     val muleSyncEnabled by viewModel.muleSyncEnabled.collectAsStateWithLifecycle()
+    val nearbyMuleNames by viewModel.nearbyMuleNames.collectAsStateWithLifecycle()
 
     // A device now records against exactly one race and mode, set up up front via Setup
     // Device > Setup Race (see TODO.md's phase 1) — mode is no longer switched here at all
@@ -165,6 +166,16 @@ fun ModePickerScreen(
         // skips New Race.
         ModeButton(if (muleSyncEnabled) "Mule Mode — ON" else "Mule Mode — OFF") {
             if (muleSyncEnabled) onMuleModeSelected() else onMuleSetupNeeded()
+        }
+        // Feedback that a Mule is in BLE range at all, independent of whether this phone itself
+        // has Mule syncing on — same "omitted entirely rather than shown as 'none' when empty"
+        // pattern as RaceProgressSummary's own "Nearby: ..." line. See
+        // ModePickerViewModel.nearbyMuleNames's own doc for how this is detected.
+        if (nearbyMuleNames.isNotEmpty()) {
+            Text(
+                "Mule visible: ${nearbyMuleNames.joinToString(", ")}",
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(

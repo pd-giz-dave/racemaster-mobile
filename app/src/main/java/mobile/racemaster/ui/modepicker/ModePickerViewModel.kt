@@ -8,9 +8,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import mobile.racemaster.data.db.entity.HistoryAction
 import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.NON_ENTRY_ACTIONS
+import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.BtPollingStatus
 import mobile.racemaster.data.mule.LocationStateRepository
+import mobile.racemaster.data.mule.MuleRepository
 import mobile.racemaster.data.mule.ServerStatus
 import mobile.racemaster.data.mule.ServerStatusRepository
 import mobile.racemaster.data.mule.ServerStatusState
@@ -28,16 +30,24 @@ import mobile.racemaster.di.appContainer
 import mobile.racemaster.ui.locationServicesEnabledFlow
 import mobile.racemaster.util.formatBibsSoFarText
 import mobile.racemaster.util.formatTimeSplitsText
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /** Mode Picker's own version of the [mobile.racemaster.ui.components.RaceProgressSummary]
  *  fields it doesn't already hold as a plain top-level StateFlow (deviceName, btPollingStatus —
@@ -73,6 +83,8 @@ class ModePickerViewModel(
     private val serverStatusRepository: ServerStatusRepository,
     bluetoothStateRepository: BluetoothStateRepository,
     locationStateRepository: LocationStateRepository,
+    private val muleRepository: MuleRepository,
+    private val bleConnectionLog: BleConnectionLog,
 ) : ViewModel() {
 
     val hasActiveRace: StateFlow<Boolean> = settingsRepository.activeRaceId
@@ -99,6 +111,50 @@ class ModePickerViewModel(
     // button — see SettingsRepository.muleSyncEnabled's own doc for what this actually gates.
     val muleSyncEnabled: StateFlow<Boolean> = settingsRepository.muleSyncEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    // "A Mule is visible nearby, and its name" feedback for the picker — a cheap, scan-only
+    // signal (no GATT connect, unlike MuleSyncEngine.discoveredDevices, which only populates
+    // once a Mule has actually pulled from a peer): any advertisement carrying
+    // MULE_MODE_MARKER_SERVICE_UUID (see MuleRepository.scanForMules's own doc). The collector
+    // retries on failure rather than going silently and permanently dead for the rest of the
+    // screen visit — same fix, same reasoning, as CountModeViewModel/CloseModeViewModel's own
+    // identical collectors (TODO.md).
+    private val muleSightingsByAddress = ConcurrentHashMap<String, MuleSighting>()
+    private val nearbyMuleNamesFlow = MutableStateFlow<List<String>>(emptyList())
+    val nearbyMuleNames: StateFlow<List<String>> = nearbyMuleNamesFlow.asStateFlow()
+
+    init {
+        viewModelScope.launch { collectMuleAdvertisements() }
+        viewModelScope.launch { recomputeNearbyMulesLoop() }
+    }
+
+    private suspend fun collectMuleAdvertisements() {
+        while (viewModelScope.isActive) {
+            try {
+                muleRepository.scanForMules().collect { advertisement ->
+                    val name = muleRepository.decodeAdvertisedIdentity(advertisement)?.deviceName?.takeIf { it.isNotBlank() }
+                        ?: return@collect
+                    muleSightingsByAddress[advertisement.identifier] = MuleSighting(name, System.currentTimeMillis())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                bleConnectionLog.log("mule-visible-scan", "failed — retrying: $e")
+                delay(MULE_SCAN_RETRY_DELAY_MILLIS)
+            }
+        }
+    }
+
+    private suspend fun recomputeNearbyMulesLoop() {
+        while (viewModelScope.isActive) {
+            val now = System.currentTimeMillis()
+            muleSightingsByAddress.entries.removeAll { (_, sighting) -> now - sighting.lastSeenAtMillis > MULE_STALE_AFTER_MILLIS }
+            nearbyMuleNamesFlow.value = muleSightingsByAddress.values.map { it.name }.distinct().sorted()
+            delay(MULE_RECOMPUTE_INTERVAL)
+        }
+    }
+
+    private data class MuleSighting(val name: String, val lastSeenAtMillis: Long)
 
     // This race's own single, currently-chosen mode (RaceRepository.recordModeStart's own
     // write, at Setup Race or Relocate) — what the picker's one "Start <mode>" button both
@@ -221,8 +277,14 @@ class ModePickerViewModel(
                     container.serverStatusRepository,
                     container.bluetoothStateRepository,
                     container.locationStateRepository,
+                    container.muleRepository,
+                    container.bleConnectionLog,
                 )
             }
         }
+
+        private val MULE_RECOMPUTE_INTERVAL = 2.seconds
+        private const val MULE_STALE_AFTER_MILLIS = 15_000L
+        private const val MULE_SCAN_RETRY_DELAY_MILLIS = 5_000L
     }
 }

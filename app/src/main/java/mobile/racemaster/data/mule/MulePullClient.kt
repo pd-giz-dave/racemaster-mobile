@@ -421,6 +421,14 @@ class MulePullClient(
     fun scanForDevices(): Flow<Advertisement> =
         sharedAdvertisements.filter { advertisement -> MuleGattProfile.SERVICE_UUID.toKotlinUuid() in advertisement.uuids }
 
+    /** Narrower than [scanForDevices] — only advertisements carrying
+     *  [MuleGattProfile.MULE_MODE_MARKER_SERVICE_UUID], i.e. only devices with Mule syncing
+     *  itself turned on (see that UUID's own doc), not every Time/Bibs/Mule phone running this
+     *  app. Scan-only, no GATT connect — cheap enough for a screen like Mode Picker to subscribe
+     *  to just for "is a Mule nearby" feedback. */
+    fun scanForMules(): Flow<Advertisement> =
+        sharedAdvertisements.filter { advertisement -> MuleGattProfile.MULE_MODE_MARKER_SERVICE_UUID.toKotlinUuid() in advertisement.uuids }
+
     /** Unfiltered fan-out of the exact same underlying scan [scanForDevices] uses — for a
      *  downstream consumer that needs to see every nearby advertisement, not just this app's own
      *  Mule-service-UUID ones (e.g. a DX-CP27 race beacon's device-name advert — see
