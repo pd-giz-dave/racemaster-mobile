@@ -36,6 +36,44 @@ data class StoredProgress(
  *  phone (see [MuleSyncEngine]'s own progress-propagation call sites). */
 fun StoredProgress.toPayload(): ProgressPayload = ProgressPayload(raceName, raceDate, generatedAt, entries)
 
+/** Only what changed since [checkpoint] — the generatedAt a receiving device reports already
+ *  holding (see [DeviceInfo.progressGeneratedAt]): entries whose own `updatedAt` is later. A
+ *  large race (hundreds of runners, many checkpoints) makes the full file big enough that
+ *  re-sending it over BLE for one changed runner is real air time, so every hop that knows the
+ *  receiver's checkpoint sends this instead. No checkpoint (the receiver holds nothing yet)
+ *  returns the payload untouched — there is nothing to diff against. Mirrors the racemaster web
+ *  app's own progressDeltaFor, and an entry with no `updatedAt` is treated as unchanged, the same
+ *  way it does. */
+fun ProgressPayload.deltaSince(checkpoint: String?): ProgressPayload =
+    if (checkpoint.isNullOrBlank()) this
+    else copy(entries = entries.filter { e -> e.updatedAt != null && e.updatedAt > checkpoint })
+
+/** Folds [incoming] into whatever targeted payload is already waiting to be forwarded to the same
+ *  device ([existing]), so two deltas arriving before the first has been handed on don't lose the
+ *  first one's entries (the cache holds one row per target). Per bib, the entry with the later
+ *  `updatedAt` wins; the merged payload keeps the later generatedAt. A different race, or a
+ *  different adoption instruction, is a different delivery altogether and simply replaces. */
+fun mergeTargetedPayloads(existing: ProgressPayload?, incoming: ProgressPayload): ProgressPayload {
+    if (existing == null ||
+        existing.targetDeviceId != incoming.targetDeviceId ||
+        existing.targetRaceLabel != incoming.targetRaceLabel ||
+        existing.raceName != incoming.raceName ||
+        existing.raceDate != incoming.raceDate
+    ) return incoming
+    val byBib = LinkedHashMap<Int, ProgressEntry>(existing.entries.size + incoming.entries.size)
+    for (entry in existing.entries) byBib[entry.bibNumber] = entry
+    for (entry in incoming.entries) {
+        val held = byBib[entry.bibNumber]
+        val heldAt = held?.updatedAt
+        val newAt = entry.updatedAt
+        if (held == null || heldAt == null || newAt == null || newAt >= heldAt) byBib[entry.bibNumber] = entry
+    }
+    return incoming.copy(
+        entries = byBib.values.toList(),
+        generatedAt = maxOf(existing.generatedAt, incoming.generatedAt),
+    )
+}
+
 /** In-memory sink (for the BLE-delivery/HTTP-poll hot path — see [current]'s own doc) AND
  *  Room-backed store (see [ProgressEntity]) for race-wide progress data, however it arrived — a
  *  BLE write from the racemaster web app (see [PeripheralSyncService]'s
@@ -116,13 +154,27 @@ class ProgressRepository(
      *  any failure (unreachable server, etc.) the same best-effort way [MuleRepository]'s own
      *  server-facing calls do. */
     suspend fun refreshFromServer(baseUrl: String, token: String, raceId: Long, raceLabel: String) {
-        val known = generatedAtFor(raceId)
+        val known = fetchCheckpointFor(raceId, raceLabel)
         val response = runCatching { syncClient.getProgress(baseUrl, token, raceLabel, known) }.getOrNull() ?: return
         if (!response.unchanged) {
             val merged = mergeEntries(existingEntries(raceId), response.entries)
             store(StoredProgress(raceId, raceLabel, response.generatedAt.orEmpty(), response.raceName, response.raceDate, merged))
         }
     }
+
+    /** The checkpoint to send the server as `since` so it answers with a delta (or "unchanged")
+     *  rather than the whole race. [generatedAtFor]'s in-memory copy when there is one, otherwise
+     *  the Room-persisted copy — but only if it was stored under this same [raceLabel]: [current]
+     *  is empty after every app restart (and after a race switch), and without this fallback the
+     *  first poll of each such session pulled the entire file even though a complete copy was
+     *  sitting on disk to merge the delta into. A copy stored under a different label (the race
+     *  was adopted into a new identity) belongs to a different server file, so its checkpoint
+     *  would be meaningless against this one — no hint, full fetch, as before. */
+    suspend fun fetchCheckpointFor(raceId: Long, raceLabel: String): String? =
+        generatedAtFor(raceId)
+            ?: progressDao.getByRaceId(raceId)
+                ?.takeIf { it.raceLabel == raceLabel && it.generatedAt.isNotBlank() }
+                ?.generatedAt
 
     // The Room-persisted copy, not [current] — correct even across an app restart or a race
     // that isn't the currently-active one (refreshFromServer is only ever called for the active
@@ -202,17 +254,21 @@ class ProgressRepository(
 
     // --- Phase 3: targeted-relay inbox — see TargetedProgressEntity's own doc -----------------
 
-    /** [PeripheralSyncService]'s progress-write handler calls this instead of [storeFromBle] when
-     *  an inbound payload's own [ProgressPayload.targetDeviceId] names some OTHER device — cached
-     *  verbatim (already in whatever delta form the sender computed it against) rather than
-     *  merged into anything, since this device has no race of its own to merge it into; it's
-     *  purely in transit. Replaces any already-cached entry for the same target (see the entity's
-     *  own doc for why an older superseded delta is never worth keeping alongside a newer one). */
+    /** [PeripheralSyncService]'s progress-write handler (and the WiFi relay route) calls this
+     *  instead of [storeFromBle] when an inbound payload's own [ProgressPayload.targetDeviceId]
+     *  names some OTHER device — cached (already in whatever delta form the sender computed it
+     *  against) rather than merged into any race, since this device has no race of its own to
+     *  merge it into; it's purely in transit. One row per target, but a payload already waiting
+     *  for the same target is folded into rather than overwritten — see [mergeTargetedPayloads]
+     *  — because senders now send deltas, and a delta replaced before it was handed on would
+     *  silently lose its entries. */
     suspend fun cacheTargetedProgress(targetDeviceId: String, payload: ProgressPayload) {
+        val waiting = targetedProgressDao.getByTarget(targetDeviceId)
+            ?.let { runCatching { json.decodeFromString<ProgressPayload>(it.payloadJson) }.getOrNull() }
         targetedProgressDao.upsert(
             TargetedProgressEntity(
                 targetDeviceId = targetDeviceId,
-                payloadJson = json.encodeToString(payload),
+                payloadJson = json.encodeToString(mergeTargetedPayloads(waiting, payload)),
                 receivedAtMillis = System.currentTimeMillis(),
             ),
         )

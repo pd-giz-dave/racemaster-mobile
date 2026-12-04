@@ -256,6 +256,85 @@ class ProgressRepositoryTest {
         assertEquals("2026-08-23T10:00:00.000Z", repository.pendingTargetedProgress("device-b", maxAgeDays = 2)?.generatedAt)
     }
 
+    private fun entry(bib: Int, updatedAt: String?, name: String = "Runner $bib") =
+        ProgressEntry(bibNumber = bib, name = name, course = "Seniors", updatedAt = updatedAt)
+
+    private fun targeted(generatedAt: String, vararg entries: ProgressEntry, targetRaceLabel: String? = null) = ProgressPayload(
+        raceName = "Test Race", raceDate = "23/08/2026", generatedAt = generatedAt,
+        entries = entries.toList(), targetDeviceId = "device-b", targetRaceLabel = targetRaceLabel,
+    )
+
+    @Test
+    fun twoDeltasCachedForTheSameTargetBeforeHandoffAreMergedNotReplaced() = runTest {
+        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:00:00.000Z", entry(1, "2026-08-23T10:00:00.000Z"), entry(2, "2026-08-23T10:00:00.000Z")))
+        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:05:00.000Z", entry(2, "2026-08-23T10:05:00.000Z", name = "Changed"), entry(3, "2026-08-23T10:05:00.000Z")))
+
+        val pending = repository.pendingTargetedProgress("device-b", maxAgeDays = 2)!!
+        assertEquals("2026-08-23T10:05:00.000Z", pending.generatedAt)
+        assertEquals(listOf(1, 2, 3), pending.entries.map { it.bibNumber })
+        assertEquals("Changed", pending.entries.single { it.bibNumber == 2 }.name)
+    }
+
+    @Test
+    fun aTargetedPayloadForADifferentAdoptionReplacesTheWaitingOneInsteadOfMerging() = runTest {
+        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:00:00.000Z", entry(1, "2026-08-23T10:00:00.000Z"), targetRaceLabel = "race-x"))
+        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:05:00.000Z", entry(2, "2026-08-23T10:05:00.000Z"), targetRaceLabel = "race-y"))
+
+        val pending = repository.pendingTargetedProgress("device-b", maxAgeDays = 2)!!
+        assertEquals(listOf(2), pending.entries.map { it.bibNumber })
+        assertEquals("race-y", pending.targetRaceLabel)
+    }
+
+    @Test
+    fun mergeKeepsTheNewerEntryWhenAnOlderOneArrivesLate() {
+        val merged = mergeTargetedPayloads(
+            targeted("2026-08-23T10:05:00.000Z", entry(1, "2026-08-23T10:05:00.000Z", name = "Newer")),
+            targeted("2026-08-23T10:00:00.000Z", entry(1, "2026-08-23T10:00:00.000Z", name = "Older")),
+        )
+        assertEquals("Newer", merged.entries.single().name)
+        assertEquals("2026-08-23T10:05:00.000Z", merged.generatedAt)
+    }
+
+    @Test
+    fun deltaSinceKeepsOnlyEntriesUpdatedAfterTheCheckpoint() {
+        val full = payload().copy(entries = listOf(
+            entry(1, "2026-08-23T09:00:00.000Z"),
+            entry(2, "2026-08-23T10:30:00.000Z"),
+            entry(3, null),
+        ))
+        assertEquals(listOf(2), full.deltaSince("2026-08-23T10:00:00.000Z").entries.map { it.bibNumber })
+        assertEquals(emptyList<Int>(), full.deltaSince("2026-08-23T11:00:00.000Z").entries.map { it.bibNumber })
+        // generatedAt stays the new copy's own, so the receiver's checkpoint advances to it.
+        assertEquals(full.generatedAt, full.deltaSince("2026-08-23T10:00:00.000Z").generatedAt)
+    }
+
+    @Test
+    fun deltaSinceWithNoCheckpointReturnsEverything() {
+        val full = payload().copy(entries = listOf(entry(1, "2026-08-23T09:00:00.000Z"), entry(2, null)))
+        assertEquals(full, full.deltaSince(null))
+        assertEquals(full, full.deltaSince(""))
+    }
+
+    @Test
+    fun fetchCheckpointSurvivesAnAppRestartViaThePersistedCopy() = runTest {
+        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
+
+        // A fresh repository over the same DAO is what an app restart looks like: nothing in
+        // memory, the Room row still there.
+        val restarted = ProgressRepository(MuleSyncClient(), dao, targetedDao)
+        assertNull(restarted.generatedAtFor(1L))
+        assertEquals("2026-08-23T10:00:00.000Z", restarted.fetchCheckpointFor(1L, "race-a"))
+    }
+
+    @Test
+    fun fetchCheckpointIgnoresAPersistedCopyStoredUnderADifferentLabel() = runTest {
+        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
+
+        val restarted = ProgressRepository(MuleSyncClient(), dao, targetedDao)
+        assertNull(restarted.fetchCheckpointFor(1L, "race-adopted-into"))
+        assertNull(restarted.fetchCheckpointFor(2L, "race-a"))
+    }
+
     @Test
     fun evictTargetedProgressRemovesTheCachedEntry() = runTest {
         repository.cacheTargetedProgress("device-b", payload())

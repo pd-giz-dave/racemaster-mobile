@@ -1247,11 +1247,13 @@ class PeripheralSyncService : Service() {
                 if (isProgressTerminatorChunk(value)) {
                     val bytes = reassembleProgressChunks(buffered)
                     pendingProgressBytes.remove(address)
+                    container.bleConnectionLog.log("gatt-server", "progress write complete from $address: ${bytes.size} bytes in ${buffered.size} chunk(s)")
                     serviceScope.launch { handleProgressPayload(bytes) }
                 } else {
                     val totalSoFar = buffered.sumOf { it.size } + value.size
                     if (totalSoFar > MAX_PROGRESS_PAYLOAD_BYTES) {
                         Log.w(TAG, "progress write from $address exceeded $MAX_PROGRESS_PAYLOAD_BYTES bytes — dropping")
+                        container.bleConnectionLog.log("gatt-server", "progress write from $address exceeded $MAX_PROGRESS_PAYLOAD_BYTES bytes — dropped")
                         pendingProgressBytes.remove(address)
                     } else {
                         buffered.add(value)
@@ -1383,6 +1385,7 @@ class PeripheralSyncService : Service() {
             val payload = runCatching { json.decodeFromString<ProgressPayload>(String(bytes, Charsets.UTF_8)) }.getOrNull()
             if (payload == null) {
                 Log.w(TAG, "progress write failed to decode (${bytes.size} bytes)")
+                container.bleConnectionLog.log("gatt-server", "progress write failed to decode (${bytes.size} bytes)")
                 return
             }
             // Phase 3 targeting (see ProgressPayload.targetDeviceId's own doc): non-null and not
@@ -1405,7 +1408,11 @@ class PeripheralSyncService : Service() {
                 }
                 return
             }
-            val raceId = servingState.raceId ?: return
+            val raceId = servingState.raceId
+            if (raceId == null) {
+                container.bleConnectionLog.log("gatt-server", "progress dropped: this phone has no active race (generatedAt=${payload.generatedAt} entries=${payload.entries.size})")
+                return
+            }
             // Targeted at this device specifically, and naming a different race than the one
             // it's currently recording under — the adoption signal (TODO.md's phase 3: "when
             // the app receives a progress.json file via the mule, it is a signal ... that this
@@ -1430,6 +1437,7 @@ class PeripheralSyncService : Service() {
             if (payload.entries.isEmpty() && payload.generatedAt.isBlank()) return
             container.progressRepository.storeFromBle(raceId, effectiveRaceLabel, payload)
             Log.i(TAG, "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
+            container.bleConnectionLog.log("gatt-server", "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
         }
 
     // --- Streaming delta records out to a connected Mule ---------------------------------

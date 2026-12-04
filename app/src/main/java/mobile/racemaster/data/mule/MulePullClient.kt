@@ -486,13 +486,20 @@ class MulePullClient(
             // which operation goes first" — this is always at least the second GATT operation on
             // this connection (the DeviceInfo read was the first), whether or not an ack write
             // happened in between.
-            if (progressToDeliver != null && progressRaceLabel != null &&
-                shouldDeliverProgress(info.raceLabel, info.progressGeneratedAt, progressRaceLabel, progressToDeliver.generatedAt)
+            // Only what changed since the peer's own reported checkpoint (see
+            // [ProgressPayload.deltaSince]) — a peer already holding most of a big race is sent a
+            // few entries, not the whole file. Nothing newer than its checkpoint means nothing to
+            // send at all (also covers a peer that's somehow AHEAD of this copy, which a full
+            // re-send would only have dragged backwards).
+            val progressDelta = progressToDeliver?.deltaSince(info.progressGeneratedAt)
+            if (progressToDeliver != null && progressDelta != null && progressRaceLabel != null &&
+                shouldDeliverProgress(info.raceLabel, info.progressGeneratedAt, progressRaceLabel, progressToDeliver.generatedAt) &&
+                (progressDelta.entries.isNotEmpty() || info.progressGeneratedAt.isNullOrBlank())
             ) {
                 delay(INTER_OPERATION_SETTLE_DELAY)
                 try {
-                    withTimeout(PROGRESS_DELIVERY_TIMEOUT) { deliverProgressPayload(advertisement, progressToDeliver) }
-                    Log.d(TAG, "progress delivered to address=${advertisement.address} generatedAt=${progressToDeliver.generatedAt}")
+                    withTimeout(PROGRESS_DELIVERY_TIMEOUT) { deliverProgressPayload(advertisement, progressDelta) }
+                    Log.d(TAG, "progress delivered to address=${advertisement.address} generatedAt=${progressDelta.generatedAt} entries=${progressDelta.entries.size}")
                 } catch (e: CancellationException) {
                     // Same posture as the ack write just above — only our own timeout is
                     // best-effort; a genuine outer cancellation must still propagate.

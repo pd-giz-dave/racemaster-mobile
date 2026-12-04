@@ -26,6 +26,10 @@ data class LocalDeviceStatus(
     val deviceName: String,
     val raceLabel: String,
     val lastLineNumber: Long,
+    // The generatedAt of the progress this phone holds for that race (null if none) — lets the
+    // web app work out a progress delta without fetching the whole stored file just to read its
+    // checkpoint. Defaulted so an older web build that predates it still decodes this fine.
+    val progressGeneratedAt: String? = null,
 )
 
 /** `POST /api/local/{raceLabel}` body — the web app pushing records it holds (e.g. typed

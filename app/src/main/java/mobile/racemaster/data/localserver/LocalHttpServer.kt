@@ -54,6 +54,13 @@ private const val TAG = "LocalHttpServer"
  *    source's own records past `since`, the WiFi twin of [MuleRepository.relayedRecordsSince].
  *  - `POST /api/local/relay/ack` — the web app confirming receipt of a relayed source's records,
  *    the relay twin of `POST /api/local/{raceLabel}/ack` below (see [LocalRelayAckRequest]).
+ *  - `POST /api/local/relay/progress` — the web app handing this Mule progress addressed to a
+ *    relayed device (a [mobile.racemaster.data.mule.ProgressPayload] with `targetDeviceId` set),
+ *    the WiFi twin of the same write over Bluetooth's PROGRESS characteristic: cached in
+ *    [ProgressRepository]'s targeted-relay inbox and handed on the next time this Mule connects
+ *    to that device (see [mobile.racemaster.data.mule.MuleSyncEngine.deliverTargetedProgressIfPending]).
+ *    Needed because `POST /api/local/{raceLabel}/progress` only ever stores into a race this
+ *    phone itself holds — a pure Mule has none.
  *  - `POST /api/local/announce-race` — the web app telling this phone which race(s) it currently
  *    has loaded (see [AnnouncedRaceRepository]'s own doc and [LocalAnnounceRaceRequest]) — this
  *    phone also relays it on over Bluetooth to its own nearby peers (see
@@ -123,6 +130,7 @@ class LocalHttpServer(
                             deviceName = deviceName,
                             raceLabel = race?.label.orEmpty(),
                             lastLineNumber = (race?.nextLineNumber ?: 1L) - 1L,
+                            progressGeneratedAt = progressRepository.generatedAtFor(race?.id),
                         ),
                     )
                 }
@@ -204,6 +212,19 @@ class LocalHttpServer(
                             targetId = WEB_APP_WIFI_TARGET_ID, targetName = WEB_APP_WIFI_TARGET_NAME, isSink = true,
                         )
                     }
+                    call.respond(HttpStatusCode.OK)
+                }
+
+                post("/api/local/relay/progress") {
+                    if (!call.requireLocalToken(token)) return@post
+                    wifiWebAppStatusRepository.recordSeen()
+                    val payload = call.receive<LocalProgressResponse>().payload
+                    val targetDeviceId = payload.targetDeviceId
+                    if (targetDeviceId == null) {
+                        call.respond(HttpStatusCode.BadRequest, LocalErrorResponse("Relay progress needs a targetDeviceId"))
+                        return@post
+                    }
+                    progressRepository.cacheTargetedProgress(targetDeviceId, payload)
                     call.respond(HttpStatusCode.OK)
                 }
 

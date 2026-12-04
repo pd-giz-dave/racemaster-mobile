@@ -660,8 +660,14 @@ class MuleSyncEngine(
         for (peer in peers) {
             val target = muleRepository.adoptionFor(peer.raceLabel, peer.deviceName) ?: continue
             if (target == peer.raceLabel) continue
-            val payload = muleRepository.progressPayloadFor(target).copy(targetRaceLabel = target)
-            progressRepository.cacheTargetedProgress(requireNotNull(peer.deviceId), payload)
+            val peerId = requireNotNull(peer.deviceId)
+            // A copy of this race already queued for the peer (an earlier tick, not handed on yet)
+            // means only what changed since it needs fetching — see progressPayloadFor's own doc.
+            val queued = progressRepository.pendingTargetedProgress(peerId, settingsRepository.raceStaleAfterDays.first())
+                ?.takeIf { it.targetRaceLabel == target && it.generatedAt.isNotBlank() }
+            val payload = muleRepository.progressPayloadFor(target, since = queued?.generatedAt)
+                ?.copy(targetRaceLabel = target) ?: continue
+            progressRepository.cacheTargetedProgress(peerId, payload)
             Log.i(TAG, "server adoption queued for peer ${peer.deviceName}: ${peer.raceLabel} -> $target")
         }
     }

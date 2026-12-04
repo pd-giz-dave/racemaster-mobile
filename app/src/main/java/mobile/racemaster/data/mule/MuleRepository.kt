@@ -570,12 +570,17 @@ class MuleRepository(
 
     /** Server-side progress for [raceLabel] as a targeted-delivery payload body — used by a mule
      *  relaying an adoption to a Bluetooth-only peer (see MuleSyncEngine's own adoption poll). An
-     *  empty payload (adoption only) when there's none yet or the server isn't reachable. */
-    suspend fun progressPayloadFor(raceLabel: String): ProgressPayload {
+     *  empty payload (adoption only) when there's none yet or the server isn't reachable.
+     *  [since] is the generatedAt of a copy of this race already queued for that peer: the server
+     *  then returns only entries changed after it (merged into the queued copy by
+     *  [ProgressRepository.cacheTargetedProgress]) instead of the whole file again on every poll,
+     *  and null here means the server confirmed there's nothing newer — nothing to queue. */
+    suspend fun progressPayloadFor(raceLabel: String, since: String? = null): ProgressPayload? {
         val baseUrl = settingsRepository.serverBaseUrl.first() ?: return ProgressPayload()
         val token = settingsRepository.authToken.first() ?: return ProgressPayload()
-        val response = runCatching { syncClient.getProgress(baseUrl, token, raceLabel, null) }.getOrNull()
+        val response = runCatching { syncClient.getProgress(baseUrl, token, raceLabel, since) }.getOrNull()
             ?: return ProgressPayload()
+        if (response.unchanged) return null
         return ProgressPayload(response.raceName, response.raceDate, response.generatedAt.orEmpty(), response.entries)
     }
 
