@@ -177,6 +177,9 @@ object HelpTopics {
                 "taught this device from another phone) lists separately, one row per peer — " +
                 "a read-only diagnostic view with its own delete, not part of any race's own " +
                 "history.",
+            "\"Announced\" rows show each race the server, a Mule (over Bluetooth) or the web " +
+                "app (over WiFi) has told this phone about this session — what it is, where it " +
+                "came from and when. Read-only, and it starts empty again after the app restarts.",
             "If Bluetooth logging is turned on (Options), its connection-trace file appears " +
                 "here too once something's actually been recorded — view, share, or delete it " +
                 "from here.",

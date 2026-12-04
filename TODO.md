@@ -875,7 +875,26 @@ In outline the 'beacon plan' consists of:
       (DRY - do not repeat yourself) alternative architectures, alternative code structures, et al
 - [ ] is it worth having a separate sub-process for the peer-to-peer sync to get better bt
       reliability - so mule mode and peer-to-peer mode cannot interfere with each other
-- [ ] need a way to see race announcements arriving, show as another item in the races screen
+- [x] need a way to see race announcements arriving, show as another item in the races screen,
+      want what it is where it came from and when, source is either via a mule or direct from
+      the server or both
+      Done as one read-only "Announced" row per race label in the Races list
+      (`HistoryItemUi.RaceAnnouncementItem`), showing the race name/date and, newest first, each
+      source that announced it with its last-received time. `AnnouncedRaceRepository` now also
+      keeps `arrivals` — the latest announcement per (race label, source), capped at 200 — fed
+      from the three places an announcement can reach a phone: the server's race list
+      (`MuleRepository.getAvailableRaces`), a Mule's Bluetooth `ANNOUNCED_RACES` write
+      (`PeripheralSyncService`), and the web app's WiFi `POST /api/local/announce-race`
+      (`LocalHttpServer`) — the last one is an extra source beyond the mule/server two asked
+      for, since it is a real arrival path. Caveats: (1) in-memory only, like the announced list
+      itself, so it starts empty after a process restart; (2) the server's side only appears
+      because opening the Races screen now fires one `getAvailableRaces` (nothing else asks the
+      server for its race list outside Setup Race's picker), so it needs a login and sync not
+      off; (3) a Mule-sourced row can't name which Mule — the `ANNOUNCED_RACES` write carries no
+      identity, and addresses rotate — so it just says "Mule (Bluetooth)". No delete button:
+      it's a log of what others announced, not this device's data. `compileDebugKotlin
+      testDebugUnitTest lint` clean (new `AnnouncedRaceRepositoryTest`, grouping tests in
+      `RaceHistoryViewModelTest`); not yet looked at on a device.
 
 ## Factor out all the BLe stuff so there is a single source of truth
 

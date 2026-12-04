@@ -3,6 +3,8 @@ package mobile.racemaster.ui.racehistory
 import kotlin.time.Duration.Companion.days
 import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.RaceEntity
+import mobile.racemaster.data.localserver.AnnouncementSource
+import mobile.racemaster.data.localserver.RaceAnnouncement
 import mobile.racemaster.data.peersync.PeerGroupDetector
 import mobile.racemaster.data.peersync.PeerSyncRepository
 import mobile.racemaster.data.db.dao.PeerSeenRecordDao
@@ -212,5 +214,47 @@ class RaceHistoryViewModelTest {
         val countKey = detector.ownGroupKey(race.label, race.location, HistoryMode.COUNT)
 
         assertNull(resolveRaceGroupLabel(listOf(race), detector, countKey, HistoryMode.BIBS))
+    }
+
+    // groupAnnouncements — one row per race label, listing every source that announced it.
+
+    @Test
+    fun announcementsFromTwoSourcesGroupIntoOneRowWithBothSources() {
+        val items = groupAnnouncements(
+            listOf(
+                RaceAnnouncement("a", "", "", AnnouncementSource.MULE_BLUETOOTH, receivedAtMillis = 2_000L),
+                RaceAnnouncement("a", "Race A", "2026-12-04", AnnouncementSource.SERVER, receivedAtMillis = 1_000L),
+            ),
+        )
+
+        val item = items.single()
+        assertEquals("Race A", item.raceName)
+        assertEquals("2026-12-04", item.raceDate)
+        assertEquals(
+            listOf(
+                AnnouncementArrival(AnnouncementSource.MULE_BLUETOOTH, 2_000L),
+                AnnouncementArrival(AnnouncementSource.SERVER, 1_000L),
+            ),
+            item.sources,
+        )
+    }
+
+    @Test
+    fun announcementRowsAreOrderedByNewestArrival() {
+        val items = groupAnnouncements(
+            listOf(
+                RaceAnnouncement("old", "", "", AnnouncementSource.SERVER, receivedAtMillis = 1_000L),
+                RaceAnnouncement("new", "", "", AnnouncementSource.WEB_APP_WIFI, receivedAtMillis = 3_000L),
+            ),
+        )
+
+        assertEquals(listOf("new", "old"), items.map { it.raceLabel })
+    }
+
+    @Test
+    fun announcementsAreNeverSweptUpByDeleteStale() {
+        val item = HistoryItemUi.RaceAnnouncementItem("a", "", "", listOf(AnnouncementArrival(AnnouncementSource.SERVER, 1L)))
+
+        assertFalse(item.isStaleAndDeletable())
     }
 }

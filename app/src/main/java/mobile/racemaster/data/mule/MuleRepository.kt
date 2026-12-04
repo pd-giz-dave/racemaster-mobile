@@ -20,6 +20,7 @@ import mobile.racemaster.data.db.entity.KnownDeviceEntity
 import mobile.racemaster.data.db.entity.PulledRecordEntity
 import mobile.racemaster.data.db.entity.SERVER_TARGET_ID
 import mobile.racemaster.data.localserver.AnnouncedRaceRepository
+import mobile.racemaster.data.localserver.RaceAnnouncement
 import mobile.racemaster.data.repository.RaceRepository
 import mobile.racemaster.data.settings.SettingsRepository
 
@@ -608,7 +609,20 @@ class MuleRepository(
         } catch (_: Exception) {
             null
         }
+        if (serverRaces != null) announcedRaceRepository.recordServerRaces(serverRaces)
         return mergeAvailableRaces(serverRaces.orEmpty(), muleRaces)
+    }
+
+    /** Every race announcement this session has seen arrive, by source and when — see
+     *  [AnnouncedRaceRepository.arrivals]. Newest first. */
+    val raceAnnouncements: Flow<List<RaceAnnouncement>> = announcedRaceRepository.arrivals
+
+    /** Asks the server for its race list purely so [raceAnnouncements] has the server's side to
+     *  show — nothing else reads the result. [getAvailableRaces] already swallows every failure
+     *  and skips the server entirely when sync is off or not logged in, so this is safe to fire
+     *  and forget whenever a screen showing [raceAnnouncements] opens. */
+    suspend fun refreshServerRaceAnnouncements() {
+        getAvailableRaces(settingsRepository.raceStaleAfterDays.first())
     }
 
     /** Whatever the web app most recently announced, over the local WiFi bridge, as its own

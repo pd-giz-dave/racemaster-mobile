@@ -178,6 +178,7 @@ class LocalHttpServer(
                     val now = formatServerTimestamp(System.currentTimeMillis())
                     announcedRaceRepository.replace(
                         body.races.map { AvailableRace(it.raceLabel, it.raceName, it.raceDate, now) },
+                        AnnouncementSource.WEB_APP_WIFI,
                     )
                     call.respond(HttpStatusCode.OK)
                 }

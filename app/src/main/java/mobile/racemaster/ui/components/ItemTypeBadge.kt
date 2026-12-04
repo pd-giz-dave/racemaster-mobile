@@ -127,3 +127,27 @@ fun PeersTypeIcon(tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
         )
     }
 }
+
+/** A race announcement received from the server, a Mule or the web app
+ *  (HistoryItemUi.RaceAnnouncementItem) — a dot with two arcs radiating from it, the plainest
+ *  "broadcast" shorthand there is. */
+@Composable
+fun AnnouncedTypeIcon(tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Canvas(modifier = Modifier.size(BADGE_ICON_SIZE)) {
+        val stroke = Stroke(width = size.width * 0.12f)
+        val center = Offset(size.width * 0.2f, size.height * 0.8f)
+        drawCircle(color = tint, radius = size.width * 0.1f, center = center)
+        for (fraction in listOf(0.45f, 0.8f)) {
+            val radius = size.width * fraction
+            drawArc(
+                color = tint,
+                startAngle = -90f,
+                sweepAngle = 90f,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2),
+                style = stroke,
+            )
+        }
+    }
+}

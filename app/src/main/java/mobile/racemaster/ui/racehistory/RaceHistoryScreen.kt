@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import mobile.racemaster.ui.components.AnnouncedTypeIcon
 import mobile.racemaster.ui.components.BleLogTypeIcon
 import mobile.racemaster.ui.components.ItemTypeBadge
 import mobile.racemaster.ui.components.PeersTypeIcon
@@ -108,6 +109,7 @@ fun RaceHistoryScreen(
                             is HistoryItemUi.ProgressFile -> "progress-${it.raceId}"
                             is HistoryItemUi.PeerActivity -> "peer-${it.raceGroupId}-${it.mode}-${it.originDeviceId}"
                             is HistoryItemUi.BleLogFile -> "ble-log"
+                            is HistoryItemUi.RaceAnnouncementItem -> "announced-${it.raceLabel}"
                         }
                     },
                 ) { item ->
@@ -277,6 +279,23 @@ fun RaceHistoryScreen(
                                 }
                             },
                             modifier = Modifier.clickable(onClick = withClickSound { onPeerActivitySelected(item) }),
+                        )
+                        // TODO.md: "need a way to see race announcements arriving" — see
+                        // HistoryItemUi.RaceAnnouncementItem's own doc. Read-only: nothing to open
+                        // or delete, since it's a log of what others announced, not this
+                        // device's own data.
+                        is HistoryItemUi.RaceAnnouncementItem -> ListItem(
+                            overlineContent = { ItemTypeBadge("Announced") { AnnouncedTypeIcon() } },
+                            headlineContent = { Text(item.raceLabel) },
+                            supportingContent = {
+                                Column {
+                                    val whatIt = listOf(item.raceName, item.raceDate).filter { it.isNotBlank() }.joinToString(" — ")
+                                    if (whatIt.isNotEmpty()) Text(whatIt)
+                                    for (arrival in item.sources) {
+                                        Text("${arrival.source.label} — ${formatWallClock(arrival.receivedAtMillis)}")
+                                    }
+                                }
+                            },
                         )
                         // TODO.md: "the log needs to be visible as an item on the history files
                         // list with a delete option" — tapping shares it (the one way to

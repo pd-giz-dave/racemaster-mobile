@@ -9,6 +9,8 @@ import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.RaceEntity
 import mobile.racemaster.data.db.dao.PeerOriginSummary
 import mobile.racemaster.data.db.dao.PulledSourceSummary
+import mobile.racemaster.data.localserver.AnnouncementSource
+import mobile.racemaster.data.localserver.RaceAnnouncement
 import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BleLogStatus
 import mobile.racemaster.data.mule.MuleRepository
@@ -128,7 +130,36 @@ sealed interface HistoryItemUi {
     // there's exactly zero or one of these; absent entirely whenever BleConnectionLog.status
     // is null (nothing recorded yet, or already deleted).
     data class BleLogFile(val sizeBytes: Long, val lastModifiedAtMillis: Long) : HistoryItemUi
+    // TODO.md: "need a way to see race announcements arriving ... what it is where it came from
+    // and when, source is either via a mule or direct from the server or both" — one row per
+    // announced [raceLabel], listing each [sources] entry (newest first) that has announced it
+    // this session and when. Purely a received-announcements view, not this device's own data:
+    // see AnnouncedRaceRepository's own doc for why it's in-memory only, which also means it
+    // starts empty after a process restart. [raceName]/[raceDate] come from the newest arrival
+    // that has them (a Mule-relayed entry can be a bare label).
+    data class RaceAnnouncementItem(
+        val raceLabel: String,
+        val raceName: String,
+        val raceDate: String,
+        val sources: List<AnnouncementArrival>,
+    ) : HistoryItemUi
 }
+
+data class AnnouncementArrival(val source: AnnouncementSource, val receivedAtMillis: Long)
+
+// Groups AnnouncedRaceRepository.arrivals (already one entry per label+source) into one row per
+// race label, rows ordered by their own newest arrival. Pure, like resolveRaceGroupLabel above,
+// so it's directly testable.
+internal fun groupAnnouncements(arrivals: List<RaceAnnouncement>): List<HistoryItemUi.RaceAnnouncementItem> =
+    arrivals.groupBy { it.raceLabel }.map { (label, entries) ->
+        val newestFirst = entries.sortedByDescending { it.receivedAtMillis }
+        HistoryItemUi.RaceAnnouncementItem(
+            raceLabel = label,
+            raceName = newestFirst.firstOrNull { it.raceName.isNotBlank() }?.raceName.orEmpty(),
+            raceDate = newestFirst.firstOrNull { it.raceDate.isNotBlank() }?.raceDate.orEmpty(),
+            sources = newestFirst.map { AnnouncementArrival(it.source, it.receivedAtMillis) },
+        )
+    }.sortedByDescending { item -> item.sources.maxOf { it.receivedAtMillis } }
 
 // PeerSeenRecordEntity.raceGroupId is an opaque hash (see PeerSyncRepository.groupKey's own doc)
 // with no race label of its own baked in — resolved here by recomputing every locally-known
@@ -170,6 +201,8 @@ internal fun HistoryItemUi.isStaleAndDeletable(): Boolean = when (this) {
     // Same reasoning again — a diagnostic file the operator deletes deliberately once they're
     // done with it, not something staleness sweeps up on its own.
     is HistoryItemUi.BleLogFile -> false
+    // Not this device's data at all — a log of what others announced, with nothing to delete.
+    is HistoryItemUi.RaceAnnouncementItem -> false
 }
 
 // What RaceHistoryScreen's "Delete stale" confirmation dialog shows — split by kind since the
@@ -199,6 +232,7 @@ private data class HistorySources(
     val tombstonedSources: Set<Pair<String, String>>,
     val peerOriginSummaries: List<PeerOriginSummary>,
     val bleLogStatus: BleLogStatus?,
+    val announcements: List<RaceAnnouncement>,
 )
 
 private data class ExtraSources(
@@ -208,6 +242,7 @@ private data class ExtraSources(
     val tombstonedSources: Set<Pair<String, String>>,
     val peerOriginSummaries: List<PeerOriginSummary>,
     val bleLogStatus: BleLogStatus?,
+    val announcements: List<RaceAnnouncement>,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -236,21 +271,25 @@ class RaceHistoryViewModel(
             settingsRepository.activeRaceId,
             raceRepository.observePendingDeleteRaceIds(),
             muleRepository.tombstonedSources,
-            combine(peerSyncRepository.observeOriginSummaries(), bleConnectionLog.status) { peerOriginSummaries, bleLogStatus ->
-                peerOriginSummaries to bleLogStatus
+            combine(
+                peerSyncRepository.observeOriginSummaries(),
+                bleConnectionLog.status,
+                muleRepository.raceAnnouncements,
+            ) { peerOriginSummaries, bleLogStatus, announcements ->
+                Triple(peerOriginSummaries, bleLogStatus, announcements)
             },
         ) { progressFiles, activeRaceId, pendingDeleteIds, tombstonedSources, peerOriginSummariesAndBleLogStatus ->
-            val (peerOriginSummaries, bleLogStatus) = peerOriginSummariesAndBleLogStatus
-            ExtraSources(progressFiles, activeRaceId, pendingDeleteIds.toSet(), tombstonedSources, peerOriginSummaries, bleLogStatus)
+            val (peerOriginSummaries, bleLogStatus, announcements) = peerOriginSummariesAndBleLogStatus
+            ExtraSources(progressFiles, activeRaceId, pendingDeleteIds.toSet(), tombstonedSources, peerOriginSummaries, bleLogStatus, announcements)
         },
     ) { races, sourceSummaries, lastTouchedAtMillis, maxAgeDays, extra ->
         HistorySources(
             races, sourceSummaries, lastTouchedAtMillis, maxAgeDays,
             extra.progressFiles, extra.activeRaceId, extra.pendingDeleteIds, extra.tombstonedSources,
-            extra.peerOriginSummaries, extra.bleLogStatus,
+            extra.peerOriginSummaries, extra.bleLogStatus, extra.announcements,
         )
     }
-        .flatMapLatest { (races, sourceSummaries, lastTouchedAtMillis, maxAgeDays, progressFiles, activeRaceId, pendingDeleteIds, tombstonedSources, peerOriginSummaries, bleLogStatus) ->
+        .flatMapLatest { (races, sourceSummaries, lastTouchedAtMillis, maxAgeDays, progressFiles, activeRaceId, pendingDeleteIds, tombstonedSources, peerOriginSummaries, bleLogStatus, announcements) ->
             // A relayed source held only as a deletion tombstone — its device deleted that race.
             val muleItems = sourceSummaries.filterNot { (it.sourceDeviceId to it.sourceRaceLabel) in tombstonedSources }.map {
                 HistoryItemUi.MuleSource(
@@ -284,9 +323,10 @@ class RaceHistoryViewModel(
                     lastSeenAtMillis = summary.lastSeenAtMillis,
                 )
             }
+            val announcementItems = groupAnnouncements(announcements)
             val bleLogItems = bleLogStatus?.let { listOf(HistoryItemUi.BleLogFile(it.sizeBytes, it.lastModifiedAtMillis)) } ?: emptyList()
             if (races.isEmpty()) {
-                flowOf(muleItems + progressItems + peerItems + bleLogItems)
+                flowOf(muleItems + progressItems + peerItems + announcementItems + bleLogItems)
             } else {
                 // One flow per race — its own last-activity timestamp (for staleness — a local
                 // race's own real history, not any Mule-inbox bookkeeping; see
@@ -314,10 +354,16 @@ class RaceHistoryViewModel(
                             )
                         }
                     },
-                ) { localRaces -> localRaces.toList() + muleItems + progressItems + peerItems + bleLogItems }
+                ) { localRaces -> localRaces.toList() + muleItems + progressItems + peerItems + announcementItems + bleLogItems }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        // Opening this screen is the one moment the server's side of the announcements list can
+        // be seen — nothing else asks the server for its race list outside Setup Race's picker.
+        viewModelScope.launch { muleRepository.refreshServerRaceAnnouncements() }
+    }
 
     // Switches this device's active race back to [raceId] — see
     // RaceRepository.switchActiveRace's own doc — for the "go back to a previously stopped race
@@ -402,6 +448,7 @@ class RaceHistoryViewModel(
                     is HistoryItemUi.ProgressFile -> Unit
                     is HistoryItemUi.PeerActivity -> Unit
                     is HistoryItemUi.BleLogFile -> Unit
+                    is HistoryItemUi.RaceAnnouncementItem -> Unit
                 }
             }
         }

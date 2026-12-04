@@ -1,5 +1,6 @@
 package mobile.racemaster.data.mule
 
+import mobile.racemaster.data.localserver.AnnouncementSource
 import mobile.racemaster.data.db.entity.HistoryAction
 import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.RaceEntity
@@ -1235,7 +1236,7 @@ class PeripheralSyncService : Service() {
                 // regardless of whether it arrived over WiFi or (as here) Bluetooth.
                 val races = runCatching { json.decodeFromString<List<AvailableRace>>(String(value, Charsets.UTF_8)) }.getOrNull()
                 if (races != null) {
-                    container.announcedRaceRepository.replace(races)
+                    container.announcedRaceRepository.replace(races, AnnouncementSource.MULE_BLUETOOTH)
                 }
                 if (responseNeeded) {
                     bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
