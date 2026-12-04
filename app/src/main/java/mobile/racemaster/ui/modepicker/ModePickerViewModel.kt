@@ -134,7 +134,7 @@ class ModePickerViewModel(
                 muleRepository.scanForMules().collect { advertisement ->
                     val name = muleRepository.decodeAdvertisedIdentity(advertisement)?.deviceName?.takeIf { it.isNotBlank() }
                         ?: return@collect
-                    muleSightingsByAddress[advertisement.identifier] = MuleSighting(name, System.currentTimeMillis())
+                    muleSightingsByAddress[advertisement.address] = MuleSighting(name, System.currentTimeMillis())
                 }
             } catch (e: CancellationException) {
                 throw e

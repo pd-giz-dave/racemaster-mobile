@@ -56,4 +56,4 @@ All commands run from the repo root using the Gradle wrapper.
   bearer-token HTTP API; BLE sync ("Mule Mode", `data/mule/`) uses Kable for the 
   central/scanning role (`MulePullClient.kt`) and raw `android.bluetooth` GATT-server/advertiser 
   APIs plus a foreground `Service` for the peripheral/hosting role (`PeripheralSyncService.kt`).
-- `minSdk = 24`, `targetSdk`/`compileSdk = 37`, Kotlin `2.2.10`, AGP `9.3.2`.
+- `minSdk = 26`, `targetSdk`/`compileSdk = 37`, Kotlin `2.2.10`, AGP `9.3.2`.

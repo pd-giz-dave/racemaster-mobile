@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.kotlin.parcelize)
 }
 
 android {
@@ -50,6 +51,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 }
 
@@ -131,6 +133,21 @@ dependencies {
     implementation(libs.ktor.server.cio)
     implementation(libs.ktor.server.content.negotiation)
     implementation(libs.kable.core)
+    // Only needed explicitly for BleHardwareService's own manual KableInitializer().create()
+    // call (see its own doc) — otherwise just a transitive dependency of kable-core.
+    implementation(libs.androidx.startup.runtime)
+    // Same reason, one library down: kable-core depends on this internally (its own
+    // broadcastReceiverFlow, used to watch Bluetooth-adapter-state broadcasts) without exposing
+    // it as an `api` dependency, so it isn't on this module's compile classpath by default —
+    // needed explicitly for BleHardwareService's matching TuulboxCoroutinesInitializer().create()
+    // call (see its own doc). compileOnly, not implementation: it's already on the runtime
+    // classpath via kable-core's own transitive pull, and an `implementation` declaration here
+    // resolves a second, differently-classified variant of the same artifact (observed live as
+    // "Namespace 'com.juul.tuulbox.coroutines' is used in multiple modules and/or libraries:
+    // com.juul.tuulbox:coroutines-android:8.1.0, com.juul.tuulbox:coroutines-android-debug:8.1.0"
+    // — a manifest-merge failure) — this only needs the type visible at compile time, not a
+    // second copy packaged.
+    compileOnly(libs.tuulbox.coroutines.android)
     ksp(libs.androidx.room.compiler)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

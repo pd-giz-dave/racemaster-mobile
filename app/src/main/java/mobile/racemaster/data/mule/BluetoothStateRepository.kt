@@ -207,29 +207,40 @@ class BluetoothStateRepository(private val context: Context) {
         lastScanResultAtMillisFlow.value = System.currentTimeMillis()
     }
 
-    private val bleWedgedWarningFlow = MutableStateFlow<String?>(null)
+    private val connectWedgeStreakFlow = MutableStateFlow(0)
 
-    /** Non-null once [PeripheralSyncService]'s BLE-wedge watchdog has found both
-     *  [lastScanResultAtMillis] and [lastPolledAtMillis] silent for too long while BLE should be
-     *  active — see that watchdog's own doc for the exact gating (and for why that watchdog
-     *  doesn't in fact explain the live incident this whole feature was first prompted by —
-     *  see its own doc for the real root cause). Surfaced as an immediate confirm dialog (see
-     *  [mobile.racemaster.ui.components.BleWedgedWarningDialog]), not a passive status line —
-     *  direct instruction: a plain, passively-displayed timestamp ([lastPolledAtMillis]'s own
-     *  "Last BT transaction" line) had already proven easy for an operator to not notice in
-     *  time during that same incident, regardless of what actually caused it. */
-    val bleWedgedWarning: StateFlow<String?> = bleWedgedWarningFlow.asStateFlow()
+    /** How many BLE central connect attempts in a row have failed, with zero intervening
+     *  success — see [nextConnectWedgeStreak]'s own doc for what this is tracking and why it's a
+     *  strict streak rather than [ConnectHealth]'s windowed rate. Fed from every
+     *  [recordConnectAttempt] call (every connect this device's own `MuleSyncEngine` makes,
+     *  against any peer), read by [PeripheralSyncService]'s BLE-wedge watchdog alongside
+     *  [lastScanResultAtMillis]/[lastPolledAtMillis] — see that function's own doc for why this
+     *  signal exists at all: a stuck central-connect semaphore inside `BleHardwareService`
+     *  leaves scanning completely healthy (confirmed live, see that function's doc), so the
+     *  scan-staleness check alone can't see it. */
+    val connectWedgeStreak: StateFlow<Int> = connectWedgeStreakFlow.asStateFlow()
 
-    @Synchronized
-    fun recordBleWedged() {
-        bleWedgedWarningFlow.value =
-            "No Bluetooth activity for several minutes, even though it should be — the radio may " +
-                "be stuck. Restarting the app is the only fix confirmed to clear this."
+    /** Called once the watchdog has actually acted on a streak past its own threshold, so the
+     *  next tick starts counting fresh against the just-rebound subprocess rather than
+     *  immediately re-triggering again before it's had a chance to prove itself. */
+    fun resetConnectWedgeStreak() {
+        connectWedgeStreakFlow.value = 0
     }
 
+    private val bleAutoRecoveryCountFlow = MutableStateFlow(0)
+
+    /** How many times this session [PeripheralSyncService]'s BLE-wedge watchdog has
+     *  self-destructed and let the `:ble` subprocess rebind — see that function's own doc.
+     *  Starts at 0 (never shown) and only ever increases; read by
+     *  [mobile.racemaster.ui.components.BleAutoRecoveryStatusLine], which (per the plan this
+     *  replaces the old confirm-dialog with) only shows anything once this is positive — the
+     *  recovery itself needs no operator action, so there's nothing to ask before it happens,
+     *  only a passive record that it did. */
+    val bleAutoRecoveryCount: StateFlow<Int> = bleAutoRecoveryCountFlow.asStateFlow()
+
     @Synchronized
-    fun recordBleHealthy() {
-        bleWedgedWarningFlow.value = null
+    fun recordBleAutoRecovery() {
+        bleAutoRecoveryCountFlow.value += 1
     }
 
     // Identified by either PullRequest.isSink or AckPayload.isSink (see recordWebAppSeen/
@@ -326,6 +337,7 @@ class BluetoothStateRepository(private val context: Context) {
             oldestAttemptAtMillis = connectAttempts.firstOrNull()?.atMillis,
             dominantFailurePeerName = dominantFailurePeer(connectAttempts.filterNot { it.succeeded }.map { it.peerLabel }),
         )
+        connectWedgeStreakFlow.value = nextConnectWedgeStreak(connectWedgeStreakFlow.value, succeeded)
     }
 
     private companion object {
@@ -347,3 +359,15 @@ internal fun dominantFailurePeer(recentFailurePeerLabels: List<String>): String?
     val (peer, count) = recentFailurePeerLabels.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return null
     return peer.takeIf { count >= recentFailurePeerLabels.size * ConnectHealth.DOMINANT_FAILURE_FRACTION }
 }
+
+/** The next value of [BluetoothStateRepository.connectWedgeStreak]: 0 after any success, one
+ *  higher than [current] after a failure. Deliberately a strict, unbroken streak rather than
+ *  [ConnectHealth.isStruggling]'s windowed rate — that one is tuned to tolerate ordinary
+ *  RF-driven flakiness (real successes interleaved with real failures; confirmed in the field,
+ *  one phone saw a 76% success rate despite constant churn against one-off addresses) and exists
+ *  to give an *operator* a "this phone's radio might be bad, try a different Mule" hint. This one
+ *  exists to give the watchdog a near-certain signal that nothing is getting through at all —
+ *  confirmed in the field (device "zingy-brook", 2026-12-04) as the actual shape a stuck
+ *  central-connect semaphore takes: every single connect() attempt, against dozens of different
+ *  addresses over 17+ minutes, failed identically, with not one success breaking the streak. */
+internal fun nextConnectWedgeStreak(current: Int, succeeded: Boolean): Int = if (succeeded) 0 else current + 1

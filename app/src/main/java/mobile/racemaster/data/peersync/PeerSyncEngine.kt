@@ -1,7 +1,7 @@
 package mobile.racemaster.data.peersync
 
 import android.util.Log
-import com.juul.kable.Advertisement
+import mobile.racemaster.data.ble.AdvertisementDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -105,7 +105,7 @@ class PeerSyncEngine(
     }
     private var engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
-    private data class NearbyPeer(val advertisement: Advertisement, val decoded: MuleGattProfile.AdvertisedIdentity, val lastSeenAtMillis: Long)
+    private data class NearbyPeer(val advertisement: AdvertisementDto, val decoded: MuleGattProfile.AdvertisedIdentity, val lastSeenAtMillis: Long)
 
     // raceId/raceStartedAtMillis are fetched once here (reusing computeOwnContextFlow's own
     // observeRace call) rather than separately per peer per tick in pullFromPeerIfNeeded's own
@@ -397,7 +397,7 @@ class PeerSyncEngine(
                 try {
                     muleRepository.scanForDevices().collect { advertisement ->
                         val decoded = muleRepository.decodeAdvertisedIdentity(advertisement) ?: return@collect
-                        val key = advertisement.identifier
+                        val key = advertisement.address
                         nearbyPeersFlow.update { it + (key to NearbyPeer(advertisement, decoded, System.currentTimeMillis())) }
                     }
                 } catch (e: CancellationException) {

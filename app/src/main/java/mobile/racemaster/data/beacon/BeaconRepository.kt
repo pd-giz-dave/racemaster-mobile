@@ -136,6 +136,30 @@ class BeaconRepository(private val client: DxCp27Client) {
         Result.failure(IllegalStateException("authentication failed"))
     }
 
+    /** CloseModeViewModel's own entry point — it detects nearby beacons off the shared Mule scan
+     *  (MuleRepository.scanForAdvertisements, now AdvertisementDto-based — see TODO.md's
+     *  BLE-subprocess entry), never this class's own independent one, so it never has a real
+     *  Kable Advertisement to pass. Doesn't set [lastAdvertisement] — every caller of this
+     *  overload (just Close Mode's own "every beacon here is already race-programmed, try the
+     *  one known password" flow) never falls back to [authenticateWithPassword]/calibration/
+     *  [reconnectAndReauthenticate], the only readers of it. */
+    suspend fun connectAndAuthenticate(
+        address: String,
+        passwordCandidates: List<String> = listOf(DxCp27Protocol.DEFAULT_PASSWORD, DxCp27Protocol.RACEMASTER_PASSWORD),
+    ): Result<Unit> = withBusyLock {
+        configFlow.value = null
+        for (candidate in passwordCandidates) {
+            connectLocked(address).onFailure { return@withBusyLock Result.failure(it) }
+            if (tryPasswordLocked(candidate)) {
+                connectionPhaseFlow.value = BeaconConnectionPhase.CONNECTED
+                return@withBusyLock Result.success(Unit)
+            }
+        }
+        connectionPhaseFlow.value = BeaconConnectionPhase.ERROR
+        log(BeaconLogDirection.ERROR, "Authentication failed with known passwords — enter the current password manually.")
+        Result.failure(IllegalStateException("authentication failed"))
+    }
+
     /** Manual fallback for when every candidate in [connectAndAuthenticate] failed (e.g. a
      *  beacon someone else already changed the password on) — reconnects fresh first, for the
      *  same reason [connectAndAuthenticate] does between its own candidates. */
@@ -152,9 +176,21 @@ class BeaconRepository(private val client: DxCp27Client) {
     }
 
     private suspend fun connectLocked(advertisement: Advertisement): Result<Unit> {
+        logConnecting(advertisement.name ?: advertisement.identifier)
+        return connectResultLocked(client.connect(advertisement))
+    }
+
+    private suspend fun connectLocked(address: String): Result<Unit> {
+        logConnecting(address)
+        return connectResultLocked(client.connect(address))
+    }
+
+    private fun logConnecting(displayName: String) {
         connectionPhaseFlow.value = BeaconConnectionPhase.CONNECTING
-        log(BeaconLogDirection.INFO, "Connecting to ${advertisement.name ?: advertisement.identifier}…")
-        val connectResult = client.connect(advertisement)
+        log(BeaconLogDirection.INFO, "Connecting to $displayName…")
+    }
+
+    private fun connectResultLocked(connectResult: Result<Unit>): Result<Unit> {
         if (connectResult.isFailure) {
             connectionPhaseFlow.value = BeaconConnectionPhase.ERROR
             log(BeaconLogDirection.ERROR, "Connect failed: ${connectResult.exceptionOrNull()?.message ?: "unknown error"}")

@@ -1,0 +1,1313 @@
+package mobile.racemaster.data.ble
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.ScanSettings
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import android.os.ParcelUuid
+import android.os.Process
+import androidx.core.app.NotificationCompat
+import android.util.Log
+import com.juul.kable.Advertisement
+import com.juul.kable.AndroidPeripheral
+import com.juul.kable.KableInitializer
+import com.juul.kable.ObsoleteKableApi
+import com.juul.kable.Peripheral
+import com.juul.kable.Scanner
+import com.juul.kable.State
+import com.juul.kable.WriteType
+import com.juul.kable.characteristicOf
+import com.juul.tuulbox.coroutines.TuulboxCoroutinesInitializer
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import mobile.racemaster.data.mule.AdvertisingRefreshCoalescer
+import mobile.racemaster.data.mule.MuleGattProfile
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.toJavaUuid
+import kotlin.uuid.toKotlinUuid
+
+/** Hosts every raw Bluetooth hardware call (scan, GATT central connect/read/write, GATT server,
+ *  advertiser) behind [IBleHardwareCommands], running in its own OS process (`android:process`
+ *  in AndroidManifest.xml — that's what actually gives it a separate PID, not anything in this
+ *  class itself). Deliberately has **no** reference to `AppContainer`, Room, or DataStore: the
+ *  main process passes already-computed bytes in (advertised identity, pre-framed chunk lists)
+ *  and gets raw events back (scan results, GATT requests, connection state) via
+ *  [IBleHardwareCallback] — it is never told what any of it *means*. That split is enforced here
+ *  by what this class's own object graph has access to, not by convention.
+ *
+ *  Why killing just this process clears a wedge that a graceful stop can't: the suspected failure
+ *  mode (confirmed in the field on the connected Xcover4 devices) is a thread blocked inside a
+ *  Binder transaction into `com.android.bluetooth` that never returns — cooperative coroutine
+ *  cancellation can't unblock a thread parked in a live transaction, but [Process.killProcess]
+ *  sends this whole process a kernel-level kill regardless of what any thread is doing, exactly
+ *  like [mobile.racemaster.util.restartApp] already proves for the main process today. A `oneway`
+ *  AIDL call (see [IBleHardwareCommands.selfDestruct]) is serviced by a fresh Binder thread-pool
+ *  thread, never the one that might be stuck — so this works even while this same process is
+ *  otherwise wedged.
+ *
+ *  Bound only, never started independently — there is no case where this process should exist
+ *  with nothing wanting to talk to it. Increment 3 (peripheral GATT server + advertiser) still
+ *  promotes itself to a *foreground* service though, with its own notification/channel distinct
+ *  from `PeripheralSyncService`'s `mule_sync`/`NOTIFICATION_ID=1` — foreground promotion is a
+ *  per-process concept, and this process now does the same kind of sustained connectedDevice
+ *  work (an always-on GATT server + advertiser) that earned the main process's own service that
+ *  promotion. */
+@OptIn(ExperimentalUuidApi::class, ExperimentalCoroutinesApi::class)
+class BleHardwareService : Service() {
+
+    private var callback: IBleHardwareCallback? = null
+
+    // Moved verbatim from MulePullClient (see its own doc, before this plan, for the field
+    // evidence behind SCAN_MODE_BALANCED/two-pre-built-Scanners/the retryWhen below) — this
+    // process is now the only place a real Kable Scanner is ever constructed.
+    @OptIn(ObsoleteKableApi::class)
+    private val balancedScanner = Scanner {
+        scanSettings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+    }
+
+    @OptIn(ObsoleteKableApi::class)
+    private val lowLatencyScanner = Scanner {
+        scanSettings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+    }
+
+    // Live-switched by setLowLatencyScanning, read by whichever flatMapLatest scanStart below
+    // is currently collecting — a command, not a per-session parameter, since a mode change
+    // shouldn't have to wait for BleSubprocessConnection.scanEvents() to be re-invoked (see that
+    // function's own doc) to take effect.
+    private val desiredLowLatencyScanning = MutableStateFlow(false)
+
+    private val scanExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Uncaught exception running the shared BLE scan", throwable)
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scanExceptionHandler)
+
+    // Non-null only while a main-process caller has an active scanStart; see scanStart/scanStop.
+    // There's exactly one logical scan client (the one main process bound to this service), so
+    // this doesn't need its own shareIn/subscriber-counting the way MulePullClient's
+    // sharedAdvertisements — now wrapping this via IPC — still does for ITS several internal
+    // subscribers (MuleSyncEngine, PeerSyncEngine, BeaconScanEngine, ...).
+    private var scanJob: Job? = null
+
+    // Everything below, through negotiatedMtus, is moved verbatim from MulePullClient (see its
+    // pre-migration doc for the field evidence behind each of these) — this process is now the
+    // only place a real Kable Peripheral is ever constructed for the central/connect role.
+    private val peripherals = mutableMapOf<String, Peripheral>()
+    private val peripheralMutexes = mutableMapOf<String, Mutex>()
+    private val sharedConnectSemaphore = Semaphore(MAX_CONCURRENT_CENTRAL_CONNECTS)
+
+    private data class HeldConnection(val address: String, val peripheral: Peripheral)
+    private var heldConnection: HeldConnection? = null
+
+    // Set once per address on a fresh connect's own MTU negotiation (see connect's own doc),
+    // reused as-is by the held-connection-reuse fast path rather than re-negotiated — MTU is a
+    // property of the physical link, which that path never tears down.
+    private val negotiatedMtus = mutableMapOf<String, Int>()
+
+    private fun peripheralFor(address: String): Peripheral = peripherals.getOrPut(address) { Peripheral(address) }
+
+    @Synchronized
+    private fun mutexFor(address: String): Mutex = peripheralMutexes.getOrPut(address) { Mutex() }
+
+    // Every characteristic this process touches (central role) lives under
+    // MuleGattProfile.SERVICE_UUID — true of every real call site this plan moved (central
+    // connect/read/write/observe), so the AIDL surface only ever needs to carry the
+    // characteristic's own UUID, not the service's too.
+    private fun characteristicFor(characteristicUuid: ParcelUuid) =
+        characteristicOf(MuleGattProfile.SERVICE_UUID.toKotlinUuid(), characteristicUuid.uuid.toKotlinUuid())
+
+    private fun Int.toKableWriteType(): WriteType =
+        if (this == BLE_WRITE_TYPE_WITHOUT_RESPONSE) WriteType.WithoutResponse else WriteType.WithResponse
+
+    private fun Advertisement.toDto(): AdvertisementDto {
+        val manufacturerData = manufacturerData(MuleGattProfile.ADVERTISING_MANUFACTURER_ID)
+        return AdvertisementDto(
+            address = identifier,
+            name = name,
+            rssi = rssi,
+            uuids = uuids.map { ParcelUuid(it.toJavaUuid()) },
+            manufacturerDataByCompanyId = if (manufacturerData != null) {
+                mapOf(MuleGattProfile.ADVERTISING_MANUFACTURER_ID to manufacturerData)
+            } else {
+                emptyMap()
+            },
+        )
+    }
+
+    // --- Peripheral: GATT server + advertiser lifecycle ---------------------------------------
+    // Moved from PeripheralSyncService wholesale, including the single-actor-coroutine serializer
+    // (peripheralChannel/startPeripheralActorLoop below, was PeripheralSyncService's own
+    // txChannel/TxCommand/startTxActorLoop) — see that class's own former doc for the two
+    // confirmed field bugs (ADVERTISE_FAILED_ALREADY_STARTED from a racing restart; 22 advertiser
+    // restarts in 15s from undebounced peer-nearby flapping) this single-consumer design exists
+    // to make impossible by construction. Once gattServer/advertiser/advertisingSet/isAdvertising
+    // live here, the only thing that still needed to move was the mechanism serializing access to
+    // them — the *policy* driving WHEN to touch them (identity-byte computation, suppression
+    // rules) stays in PeripheralSyncService, which now just fires a command here instead of
+    // mutating these fields itself.
+    //
+    // buildPrimaryAdvertiseData()/buildScanResponseData() themselves stay in PeripheralSyncService
+    // (they read main-process-only business state: deviceName, servingState, currentMode, ...) —
+    // this process is handed already-built AdvertiseData objects and never asked to recompute
+    // them; see [PeripheralCommand.EnsureUp]/[PeripheralCommand.UpdateIdentity].
+    private var gattServer: BluetoothGattServer? = null
+    private var advertiser: BluetoothLeAdvertiser? = null
+
+    @Volatile
+    private var advertisingSet: AdvertisingSet? = null
+
+    @Volatile
+    private var advertisingSetUnsupported = false
+
+    @Volatile
+    private var pendingAdvertisingStart: CompletableDeferred<Int>? = null
+    private var pendingServiceAdded: CompletableDeferred<Int>? = null
+
+    @Volatile
+    private var isAdvertising = false
+
+    // Read fresh by startAdvertisingAttempt on every (re)start — set only from
+    // PeripheralCommand.EnsureUp, which is the only command that can actually start a *fresh*
+    // advertising session (see startAdvertisingSetAttempt/startLegacyAdvertisingAttempt).
+    private var lowLatencyAdvertising = false
+
+    // The most recently requested advertised identity — written by both EnsureUp (a fresh start)
+    // and UpdateIdentity (a live refresh, via the coalescer below), read by
+    // startLegacyAdvertisingAttempt/startAdvertisingSetAttempt/doRefreshAdvertisedIdentity.
+    // @Volatile: written from this actor's own coroutine, read from the same coroutine only in
+    // practice, but kept Volatile to match every other cross-call field here defensively.
+    @Volatile
+    private var latestPrimary: AdvertiseData? = null
+
+    @Volatile
+    private var latestScanResponse: AdvertiseData? = null
+
+    // Correlates whichever UpdateIdentity/EnsureUp call's bytes actually ended up being applied
+    // by a coalesced flush back to a requestId the main process can log against — see
+    // startPeripheralActorLoop's own doc for why a flush can't correlate to any one single
+    // request when several got coalesced into it.
+    private var lastIdentityRequestId: Long = 0L
+
+    // GATT-server-side connected-centrals table — the peripheral role's own counterpart to
+    // peripherals/heldConnection above (the central role's). Populated/cleared by
+    // gattServerCallback.onConnectionStateChange, read by sendGattResponse/sendNotifyChunksPaced
+    // to resolve an address (all the main process ever sends) back to the BluetoothDevice native
+    // APIs actually need.
+    private val connectedDevices = ConcurrentHashMap<String, BluetoothDevice>()
+
+    // One chunk of a central's "prepared write" (long write) — see PeripheralSyncService's former
+    // PendingWrite doc for why a write can arrive this way at all (ACK writes over ~244 bytes,
+    // confirmed in the field). Pure ATT-layer mechanics with no business meaning — answered here
+    // with zero IPC, exactly like onDescriptorWriteRequest below — so this stays local to
+    // wherever gattServer itself lives, same reasoning as every other raw-mechanics field here.
+    private data class PendingWrite(val characteristicUuid: UUID, val offset: Int, val value: ByteArray)
+    private val pendingPreparedWrites = mutableMapOf<String, MutableList<PendingWrite>>()
+
+    // Increment 5: real ACK writes (the only thing observed using a prepared/long write at all —
+    // see PendingWrite's own doc, "~244 bytes") stay nowhere near this, but nothing before this
+    // enforced any limit on how much a client could queue before calling executeWrite — and
+    // onExecuteWrite's reassembled result crosses the IPC boundary as one byte[] parameter (see
+    // its own doc), so an unbounded queue is this process's own version of the same
+    // Binder-transaction-size risk BleSubprocessConnection.batchedForBinderSafety exists to avoid
+    // on the outbound side. Tracked here (not just capped post-reassembly, main-process-side)
+    // because this side is the one that can actually stop the oversized relay from happening at
+    // all. An address in this set had its queue dropped for exceeding the cap; onExecuteWrite
+    // fails that transaction outright rather than reassembling a truncated, corrupt result.
+    private val preparedWriteOverflowed = mutableSetOf<String>()
+
+    // Bridges BluetoothGattServerCallback.onNotificationSent (a callback, not a suspend
+    // completion) into something sendNotifyChunksPaced's own paced suspend loop can await one
+    // chunk at a time — keyed by address since the platform callback only ever gives
+    // (device, status), no characteristic/request correlator. See sendNotifyChunksPaced's own
+    // doc for why this collapses PeripheralSyncService's former sendChunked/sendPeerPullData
+    // pacing AND startChunkWatchdogLoop's stall detection into one mechanism.
+    private val pendingNotificationSent = ConcurrentHashMap<String, CompletableDeferred<Int>>()
+
+    private fun serverCharacteristicFor(characteristicUuid: ParcelUuid): BluetoothGattCharacteristic? =
+        gattServer?.getService(MuleGattProfile.SERVICE_UUID)?.getCharacteristic(characteristicUuid.uuid)
+
+    private sealed interface PeripheralCommand {
+        data class EnsureUp(
+            val requestId: Long,
+            val freshActivation: Boolean,
+            val lowLatency: Boolean,
+            val primary: AdvertiseData,
+            val scanResponse: AdvertiseData?,
+        ) : PeripheralCommand
+        data class TearDown(val requestId: Long) : PeripheralCommand
+        data class UpdateIdentity(val requestId: Long, val primary: AdvertiseData, val scanResponse: AdvertiseData?) : PeripheralCommand
+        data class SetSuppressed(val suppressed: Boolean) : PeripheralCommand
+    }
+
+    // UNLIMITED — same reasoning as PeripheralSyncService's former txChannel: every command is
+    // tiny and rare (at most a handful per second during the worst field-observed flapping), so
+    // every producer (the Binder thread servicing each oneway AIDL call) can use a
+    // non-suspending trySend.
+    private val peripheralChannel = Channel<PeripheralCommand>(Channel.UNLIMITED)
+
+    // See PeripheralSyncService's former startTxActorLoop doc for the full field-evidence
+    // history this coalescing mechanism answers to — unchanged here beyond which process runs
+    // it. AdvertisingRefreshCoalescer itself has no Android/coroutine dependency (see its own
+    // doc), so it's safe for this process to import and reuse directly rather than needing its
+    // own copy.
+    private fun startPeripheralActorLoop() {
+        serviceScope.launch {
+            val coalescer = AdvertisingRefreshCoalescer(IDENTITY_REFRESH_DEBOUNCE.inWholeMilliseconds)
+            while (isActive) {
+                val waitMs = coalescer.nextCheckDelayMillis(System.currentTimeMillis())
+                val command = if (waitMs == null) {
+                    peripheralChannel.receive()
+                } else {
+                    withTimeoutOrNull(waitMs.milliseconds) { peripheralChannel.receive() }
+                }
+                if (command == null) {
+                    doRefreshAdvertisedIdentity()
+                    coalescer.onRefreshed()
+                    continue
+                }
+                when (command) {
+                    is PeripheralCommand.UpdateIdentity -> {
+                        latestPrimary = command.primary
+                        latestScanResponse = command.scanResponse
+                        lastIdentityRequestId = command.requestId
+                        coalescer.onDirty(System.currentTimeMillis())
+                    }
+                    is PeripheralCommand.SetSuppressed -> coalescer.onSuppressionChanged(command.suppressed, System.currentTimeMillis())
+                    is PeripheralCommand.EnsureUp -> handleEnsureUp(command)
+                    is PeripheralCommand.TearDown -> {
+                        tearDownGattServerAndAdvertisingInternal()
+                        callback?.onAdvertisingSuccess(command.requestId)
+                    }
+                }
+            }
+        }
+    }
+
+    // Was PeripheralSyncService.handleEnsureUp — identical branch structure, now reading
+    // gattServer/isAdvertising directly since nothing else in this process can be mutating them
+    // concurrently (same "only this actor ever touches these" guarantee the move was for).
+    private suspend fun handleEnsureUp(command: PeripheralCommand.EnsureUp) {
+        lowLatencyAdvertising = command.lowLatency
+        latestPrimary = command.primary
+        latestScanResponse = command.scanResponse
+        lastIdentityRequestId = command.requestId
+        if (command.freshActivation) {
+            tearDownGattServerAndAdvertisingInternal()
+        }
+        if (gattServer == null) {
+            startGattServerAndAdvertising(command.requestId)
+        } else if (!isAdvertising) {
+            retryAdvertisingOnly(command.requestId)
+        }
+    }
+
+    private fun tearDownGattServerAndAdvertisingInternal() {
+        stopAdvertisingIfPossible()
+        closeGattServerIfPossible()
+        gattServer = null
+    }
+
+    // On API 26+ (the advertisingSet path), this updates the broadcast payload in place via
+    // AdvertisingSet.setAdvertisingData/setScanResponseData — see PeripheralSyncService's former
+    // doRefreshAdvertisedIdentity doc for the full field evidence on why that in-place update is
+    // the entire point (no BLE address rotation, unlike stop+restart). lastIdentityRequestId is
+    // reported back via onAdvertisingSuccess purely so PeripheralSyncService's own
+    // bleConnectionLog trace has something to correlate against; there is no native completion
+    // callback for setAdvertisingData/setScanResponseData itself to wait on.
+    @SuppressLint("MissingPermission")
+    private suspend fun doRefreshAdvertisedIdentity() {
+        if (!isAdvertising) return
+        if (!hasAdvertisePermission()) return
+        val primary = latestPrimary ?: return
+        val advertisingSetLocal = advertisingSet
+        if (advertisingSetLocal != null) {
+            advertisingSetLocal.setAdvertisingData(primary)
+            latestScanResponse?.let { advertisingSetLocal.setScanResponseData(it) }
+            callback?.onAdvertisingSuccess(lastIdentityRequestId)
+            return
+        }
+        val advertiserLocal = advertiser ?: return
+        advertiserLocal.stopAdvertising(advertiseCallback)
+        delay(ADVERTISING_RESTART_SETTLE_DELAY)
+        startAdvertisingAttempt(advertiserLocal, lastIdentityRequestId)
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun startGattServerAndAdvertising(requestId: Long) {
+        if (!hasConnectPermission() || !hasAdvertisePermission()) return
+        val bluetoothManager = getSystemService(BluetoothManager::class.java) ?: return
+        val adapter = bluetoothManager.adapter ?: return
+        if (!adapter.isEnabled) return
+
+        // See PeripheralSyncService's former startGattServerAndAdvertising doc (XCover7/
+        // witty-warbler field evidence) for why a null return here gets its own explicit report
+        // rather than silently retrying forever.
+        val server = bluetoothManager.openGattServer(this, gattServerCallback)
+        if (server == null) {
+            Log.w(TAG, "openGattServer() returned null — BLE GATT-server registration slots may be exhausted")
+            callback?.onAdvertisingFailure(requestId, "openGattServer returned null")
+            return
+        }
+        gattServer = server
+
+        val deviceInfoCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.DEVICE_INFO_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        )
+        val controlCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.CONTROL_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        val dataCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.DATA_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        ).apply {
+            addDescriptor(
+                BluetoothGattDescriptor(
+                    CLIENT_CHARACTERISTIC_CONFIG_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE,
+                ),
+            )
+        }
+        val ackCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.ACK_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        val progressCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.PROGRESS_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        val announcedRacesCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.ANNOUNCED_RACES_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        val peerHelloCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.PEER_HELLO_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        val peerSinceCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        )
+        val peerPullDataCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.PEER_PULL_DATA_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        ).apply {
+            addDescriptor(
+                BluetoothGattDescriptor(
+                    CLIENT_CHARACTERISTIC_CONFIG_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE,
+                ),
+            )
+        }
+        val peerPushDataCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.PEER_PUSH_DATA_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        val peerResendCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.PEER_RESEND_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        val peerPushStatusCharacteristic = BluetoothGattCharacteristic(
+            MuleGattProfile.PEER_PUSH_STATUS_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        )
+
+        val service = BluetoothGattService(MuleGattProfile.SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY).apply {
+            addCharacteristic(deviceInfoCharacteristic)
+            addCharacteristic(controlCharacteristic)
+            addCharacteristic(dataCharacteristic)
+            addCharacteristic(ackCharacteristic)
+            addCharacteristic(progressCharacteristic)
+            addCharacteristic(announcedRacesCharacteristic)
+            addCharacteristic(peerHelloCharacteristic)
+            addCharacteristic(peerSinceCharacteristic)
+            addCharacteristic(peerPullDataCharacteristic)
+            addCharacteristic(peerPushDataCharacteristic)
+            addCharacteristic(peerResendCharacteristic)
+            addCharacteristic(peerPushStatusCharacteristic)
+        }
+        // addService() is fire-and-forget — see PeripheralSyncService's former doc for the
+        // confirmed field race (a connect landing before onServiceAdded fires sees "service not
+        // found") this bounded wait closes.
+        val serviceAdded = CompletableDeferred<Int>()
+        pendingServiceAdded = serviceAdded
+        server.addService(service)
+        val status = withTimeoutOrNull(SERVICE_ADD_TIMEOUT) { serviceAdded.await() }
+        pendingServiceAdded = null
+        when {
+            status == null -> {
+                Log.w(TAG, "addService() never confirmed via onServiceAdded within $SERVICE_ADD_TIMEOUT — advertising anyway")
+                callback?.onServiceAddFailedOrTimedOut(requestId, SERVICE_ADD_TIMED_OUT_STATUS)
+            }
+            status != BluetoothGatt.GATT_SUCCESS -> {
+                Log.w(TAG, "addService() failed with status=$status")
+                callback?.onServiceAddFailedOrTimedOut(requestId, status)
+            }
+        }
+
+        startAdvertising(adapter, requestId)
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun startAdvertising(adapter: BluetoothAdapter, requestId: Long) {
+        if (!hasAdvertisePermission()) return
+        val advertiserLocal = adapter.bluetoothLeAdvertiser ?: return
+        advertiser = advertiserLocal
+        startAdvertisingAttempt(advertiserLocal, requestId)
+    }
+
+    // See PeripheralSyncService's former startAdvertisingAttempt doc (TODO.md's "advertiser
+    // liveness" entry) for the full field evidence behind awaiting a bounded response here
+    // rather than trusting a callback to always eventually arrive.
+    @SuppressLint("MissingPermission")
+    private suspend fun startAdvertisingAttempt(advertiserLocal: BluetoothLeAdvertiser, requestId: Long) {
+        val started = CompletableDeferred<Int>()
+        pendingAdvertisingStart = started
+        if (!advertisingSetUnsupported) {
+            startAdvertisingSetAttempt(advertiserLocal)
+        } else {
+            startLegacyAdvertisingAttempt(advertiserLocal)
+        }
+        val status = withTimeoutOrNull(ADVERTISING_START_LIVENESS_TIMEOUT) { started.await() }
+        pendingAdvertisingStart = null
+        if (status == null) {
+            isAdvertising = false
+            callback?.onAdvertisingFailure(requestId, "start never confirmed within $ADVERTISING_START_LIVENESS_TIMEOUT")
+        } else if (status != AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+            callback?.onAdvertisingFailure(requestId, failureReasonFor(status))
+        } else {
+            callback?.onAdvertisingSuccess(requestId)
+        }
+    }
+
+    // DATA_TOO_LARGE gets its own stable sentinel string (rather than "status=3") because
+    // PeripheralSyncService's own collector pattern-matches on it specifically to decide whether
+    // to retry with a smaller payload — see BleSubprocessConnection.ADVERTISE_FAILED_DATA_TOO_LARGE_REASON's
+    // own doc for why that decision can't be made here: only the main process knows how to build
+    // a smaller AdvertiseData (it owns buildScanResponseData's degrading-attempt logic).
+    private fun failureReasonFor(status: Int): String =
+        if (status == AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE) {
+            BleSubprocessConnection.ADVERTISE_FAILED_DATA_TOO_LARGE_REASON
+        } else {
+            "status=$status"
+        }
+
+    // API 24/25 fallback — see startAdvertisingSetAttempt's own doc for the API 26+ path every
+    // real device this app currently ships to actually takes.
+    @SuppressLint("MissingPermission")
+    private fun startLegacyAdvertisingAttempt(advertiserLocal: BluetoothLeAdvertiser) {
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(if (lowLatencyAdvertising) AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY else AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setConnectable(true)
+            .build()
+        advertiserLocal.startAdvertising(settings, latestPrimary ?: emptyAdvertiseData(), latestScanResponse, advertiseCallback)
+    }
+
+    // API 26+ — the path every real device this app currently ships to actually takes. See
+    // PeripheralSyncService's former startAdvertisingSetAttempt doc for why legacyMode(true) and
+    // why this is the entire point of this path (doRefreshAdvertisedIdentity's in-place update).
+    @SuppressLint("MissingPermission")
+    private fun startAdvertisingSetAttempt(advertiserLocal: BluetoothLeAdvertiser) {
+        val parameters = AdvertisingSetParameters.Builder()
+            .setLegacyMode(true)
+            .setConnectable(true)
+            .setScannable(true)
+            .setInterval(if (lowLatencyAdvertising) AdvertisingSetParameters.INTERVAL_LOW else AdvertisingSetParameters.INTERVAL_MEDIUM)
+            .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
+            .build()
+        advertiserLocal.startAdvertisingSet(
+            parameters, latestPrimary ?: emptyAdvertiseData(), latestScanResponse, null, null, advertisingSetCallback,
+        )
+    }
+
+    // Bootstrap default for the vanishingly unlikely case EnsureUp's own freshly-passed primary
+    // somehow never got set (handleEnsureUp always sets latestPrimary itself before reaching
+    // here, so this is defensive, not an expected path) — a bare service UUID, matching
+    // PeripheralSyncService's own buildPrimaryAdvertiseData degenerate (muleSyncEnabled=false)
+    // case, so the worst case here is never worse than what already shipped.
+    private fun emptyAdvertiseData(): AdvertiseData = AdvertiseData.Builder().setIncludeDeviceName(false).build()
+
+    @SuppressLint("MissingPermission")
+    private suspend fun retryAdvertisingOnly(requestId: Long) {
+        if (!hasAdvertisePermission()) return
+        val bluetoothManager = getSystemService(BluetoothManager::class.java) ?: return
+        val adapter = bluetoothManager.adapter ?: return
+        if (!adapter.isEnabled) return
+        startAdvertising(adapter, requestId)
+    }
+
+    // API 24/25 fallback callback — see startLegacyAdvertisingAttempt's own doc. On a real
+    // device (API 26+) advertisingSetCallback below is what actually fires. DATA_TOO_LARGE no
+    // longer retries itself here (unlike PeripheralSyncService's former advertiseCallback) — this
+    // process has no way to build a smaller payload, so it just reports the failure upward via
+    // startAdvertisingAttempt's own onAdvertisingFailure and lets the main process decide.
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+            pendingAdvertisingStart?.complete(ADVERTISE_SUCCESS_STATUS)
+            isAdvertising = true
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            pendingAdvertisingStart?.complete(errorCode)
+            isAdvertising = false
+        }
+    }
+
+    // API 26+ companion to advertiseCallback above.
+    private val advertisingSetCallback = object : AdvertisingSetCallback() {
+        override fun onAdvertisingSetStarted(advertisingSetStarted: AdvertisingSet?, txPower: Int, status: Int) {
+            pendingAdvertisingStart?.complete(status)
+            if (status == ADVERTISE_SUCCESS) {
+                advertisingSet = advertisingSetStarted
+                isAdvertising = true
+                return
+            }
+            advertisingSet = null
+            if (status == AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED) {
+                Log.w(TAG, "This device's BLE controller doesn't actually support advertising sets — falling back to legacy advertising from now on")
+                advertisingSetUnsupported = true
+            }
+            isAdvertising = false
+        }
+
+        override fun onAdvertisingSetStopped(advertisingSetStopped: AdvertisingSet?) {
+            advertisingSet = null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopAdvertisingIfPossible() {
+        if (hasAdvertisePermission()) {
+            if (advertisingSet != null) {
+                advertiser?.stopAdvertisingSet(advertisingSetCallback)
+            } else {
+                advertiser?.stopAdvertising(advertiseCallback)
+            }
+        }
+        isAdvertising = false
+        advertisingSet = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeGattServerIfPossible() {
+        if (hasConnectPermission()) {
+            gattServer?.close()
+        }
+    }
+
+    // --- Peripheral: GATT server callback ------------------------------------------------------
+    // Pure raw-mechanics here: read/write requests are relayed to the main process verbatim
+    // (onGattReadRequest/onGattWriteRequest) with zero business interpretation — every
+    // handleWrite/onCharacteristicReadRequest branch that used to live in PeripheralSyncService's
+    // own BluetoothGattServerCallback stays there, now reacting to these relayed events instead
+    // of a direct platform override. onDescriptorWriteRequest and the prepared-write queueing
+    // below are the two exceptions — pure ATT-layer mechanics with no business meaning at all,
+    // answered locally with zero IPC.
+    private val gattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            pendingServiceAdded?.complete(status)
+        }
+
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            callback?.onGattReadRequest(device.address, requestId, ParcelUuid(characteristic.uuid), offset)
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray,
+        ) {
+            if (preparedWrite) {
+                val queued = pendingPreparedWrites.getOrPut(device.address) { mutableListOf() }
+                val queuedBytes = queued.sumOf { it.value.size } + value.size
+                if (queuedBytes > MAX_PREPARED_WRITE_QUEUE_BYTES) {
+                    pendingPreparedWrites.remove(device.address)
+                    preparedWriteOverflowed += device.address
+                    Log.w(TAG, "prepared-write queue from ${device.address} exceeded $MAX_PREPARED_WRITE_QUEUE_BYTES bytes — dropping")
+                    if (responseNeeded) {
+                        runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, offset, value) }
+                    }
+                    return
+                }
+                queued.add(PendingWrite(characteristic.uuid, offset, value))
+                if (responseNeeded) {
+                    runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value) }
+                }
+                return
+            }
+            callback?.onGattWriteRequest(device.address, requestId, ParcelUuid(characteristic.uuid), responseNeeded, offset, value)
+        }
+
+        // Reassembles a completed "prepared write" (long write) once the central tells us to
+        // commit it — see PendingWrite's own doc. Relayed onward exactly like an ordinary
+        // (non-prepared) write, with responseNeeded always true — see PeripheralSyncService's
+        // former onExecuteWrite doc for why (the ATT spec always expects a response to an
+        // execute-write request, with no per-characteristic parameter the way an ordinary write
+        // has).
+        @SuppressLint("MissingPermission")
+        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+            val queued = pendingPreparedWrites.remove(device.address).orEmpty()
+            if (preparedWriteOverflowed.remove(device.address)) {
+                // The queue was already dropped mid-stream for exceeding MAX_PREPARED_WRITE_QUEUE_BYTES
+                // — reassembling whatever's left in `queued` (nothing, or a fresh partial queue
+                // started since) would silently relay a truncated, corrupt payload. Fail the
+                // whole transaction outright instead; never relayed, so business logic never
+                // sees it at all.
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null) }
+                return
+            }
+            if (!execute || queued.isEmpty()) {
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null) }
+                return
+            }
+            val byCharacteristic = queued.groupBy { it.characteristicUuid }
+            for ((characteristicUuid, chunks) in byCharacteristic) {
+                val reassembled = chunks.sortedBy { it.offset }.fold(ByteArray(0)) { acc, chunk -> acc + chunk.value }
+                callback?.onGattWriteRequest(device.address, requestId, ParcelUuid(characteristicUuid), true, 0, reassembled)
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray,
+        ) {
+            // Central enabling/disabling notifications — no business meaning, acknowledged
+            // locally so the central's own stack is happy; see this class's own doc.
+            if (responseNeeded) {
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null) }
+            }
+        }
+
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            pendingNotificationSent.remove(device.address)?.complete(status)
+        }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                connectedDevices[device.address] = device
+            }
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                connectedDevices.remove(device.address)
+                pendingPreparedWrites.remove(device.address)
+                preparedWriteOverflowed.remove(device.address)
+                pendingNotificationSent.remove(device.address)?.completeExceptionally(CancellationException("disconnected"))
+            }
+            callback?.onConnectionStateChanged(device.address, newState == BluetoothProfile.STATE_CONNECTED, status)
+        }
+
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            callback?.onMtuChanged(device.address, mtu)
+        }
+    }
+
+    private val binder = object : IBleHardwareCommands.Stub() {
+        override fun registerCallback(cb: IBleHardwareCallback?) {
+            callback = cb
+        }
+
+        override fun ping(requestId: Long) {
+            callback?.onPong(requestId)
+        }
+
+        // Deliberately no graceful teardown first — the whole premise is that the radio may be
+        // wedged below anything a normal teardown could reach anyway, same reasoning as
+        // util/AppRestart.kt's existing whole-process restart. See this class's own doc for why
+        // this still runs even if some other thread in this process is permanently stuck.
+        override fun selfDestruct(requestId: Long) {
+            Process.killProcess(Process.myPid())
+        }
+
+        // --- Central scanning — real, see BleHardwareService's own scanner/toDto fields above.
+
+        // Idempotent while already running — BleSubprocessConnection.scanEvents() only calls
+        // this on a genuine 0-to-1 re-subscription, but nothing stops a future caller from
+        // calling it again for the same still-active session, so this stays a safe no-op (aside
+        // from applying lowLatency) rather than leaking a second collector.
+        override fun scanStart(requestId: Long, lowLatency: Boolean) {
+            desiredLowLatencyScanning.value = lowLatency
+            if (scanJob?.isActive == true) return
+            scanJob = serviceScope.launch {
+                desiredLowLatencyScanning
+                    .flatMapLatest { ll -> (if (ll) lowLatencyScanner else balancedScanner).advertisements }
+                    .retryWhen { cause, _ ->
+                        if (cause is CancellationException) throw cause
+                        Log.w(TAG, "shared BLE scan failed — retrying", cause)
+                        delay(SCAN_RETRY_DELAY)
+                        true
+                    }
+                    .collect { advertisement -> callback?.onScanResult(advertisement.toDto()) }
+            }
+        }
+
+        override fun scanStop(requestId: Long) {
+            scanJob?.cancel()
+            scanJob = null
+        }
+
+        override fun setLowLatencyScanning(lowLatency: Boolean) {
+            desiredLowLatencyScanning.value = lowLatency
+        }
+
+        // Composite connect — mirrors MulePullClient's former connectOrEvict exactly (see its
+        // pre-migration doc): held-connection reuse fast path, otherwise evict-if-not-Disconnected
+        // defensively, fresh connect, settle delay, MTU negotiation. Also acquires
+        // sharedConnectSemaphore/mutexFor(address) and — on success only — deliberately leaves
+        // them held: there is no single Kotlin block spanning "connect through whatever
+        // read/write/observe calls the main process makes next through its own disconnect/
+        // cancelConnection call" the way MulePullClient's old withPermit{withLock{...}} block
+        // was, since those are now separate IPC round trips. disconnect/cancelConnection below are
+        // what release them — see BleSubprocessConnection.connect's own doc.
+        override fun connect(requestId: Long, address: String?) {
+            val addr = address ?: return
+            serviceScope.launch {
+                sharedConnectSemaphore.acquire()
+                mutexFor(addr).lock()
+                val held = heldConnection
+                if (held != null && held.address == addr && held.peripheral.state.value is State.Connected) {
+                    heldConnection = null
+                    callback?.onConnectResult(requestId, ConnectResultDto(true, negotiatedMtus[addr], null, null))
+                    return@launch
+                }
+                if (held != null) {
+                    heldConnection = null
+                    withContext(NonCancellable) { runCatching { held.peripheral.disconnect() } }
+                }
+                val peripheral = peripheralFor(addr)
+                val stateBeforeConnect = peripheral.state.value
+                if (stateBeforeConnect !is State.Disconnected) {
+                    Log.w(TAG, "peripheral not Disconnected before connect (was $stateBeforeConnect) — disconnecting first: address=$addr")
+                    runCatching { peripheral.disconnect() }
+                }
+                try {
+                    withTimeout(CONNECT_TIMEOUT) { peripheral.connect() }
+                } catch (e: Throwable) {
+                    peripherals.remove(addr)
+                    if (heldConnection?.address == addr) heldConnection = null
+                    withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
+                    mutexFor(addr).unlock()
+                    sharedConnectSemaphore.release()
+                    callback?.onConnectResult(requestId, ConnectResultDto(false, null, null, e.message ?: e.toString()))
+                    return@launch
+                }
+                delay(CONNECT_SETTLE_DELAY)
+                val negotiatedMtu = runCatching { (peripheral as? AndroidPeripheral)?.requestMtu(MuleGattProfile.REQUESTED_MTU) }.getOrNull()
+                if (negotiatedMtu != null) negotiatedMtus[addr] = negotiatedMtu
+                callback?.onConnectResult(requestId, ConnectResultDto(true, negotiatedMtu ?: negotiatedMtus[addr], null, null))
+            }
+        }
+
+        // The "it went fine" half of ending a connection — see BleSubprocessConnection.disconnect's
+        // own doc. No actual native disconnect: holds the link open for a possible next caller,
+        // exactly like MulePullClient's former endConnection(succeeded = true)/heldConnection.
+        override fun disconnect(requestId: Long, address: String?) {
+            val addr = address ?: return
+            val peripheral = peripherals[addr]
+            if (peripheral != null) heldConnection = HeldConnection(addr, peripheral)
+            mutexFor(addr).unlock()
+            sharedConnectSemaphore.release()
+            callback?.onDisconnectResult(requestId, true)
+        }
+
+        // The "something went wrong" half — mirrors MulePullClient's former
+        // endConnection(succeeded = false)/evictAfterFailedConnect: actually disconnects and
+        // evicts the cached Peripheral so a later connect() gets a genuinely fresh instance
+        // rather than inheriting one Kable may now consider permanently cancelled.
+        override fun cancelConnection(requestId: Long, address: String?) {
+            val addr = address ?: return
+            serviceScope.launch {
+                val peripheral = peripherals.remove(addr)
+                negotiatedMtus.remove(addr)
+                if (heldConnection?.address == addr) heldConnection = null
+                if (peripheral != null) withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
+                mutexFor(addr).unlock()
+                sharedConnectSemaphore.release()
+                callback?.onDisconnectResult(requestId, true)
+            }
+        }
+
+        override fun readCharacteristic(requestId: Long, address: String?, characteristicUuid: ParcelUuid?) {
+            val addr = address ?: return
+            val uuid = characteristicUuid ?: return
+            serviceScope.launch {
+                val peripheral = peripherals[addr]
+                if (peripheral == null) {
+                    callback?.onReadResult(requestId, ByteArray(0), ERROR_NOT_CONNECTED)
+                    return@launch
+                }
+                try {
+                    val bytes = withTimeout(READ_TIMEOUT) { peripheral.read(characteristicFor(uuid)) }
+                    callback?.onReadResult(requestId, bytes, 0)
+                } catch (e: Throwable) {
+                    callback?.onReadResult(requestId, ByteArray(0), ERROR_OPERATION_FAILED)
+                }
+            }
+        }
+
+        override fun writeCharacteristic(
+            requestId: Long,
+            address: String?,
+            characteristicUuid: ParcelUuid?,
+            value: ByteArray?,
+            writeType: Int,
+        ) {
+            val addr = address ?: return
+            val uuid = characteristicUuid ?: return
+            val bytes = value ?: ByteArray(0)
+            serviceScope.launch {
+                val peripheral = peripherals[addr]
+                if (peripheral == null) {
+                    callback?.onWriteResult(requestId, false, ERROR_NOT_CONNECTED)
+                    return@launch
+                }
+                try {
+                    withTimeout(WRITE_TIMEOUT) { peripheral.write(characteristicFor(uuid), bytes, writeType.toKableWriteType()) }
+                    callback?.onWriteResult(requestId, true, 0)
+                } catch (e: Throwable) {
+                    callback?.onWriteResult(requestId, false, ERROR_OPERATION_FAILED)
+                }
+            }
+        }
+
+        // Paces [chunks] through [peripheral] one write at a time, each awaited before the next
+        // goes out — see IBleHardwareCommands' own doc for why this is one IPC call per transfer
+        // rather than one per chunk. Reports how many chunks actually went out so a caller like
+        // deliverProgressPayload's multi-chunk write can tell a mid-stream failure from a clean one.
+        override fun writeChunksPaced(
+            requestId: Long,
+            address: String?,
+            characteristicUuid: ParcelUuid?,
+            chunks: ChunkListDto?,
+            writeType: Int,
+        ) {
+            val addr = address ?: return
+            val uuid = characteristicUuid ?: return
+            val chunkList = chunks?.chunks ?: emptyList()
+            serviceScope.launch {
+                val peripheral = peripherals[addr]
+                if (peripheral == null) {
+                    callback?.onWriteChunksPacedResult(requestId, 0, "not connected")
+                    return@launch
+                }
+                val characteristic = characteristicFor(uuid)
+                var sent = 0
+                try {
+                    for (chunk in chunkList) {
+                        withTimeout(WRITE_TIMEOUT) { peripheral.write(characteristic, chunk, writeType.toKableWriteType()) }
+                        sent++
+                    }
+                    callback?.onWriteChunksPacedResult(requestId, sent, null)
+                } catch (e: Throwable) {
+                    callback?.onWriteChunksPacedResult(requestId, sent, e.message ?: e.toString())
+                }
+            }
+        }
+
+        // Subscribes to characteristicUuid and collects until a single-byte endMarkerByte arrives
+        // (or timeoutMillis passes) — the composite replacement for collectChunkedResponse's own
+        // observe().takeWhile{}.collect() loop. Fired by BleSubprocessConnection.observeUntilMarker
+        // before the caller's own request write goes out — see that function's own doc.
+        override fun observeUntilMarker(
+            requestId: Long,
+            address: String?,
+            characteristicUuid: ParcelUuid?,
+            endMarkerByte: Int,
+            timeoutMillis: Long,
+        ) {
+            val addr = address ?: return
+            val uuid = characteristicUuid ?: return
+            serviceScope.launch {
+                val peripheral = peripherals[addr]
+                if (peripheral == null) {
+                    callback?.onObserveResult(requestId, ChunkListDto(emptyList()), true)
+                    return@launch
+                }
+                val characteristic = characteristicFor(uuid)
+                val chunks = mutableListOf<ByteArray>()
+                val markerByte = endMarkerByte.toByte()
+                var timedOut = false
+                try {
+                    withTimeout(timeoutMillis.milliseconds) {
+                        peripheral.observe(characteristic).takeWhile { chunk ->
+                            val isEndMarker = chunk.size == 1 && chunk[0] == markerByte
+                            if (!isEndMarker) chunks.add(chunk)
+                            !isEndMarker
+                        }.collect()
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    timedOut = true
+                } catch (e: Throwable) {
+                    timedOut = true
+                }
+                callback?.onObserveResult(requestId, ChunkListDto(chunks), timedOut)
+            }
+        }
+
+        // No reliable end-of-stream marker on this characteristic (see IBleHardwareCommands' own
+        // doc) — returns once quietPeriodMillis passes with no new chunk arriving, but only once
+        // at least one chunk has arrived at all: mirrors the in-process awaitPeerStreamSettled this
+        // replaces, which never applied its own no-growth short-circuit before seeing a first
+        // chunk's header — without that guard here, a quietPeriodMillis shorter than the caller's
+        // own pre-write settle delay (it starts this collection, then waits, then writes its
+        // request) would let this return "nothing's coming" before that request has even gone
+        // out. Before a first chunk, only the overall timeoutMillis bound applies.
+        override fun observeUntilQuiet(
+            requestId: Long,
+            address: String?,
+            characteristicUuid: ParcelUuid?,
+            quietPeriodMillis: Long,
+            timeoutMillis: Long,
+        ) {
+            val addr = address ?: return
+            val uuid = characteristicUuid ?: return
+            serviceScope.launch {
+                val peripheral = peripherals[addr]
+                if (peripheral == null) {
+                    callback?.onObserveResult(requestId, ChunkListDto(emptyList()), true)
+                    return@launch
+                }
+                val characteristic = characteristicFor(uuid)
+                val chunks = mutableListOf<ByteArray>()
+                var receivedAny = false
+                var lastArrivalAtMillis = System.currentTimeMillis()
+                val collectJob = launch {
+                    peripheral.observe(characteristic).collect { chunk ->
+                        chunks.add(chunk)
+                        receivedAny = true
+                        lastArrivalAtMillis = System.currentTimeMillis()
+                    }
+                }
+                var timedOut = false
+                try {
+                    withTimeout(timeoutMillis.milliseconds) {
+                        while (!(receivedAny && System.currentTimeMillis() - lastArrivalAtMillis >= quietPeriodMillis)) {
+                            delay(QUIET_POLL_INTERVAL)
+                        }
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    timedOut = true
+                } finally {
+                    collectJob.cancel()
+                }
+                callback?.onObserveResult(requestId, ChunkListDto(chunks), timedOut)
+            }
+        }
+
+        override fun ensureGattServerAndAdvertisingUp(
+            requestId: Long,
+            freshActivation: Boolean,
+            lowLatency: Boolean,
+            primary: AdvertiseData?,
+            scanResponse: AdvertiseData?,
+        ) {
+            val primaryData = primary ?: emptyAdvertiseData()
+            peripheralChannel.trySend(PeripheralCommand.EnsureUp(requestId, freshActivation, lowLatency, primaryData, scanResponse))
+        }
+
+        override fun tearDownGattServerAndAdvertising(requestId: Long) {
+            peripheralChannel.trySend(PeripheralCommand.TearDown(requestId))
+        }
+
+        override fun updateAdvertisedIdentity(requestId: Long, primary: AdvertiseData?, scanResponse: AdvertiseData?) {
+            val primaryData = primary ?: return
+            peripheralChannel.trySend(PeripheralCommand.UpdateIdentity(requestId, primaryData, scanResponse))
+        }
+
+        override fun setAdvertisingSuppressed(requestId: Long, suppressed: Boolean) {
+            peripheralChannel.trySend(PeripheralCommand.SetSuppressed(suppressed))
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun sendGattResponse(
+            requestId: Long,
+            address: String?,
+            attRequestId: Int,
+            status: Int,
+            offset: Int,
+            value: ByteArray?,
+        ) {
+            val addr = address ?: return
+            val device = connectedDevices[addr] ?: return
+            runCatching { gattServer?.sendResponse(device, attRequestId, status, offset, value) }
+        }
+
+        // Paces [chunks] through a GATT-server notify characteristic one at a time, each awaited
+        // (via pendingNotificationSent, bridging BluetoothGattServerCallback.onNotificationSent)
+        // before the next goes out — the composite replacement for PeripheralSyncService's former
+        // sendChunked/sendNextChunk and sendPeerPullData/sendNextPeerChunk pairs, mirroring
+        // writeChunksPaced's shape on the central side. Also subsumes startChunkWatchdogLoop's
+        // former job: a per-chunk CHUNK_SEND_TIMEOUT bound, applied inline rather than via a
+        // separate polling loop, catches a stalled stream exactly as fast and force-disconnects
+        // it the same way (gattServer.cancelConnection) so the central sees a clean disconnect to
+        // retry against instead of an indefinite stall — see PeripheralSyncService's former
+        // startChunkWatchdogLoop/checkStalledChunkStreams doc for the original field evidence
+        // (a Mule-to-browser sync that only cleared via a manual Bluetooth toggle).
+        @SuppressLint("MissingPermission")
+        override fun sendNotifyChunksPaced(
+            requestId: Long,
+            address: String?,
+            characteristicUuid: ParcelUuid?,
+            chunks: ChunkListDto?,
+        ) {
+            val addr = address ?: return
+            val uuid = characteristicUuid ?: return
+            val chunkList = chunks?.chunks ?: emptyList()
+            serviceScope.launch {
+                val device = connectedDevices[addr]
+                val server = gattServer
+                val characteristic = uuid.let { serverCharacteristicFor(it) }
+                if (device == null || server == null || characteristic == null) {
+                    callback?.onNotifyChunksPacedResult(requestId, 0, true)
+                    return@launch
+                }
+                var sent = 0
+                var stalled = false
+                for (chunk in chunkList) {
+                    val deferred = CompletableDeferred<Int>()
+                    pendingNotificationSent[addr] = deferred
+                    val notifyOk = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            server.notifyCharacteristicChanged(device, characteristic, false, chunk)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            characteristic.value = chunk
+                            @Suppress("DEPRECATION")
+                            server.notifyCharacteristicChanged(device, characteristic, false)
+                        }
+                    }.isSuccess
+                    if (!notifyOk) {
+                        stalled = true
+                        break
+                    }
+                    val status = withTimeoutOrNull(CHUNK_SEND_TIMEOUT) { deferred.await() }
+                    pendingNotificationSent.remove(addr)
+                    if (status == null) {
+                        stalled = true
+                        break
+                    }
+                    sent++
+                }
+                if (stalled) {
+                    Log.w(TAG, "notify chunk stream to $addr stalled after $sent/${chunkList.size} chunks — forcing disconnect so it can retry")
+                    runCatching { gattServer?.cancelConnection(device) }
+                }
+                callback?.onNotifyChunksPacedResult(requestId, sent, stalled)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Kable's own Context access (com.juul.kable.applicationContext, read by every Scanner/
+        // Peripheral call) is normally populated by its androidx.startup Initializer
+        // (KableInitializer), a <provider> that — like any manifest component with no explicit
+        // android:process — only ever gets instantiated in the app's *default* process. Confirmed
+        // live as a real crash otherwise: scanStart in this, non-default (":ble"), process threw
+        // UninitializedPropertyAccessException from deep inside Kable on its very first call,
+        // with no automatic initializer ever having run here. Calling the same public
+        // Initializer.create() androidx.startup would have called, by hand, backfills exactly
+        // what that automatic path would have set up in the default process.
+        KableInitializer().create(applicationContext)
+        // Same bug, same fix, a second time: Kable depends internally on com.juul.tuulbox's own
+        // coroutines library (its broadcastReceiverFlow watches Bluetooth-adapter-state
+        // broadcasts — used by Kable's connect()/requirement-checking), which has its own,
+        // independent androidx.startup Initializer with the identical "only ever runs in the
+        // default process" gap. Confirmed live as a second real crash in this increment's own
+        // field test: this process crashed and restarted repeatedly (visible as a tight
+        // subprocess-disconnected/rebind loop from the main process's side) with
+        // UninitializedPropertyAccessException from
+        // com.juul.tuulbox.coroutines.TuulboxCoroutinesInitializerKt.getApplicationContext, every
+        // time something first touched that flow after a cold start — not caught by the
+        // KableInitializer fix above since it's a wholly separate lateinit property in a
+        // different library.
+        TuulboxCoroutinesInitializer().create(applicationContext)
+        startForegroundWithNotification()
+        startPeripheralActorLoop()
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        scanJob?.cancel()
+        tearDownGattServerAndAdvertisingInternal()
+        callback = null
+        super.onDestroy()
+    }
+
+    // Own foreground notification/channel, distinct from PeripheralSyncService's "mule_sync"/
+    // NOTIFICATION_ID=1 — foreground promotion is a per-process concept, and this process now
+    // runs the same kind of sustained connectedDevice work (a GATT server + advertiser, not just
+    // scanning) that earned the main process's own service that promotion. Deliberately minimal
+    // (IMPORTANCE_MIN, no content intent) — this is purely to satisfy Android 14+'s foreground
+    // service requirements for connectedDevice work, not something the operator is meant to
+    // interact with directly (MuleModeScreen/PeripheralSyncService's own notification remains
+    // the one that surfaces anything actionable).
+    private fun startForegroundWithNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager?.getNotificationChannel(CHANNEL_ID) == null) {
+            manager?.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Bluetooth hardware process", NotificationManager.IMPORTANCE_MIN),
+            )
+        }
+        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("RaceMaster Bluetooth")
+            .setContentText("Running the Bluetooth radio")
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    // Same permission-check shape as PeripheralSyncService's own hasConnectPermission/
+    // hasAdvertisePermission — duplicated rather than shared, since permissions are per-UID
+    // (granted to the whole app regardless of which process checks) and there's no existing
+    // shared, dependency-free home for these two one-liners that both processes could import
+    // without this process also picking up AppContainer/Room/DataStore access, which it must
+    // never have (see this class's own doc).
+    private fun hasConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun hasAdvertisePermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_ADVERTISE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    companion object {
+        private const val TAG = "BleHardwareService"
+        private const val CHANNEL_ID = "ble_hardware"
+        private const val NOTIFICATION_ID = 2
+
+        // Same value/reasoning as MulePullClient's own pre-migration SCAN_RETRY_DELAY — see
+        // scanStart's retryWhen for why this lives here now instead.
+        private val SCAN_RETRY_DELAY = 3_000.milliseconds
+
+        // Same values/reasoning as MulePullClient's own pre-migration CONNECT_TIMEOUT/
+        // CONNECT_SETTLE_DELAY/READ_TIMEOUT/ACK_WRITE_TIMEOUT/MAX_CONCURRENT_CENTRAL_CONNECTS —
+        // see connect's/readCharacteristic's/writeCharacteristic's own call sites for why these
+        // live here now instead. WRITE_TIMEOUT covers both single writeCharacteristic calls and
+        // each individual write inside a writeChunksPaced loop, exactly like ACK_WRITE_TIMEOUT
+        // used to bound both the ack write and (via collectChunkedResponse's identical pattern)
+        // the control write.
+        private val CONNECT_TIMEOUT = 10_000.milliseconds
+        private val CONNECT_SETTLE_DELAY = 2_000.milliseconds
+        private val READ_TIMEOUT = 10_000.milliseconds
+        private val WRITE_TIMEOUT = 10_000.milliseconds
+        private const val MAX_CONCURRENT_CENTRAL_CONNECTS = 1
+
+        // Increment 5: see preparedWriteOverflowed's own doc. Real ACK writes only exceed MTU by
+        // a little ("~244 bytes", per PendingWrite's own doc) — this is a defensive ceiling
+        // against a misbehaving/malicious client queueing far more than any legitimate
+        // characteristic on this profile ever needs before calling executeWrite, not a tuning
+        // knob for real traffic.
+        private const val MAX_PREPARED_WRITE_QUEUE_BYTES = 256_000
+
+        // observeUntilQuiet's own no-chunk-arrived-yet/quiet-period poll granularity — comfortably
+        // finer than the shortest quiet period any caller passes (exchangePeerData's
+        // PEER_STREAM_QUIET_PERIOD, 400ms) without polling wastefully often.
+        private val QUIET_POLL_INTERVAL = 100.milliseconds
+
+        // Local-only error codes (never sent over AIDL as a real GATT status) distinguishing "no
+        // peripheral cached for this address" — the caller skipped or lost its own connect — from
+        // "connected, but the operation itself failed" for BleConnectionLog-style diagnostics in
+        // the main process without it needing to know anything about the underlying exception.
+        private const val ERROR_NOT_CONNECTED = -1
+        private const val ERROR_OPERATION_FAILED = -2
+
+        // See PeripheralSyncService's former companion for the identical values/reasoning behind
+        // each of these — unchanged by the move, just relocated to wherever the code that reads
+        // them now lives.
+        private val SERVICE_ADD_TIMEOUT = 5_000.milliseconds
+        private val ADVERTISING_RESTART_SETTLE_DELAY = 300.milliseconds
+        private const val ADVERTISE_SUCCESS_STATUS = 0
+        private val ADVERTISING_START_LIVENESS_TIMEOUT = 5_000.milliseconds
+        private val IDENTITY_REFRESH_DEBOUNCE = 2_000.milliseconds
+        private val CHUNK_SEND_TIMEOUT = 8_000.milliseconds
+
+        // Local-only sentinel (never a real GATT status) reported via onServiceAddFailedOrTimedOut
+        // when addService() never confirmed within SERVICE_ADD_TIMEOUT at all — distinct from any
+        // real BluetoothGatt status code so PeripheralSyncService's own collector can log the two
+        // cases distinctly, matching the former plain Log.w text for each.
+        private const val SERVICE_ADD_TIMED_OUT_STATUS = -1
+
+        val CLIENT_CHARACTERISTIC_CONFIG_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    }
+}

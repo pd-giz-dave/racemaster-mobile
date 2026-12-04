@@ -1,7 +1,7 @@
 package mobile.racemaster.data.mule
 
 import android.util.Log
-import com.juul.kable.Advertisement
+import mobile.racemaster.data.ble.AdvertisementDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -120,20 +120,20 @@ class MuleRepository(
                 }
             }
 
-    fun scanForDevices(): Flow<Advertisement> = pullClient.scanForDevices()
+    fun scanForDevices(): Flow<AdvertisementDto> = pullClient.scanForDevices()
 
     /** See [MulePullClient.scanForMules]'s own doc. */
-    fun scanForMules(): Flow<Advertisement> = pullClient.scanForMules()
+    fun scanForMules(): Flow<AdvertisementDto> = pullClient.scanForMules()
 
     /** See [MulePullClient.scanForAdvertisements]'s own doc — the unfiltered counterpart to
      *  [scanForDevices], for a beacon-detection consumer that isn't looking for other
      *  RaceMaster phones at all. */
-    fun scanForAdvertisements(): Flow<Advertisement> = pullClient.scanForAdvertisements()
+    fun scanForAdvertisements(): Flow<AdvertisementDto> = pullClient.scanForAdvertisements()
 
     // See MulePullClient.decodeAdvertisedIdentity's own doc — a cheap, no-connect-required
     // hint used by MuleSyncEngine to decide whether readDeviceInfo below is even worth
     // attempting on a given tick.
-    fun decodeAdvertisedIdentity(advertisement: Advertisement): MuleGattProfile.AdvertisedIdentity? =
+    fun decodeAdvertisedIdentity(advertisement: AdvertisementDto): MuleGattProfile.AdvertisedIdentity? =
         pullClient.decodeAdvertisedIdentity(advertisement)
 
     // See MulePullClient.setLowLatencyScanning's own doc — the Mule Mode peer-sync feature's
@@ -150,7 +150,7 @@ class MuleRepository(
     // a tick where pullFrom also ends up running afterward and delivers the same confirmation
     // again via its own ack — nothing is left to redeliver by the next tick either way.
     suspend fun readDeviceInfo(
-        advertisement: Advertisement,
+        advertisement: AdvertisementDto,
         sourceDeviceId: String? = null,
         sourceRaceLabel: String? = null,
         // Progress this Mule already holds (from a BLE delivery or a direct server fetch — see
@@ -207,7 +207,7 @@ class MuleRepository(
 
     // See MulePullClient.pullRelayManifest's own doc — a separate, chunked fetch of a peer's
     // full relay manifest, only worth calling once readDeviceInfo has shown relayCount > 0.
-    suspend fun pullRelayManifest(advertisement: Advertisement): List<RelayManifestEntry> = pullClient.pullRelayManifest(advertisement)
+    suspend fun pullRelayManifest(advertisement: AdvertisementDto): List<RelayManifestEntry> = pullClient.pullRelayManifest(advertisement)
 
     // Phase 3: hands [payload] off to whoever's on the other end of [advertisement], tagged for
     // [targetDeviceId] — see MulePullClient.deliverTargetedProgress's own doc for the connection
@@ -220,7 +220,7 @@ class MuleRepository(
     // here). Stamps [targetDeviceId] onto the payload itself (overwriting whatever it already
     // carried — a forwarding hop always addresses the next leg explicitly, never trusts an
     // upstream sender's own copy of this field to already be correct for THIS hop).
-    suspend fun deliverTargetedProgress(advertisement: Advertisement, targetDeviceId: String, payload: ProgressPayload) {
+    suspend fun deliverTargetedProgress(advertisement: AdvertisementDto, targetDeviceId: String, payload: ProgressPayload) {
         pullClient.deliverTargetedProgress(advertisement, payload.copy(targetDeviceId = targetDeviceId))
     }
 
@@ -320,7 +320,7 @@ class MuleRepository(
     // keeps origin attribution intact across arbitrary hop depth once storePulledRecords writes
     // these rows. See MuleSyncEngine.pullAllVisibleDevices for the call site that sets these.
     suspend fun pullFrom(
-        advertisement: Advertisement,
+        advertisement: AdvertisementDto,
         sourceRaceLabel: String,
         sourceDeviceId: String,
         sourceDeviceName: String,
@@ -386,7 +386,7 @@ class MuleRepository(
      *  [mobile.racemaster.data.peersync.PeerSyncEngine]'s for the central/peripheral role
      *  negotiation this belongs to. */
     suspend fun exchangePeerData(
-        advertisement: Advertisement,
+        advertisement: AdvertisementDto,
         countStatusOnly: Boolean,
         expectPeerPullData: Boolean,
         myLastLineNumber: Long,
@@ -630,7 +630,7 @@ class MuleRepository(
      *  visible-peer counterpart to [deliverTargetedProgress] above, just un-targeted (every peer
      *  gets the same list) and small enough to need no chunking (see
      *  [MulePullClient.deliverAnnouncedRaces]'s own doc). */
-    suspend fun deliverAnnouncedRaces(advertisement: Advertisement, races: List<AvailableRace>) {
+    suspend fun deliverAnnouncedRaces(advertisement: AdvertisementDto, races: List<AvailableRace>) {
         pullClient.deliverAnnouncedRaces(advertisement, races)
     }
 

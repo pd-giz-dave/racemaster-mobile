@@ -117,7 +117,18 @@ class DxCp27Client {
         }
     }
 
-    suspend fun connect(advertisement: Advertisement): Result<Unit> = sessionMutex.withLock {
+    suspend fun connect(advertisement: Advertisement): Result<Unit> = connect(Peripheral(advertisement))
+
+    // CloseModeViewModel's own entry point: it detects nearby beacons off the shared Mule scan
+    // (MuleRepository.scanForAdvertisements, now AdvertisementDto-based — see TODO.md's
+    // BLE-subprocess entry) rather than this class's own independent one, so it never has a real
+    // Kable Advertisement to pass. Peripheral(address) resolves the identical BluetoothDevice
+    // Peripheral(advertisement) would have (see that constructor's own doc) — this class's own
+    // scan-driven callers (BeaconProgrammerViewModel) are unaffected, still going through the
+    // Advertisement overload above with everything else about this connect unchanged.
+    suspend fun connect(address: String): Result<Unit> = connect(Peripheral(address))
+
+    private suspend fun connect(fresh: Peripheral): Result<Unit> = sessionMutex.withLock {
         // Confirmed in the field: reconnecting to the *same* remote device right after closing
         // the previous BluetoothGatt (as every multi-candidate retry in this screen does —
         // [mobile.racemaster.data.beacon.BeaconRepository.connectAndAuthenticate] reconnects
@@ -130,7 +141,6 @@ class DxCp27Client {
         val hadPreviousSession = peripheral != null
         teardownSession(peripheral)
         if (hadPreviousSession) delay(RECONNECT_SETTLE_DELAY)
-        val fresh = Peripheral(advertisement)
         peripheral = fresh
         try {
             withTimeout(CONNECT_TIMEOUT) { fresh.connect() }

@@ -1,6 +1,6 @@
 package mobile.racemaster.data.beacon
 
-import com.juul.kable.Advertisement
+import mobile.racemaster.data.ble.AdvertisementDto
 
 /**
  * A race beacon identified purely from its advertisement — no GATT connect needed. Decodes
@@ -29,10 +29,9 @@ data class DetectedRaceBeacon(
 object BeaconScanDecoder {
     /** Thin wrapper over [decode] for the real scan path — pulled apart from it so the actual
      *  decoding logic stays testable against plain synthetic name/rssi/address values (see
-     *  [BeaconScanDecoderTest]) without needing a real or mocked Kable [Advertisement], which
-     *  wraps a platform `ScanResult` this JVM-only test suite has no way to construct. */
-    fun decodeFromAdvertisement(advertisement: Advertisement): DetectedRaceBeacon? =
-        decode(advertisement.name, advertisement.rssi, advertisement.identifier)
+     *  [BeaconScanDecoderTest]) without needing to construct an [AdvertisementDto]. */
+    fun decodeFromAdvertisement(advertisement: AdvertisementDto): DetectedRaceBeacon? =
+        decode(advertisement.name, advertisement.rssi, advertisement.address)
 
     /** Null for any advertisement that either carries no device name at all, or one not shaped
      *  like [DxCp27Protocol.raceDeviceName]'s format (a factory-default beacon, something else

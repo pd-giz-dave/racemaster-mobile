@@ -11,12 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import mobile.racemaster.data.localserver.LocalServerService
 import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.navigation.RacemasterNavHost
 import mobile.racemaster.ui.components.AppBanner
-import mobile.racemaster.ui.components.BleWedgedWarningDialog
+import mobile.racemaster.ui.components.BleAutoRecoveryStatusLine
 import mobile.racemaster.ui.theme.RacemasterMobileTheme
 import mobile.racemaster.util.bluetoothPermissions
 import mobile.racemaster.util.hasAllPermissions
@@ -59,13 +60,16 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     topBar = { AppBanner() },
+                    // Composed once here, not RacemasterNavHost or any one mode screen, so it
+                    // fires regardless of which screen is open — same reasoning AppBanner's own
+                    // doc gives, and the same spot the old BLE-wedge confirm dialog used to
+                    // occupy before Increment 4 made recovery automatic (see
+                    // BluetoothStateRepository.bleAutoRecoveryCount's own doc). Renders nothing
+                    // (and reserves no space) while the count is 0.
+                    bottomBar = { BleAutoRecoveryStatusLine(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) },
                 ) { innerPadding ->
                     RacemasterNavHost(modifier = Modifier.padding(innerPadding))
                 }
-                // Outside Scaffold's own content slot (it's a dialog, not a layout element) but
-                // still composed once here — see BleWedgedWarningViewModel's own doc for why
-                // this, not RacemasterNavHost or any one mode screen, is where it lives.
-                BleWedgedWarningDialog()
             }
         }
     }

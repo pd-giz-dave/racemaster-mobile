@@ -7,6 +7,7 @@ import mobile.racemaster.data.localserver.LocalServerService
 import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.di.AppContainer
 import mobile.racemaster.di.DefaultAppContainer
+import mobile.racemaster.util.isMainProcess
 
 class RacemasterApplication : Application() {
     lateinit var container: AppContainer
@@ -14,6 +15,13 @@ class RacemasterApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Application.onCreate() runs in every process this app occupies, including
+        // BleHardwareService's own ":ble" process (see isMainProcess's own doc — confirmed live
+        // as a real bug otherwise: the subprocess was building the whole AppContainer and
+        // starting every other service inside itself). None of this belongs there — a
+        // deliberately minimal process has nothing to do with Room, DataStore, or any other
+        // service's lifecycle.
+        if (!isMainProcess()) return
         container = DefaultAppContainer(this)
         // Both of these are real main-thread work (opening a GATT server and starting BLE
         // advertising; binding to the system TextToSpeech service) — cheap on a modern phone

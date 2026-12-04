@@ -10,6 +10,7 @@ import mobile.racemaster.data.beacon.BeaconRepository
 import mobile.racemaster.data.beacon.BeaconScanEngine
 import mobile.racemaster.data.beacon.DxCp27Client
 import mobile.racemaster.data.beacon.RangeSampleLogger
+import mobile.racemaster.data.ble.BleSubprocessConnection
 import mobile.racemaster.data.db.MIGRATION_41_42
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.data.localserver.AnnouncedRaceRepository
@@ -60,6 +61,7 @@ interface AppContainer {
     val peerGroupDetector: PeerGroupDetector
     val peerSyncEngine: PeerSyncEngine
     val bleConnectionLog: BleConnectionLog
+    val bleSubprocessConnection: BleSubprocessConnection
     val localServerRepository: LocalServerRepository
     val announcedRaceRepository: AnnouncedRaceRepository
     val wifiWebAppStatusRepository: WifiWebAppStatusRepository
@@ -79,6 +81,13 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val bleConnectionLog: BleConnectionLog by lazy {
         BleConnectionLog(context, settingsRepository)
+    }
+
+    // bind() right away, not lazily-on-first-use — the first real scan/connect call shouldn't
+    // also be the one paying for the initial bindService()/onServiceConnected() round trip (see
+    // BleSubprocessConnection's own doc for why this is a bound, not started, Service).
+    override val bleSubprocessConnection: BleSubprocessConnection by lazy {
+        BleSubprocessConnection(context).also { it.bind() }
     }
 
     override val raceRepository: RaceRepository by lazy {
@@ -109,7 +118,8 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val muleRepository: MuleRepository by lazy {
         MuleRepository(
-            database.pulledRecordDao(), settingsRepository, MulePullClient(bleConnectionLog, bluetoothStateRepository), muleSyncClient,
+            database.pulledRecordDao(), settingsRepository,
+            MulePullClient(bleConnectionLog, bluetoothStateRepository, bleSubprocessConnection), muleSyncClient,
             raceRepository, database.knownDeviceDao(), bluetoothStateRepository, announcedRaceRepository,
         )
     }

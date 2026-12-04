@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.juul.kable.Advertisement
+import mobile.racemaster.data.ble.AdvertisementDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -53,7 +53,7 @@ import kotlin.time.Duration.Companion.milliseconds
  *  closed (see [CloseModeUiState.nearbyBeacons]'s own doc for why). [closeCount] is 0 for a
  *  beacon never closed this race. */
 data class NearbyBeaconUi(
-    val advertisement: Advertisement,
+    val advertisement: AdvertisementDto,
     val beaconNumber: Int,
     val rssi: Int,
     val distanceMeters: Double,
@@ -182,7 +182,7 @@ class CloseModeViewModel(
     private class Tracking(
         val beaconNumber: Int,
         val measuredPowerDbm: Int,
-        var advertisement: Advertisement,
+        var advertisement: AdvertisementDto,
         var smoothedRssi: Double,
         var lastSeenAtMillis: Long,
     )
@@ -430,7 +430,7 @@ class CloseModeViewModel(
         viewModelScope.launch {
             // Every beacon reaching this screen is already race-programmed — skip the
             // factory-default guess, same reasoning BeaconProgrammerViewModel.connect uses.
-            beaconRepository.connectAndAuthenticate(beacon.advertisement, listOf(DxCp27Protocol.RACEMASTER_PASSWORD))
+            beaconRepository.connectAndAuthenticate(beacon.advertisement.address, listOf(DxCp27Protocol.RACEMASTER_PASSWORD))
                 .onSuccess { closeConnectedBeacon(raceId, beacon) }
                 .onFailure { showCloseResult(beacon.beaconNumber, success = false) }
         }

@@ -1,7 +1,7 @@
 package mobile.racemaster.data.beacon
 
 import android.util.Log
-import com.juul.kable.Advertisement
+import mobile.racemaster.data.ble.AdvertisementDto
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -220,7 +220,7 @@ class BeaconScanEngine(
         }
     }
 
-    private fun handleAdvertisement(advertisement: Advertisement) {
+    private fun handleAdvertisement(advertisement: AdvertisementDto) {
         val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return
         if (beacon.estimatedDistanceMeters > BEACON_MAX_DISTANCE_METERS) return
         engineScope.launch { commitDetection(beacon.beaconNumber, beacon.rssi) }

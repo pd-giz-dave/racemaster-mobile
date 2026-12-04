@@ -1,7 +1,7 @@
 package mobile.racemaster.data.mule
 
 import android.util.Log
-import com.juul.kable.Advertisement
+import mobile.racemaster.data.ble.AdvertisementDto
 import com.juul.kable.GattRequestRejectedException
 import com.juul.kable.GattStatusException
 import com.juul.kable.NotConnectedException
@@ -102,7 +102,7 @@ import mobile.racemaster.data.settings.toHistoryMode
  *  differentiated visually by its own "last seen" text instead of a race label/sync status. */
 data class DiscoveredDevice(
     val deviceKey: String,
-    val advertisement: Advertisement?,
+    val advertisement: AdvertisementDto?,
     val deviceId: String? = null,
     val deviceName: String = "",
     val raceLabel: String = "",
@@ -156,7 +156,7 @@ data class DiscoveredDevice(
 // step, and is never inserted into discoveredFlow itself. So every DiscoveredDevice reached
 // through discoveredFlow — the only thing every BLE-specific call site below operates on —
 // is guaranteed to carry a real advertisement, unlike the nullable-in-general field.
-private val DiscoveredDevice.requiredAdvertisement: Advertisement
+private val DiscoveredDevice.requiredAdvertisement: AdvertisementDto
     get() = advertisement ?: error("Expected a BLE-scanned device, got the self entry")
 
 /**
@@ -218,7 +218,7 @@ class MuleSyncEngine(
     private val discoveredFlow = MutableStateFlow<Map<String, DiscoveredDevice>>(emptyMap())
     // Origins known only transitively, via some other Mule's relay manifest — kept separate
     // from discoveredFlow (rather than folded straight in) so discoveredFlow's own documented
-    // guarantee that every entry carries a real Advertisement (see requiredAdvertisement above)
+    // guarantee that every entry carries a real AdvertisementDto (see requiredAdvertisement above)
     // stays true; MuleModeViewModel merges this in alongside discoveredFlow/selfDevice for
     // display, the same way it already folds selfDevice in. Refreshed every
     // pullAllVisibleDevices() tick: a relaying peer actually reconnected to that tick has its
@@ -486,7 +486,7 @@ class MuleSyncEngine(
         scanJob = engineScope.launch {
             try {
                 muleRepository.scanForDevices().collect { advertisement ->
-                    val address = advertisement.identifier
+                    val address = advertisement.address
                     val decoded = muleRepository.decodeAdvertisedIdentity(advertisement)
                     // Matched by identity (including a deviceId key it's since been merged
                     // into), not by map key directly — a device rescanned under the same
@@ -499,7 +499,7 @@ class MuleSyncEngine(
                     // rotation) and after (a resolved device's rotation spawning a duplicate
                     // ghost alongside its already-green row).
                     val existingKey = discoveredFlow.value.entries.firstOrNull { (_, existing) ->
-                        existing.requiredAdvertisement.identifier == address ||
+                        existing.requiredAdvertisement.address == address ||
                             (decoded != null && matchesShortDeviceId(existing, decoded.shortDeviceId))
                     }?.key
                     if (existingKey != null) {
@@ -770,7 +770,7 @@ class MuleSyncEngine(
     // success only — see ProgressRepository.evictTargetedProgress's own doc for why a failed
     // handoff deliberately leaves the cache entry alone instead (simply retried next tick, same
     // self-correcting posture as every other best-effort delivery in this file).
-    private suspend fun deliverTargetedProgressIfPending(advertisement: Advertisement, targetDeviceId: String, peerLabel: String) {
+    private suspend fun deliverTargetedProgressIfPending(advertisement: AdvertisementDto, targetDeviceId: String, peerLabel: String) {
         val maxAgeDays = settingsRepository.raceStaleAfterDays.first()
         val pending = progressRepository.pendingTargetedProgress(targetDeviceId, maxAgeDays) ?: return
         runCatching { muleRepository.deliverTargetedProgress(advertisement, targetDeviceId, pending) }
@@ -789,7 +789,7 @@ class MuleSyncEngine(
      *  when there's nothing announced yet, same "not an error, just nothing to do right now"
      *  posture every other gate in this engine already uses. Best-effort — a failed handoff
      *  simply retries on this peer's own next reconnect, same as every other delivery here. */
-    private suspend fun deliverAnnouncedRacesIfAny(advertisement: Advertisement, peerLabel: String) {
+    private suspend fun deliverAnnouncedRacesIfAny(advertisement: AdvertisementDto, peerLabel: String) {
         val races = muleRepository.announcedRaces.first()
         if (races.isEmpty()) return
         runCatching { muleRepository.deliverAnnouncedRaces(advertisement, races) }

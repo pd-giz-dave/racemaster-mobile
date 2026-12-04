@@ -120,6 +120,21 @@
             android:foregroundServiceType="connectedDevice"
             android:stopWithTask="true" />
 
+        <!-- Isolates every raw Bluetooth hardware call (scan, GATT central connect/read/write,
+             GATT server, advertiser) in its own OS process, so a silent native/HCI-level BLE
+             wedge (confirmed in the field: scan/GATT calls keep "succeeding" but stop delivering
+             results for minutes/hours, with no exception ever thrown) can be cleared by killing
+             and restarting just this process — see BleHardwareService's own doc — without
+             touching the main process's UI or any other in-progress screen. Bound only, never
+             started independently; android:process is what actually gives it a separate PID, so
+             BluetoothManager/BluetoothAdapter state here is entirely independent of the main
+             process's. Same connectedDevice justification as PeripheralSyncService above. -->
+        <service
+            android:name=".data.ble.BleHardwareService"
+            android:exported="false"
+            android:process=":ble"
+            android:foregroundServiceType="connectedDevice" />
+
         <!-- Android 14+ (API 34+) requires every foreground service to declare a type and, for
              restricted types, a justification for Play Console review. Justification: this
              service runs a small local HTTP server (TODO.md's own "Mule mode tweak") so the

@@ -193,7 +193,7 @@ fun CloseModeScreen(
                         )
                     }
                 } else {
-                    items(uiState.nearbyBeacons, key = { it.advertisement.identifier }) { beacon ->
+                    items(uiState.nearbyBeacons, key = { it.advertisement.address }) { beacon ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
