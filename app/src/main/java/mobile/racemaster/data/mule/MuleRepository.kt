@@ -168,6 +168,10 @@ class MuleRepository(
         onAckFailure: suspend (String) -> Unit = {},
         // Same idea as onAckFailure, for the progress-delivery write.
         onProgressDeliveryFailure: suspend (String) -> Unit = {},
+        // Forwarded to MulePullClient.readDeviceInfo — see its own doc.
+        freshAdvertisement: suspend () -> AdvertisementDto? = { null },
+        // Forwarded to MulePullClient.readDeviceInfo — see its own doc.
+        onDialed: (AdvertisementDto) -> Unit = {},
     ): DeviceInfo {
         val sinkConfirmedOrigins = if (sourceDeviceId != null && sourceRaceLabel != null) {
             val lineNumbers = pulledRecordDao.getUnrelayedSinkConfirmedLineNumbersForSource(sourceDeviceId, sourceRaceLabel)
@@ -176,7 +180,7 @@ class MuleRepository(
             emptyList()
         }
         if (sinkConfirmedOrigins.isEmpty() && progressToDeliver == null) {
-            val info = pullClient.readDeviceInfo(advertisement)
+            val info = pullClient.readDeviceInfo(advertisement, freshAdvertisement = freshAdvertisement, onDialed = onDialed)
             // See BluetoothStateRepository.recordPolled's own doc — this device acting as the
             // central here is the other half of the "any successful BT transaction" signal that
             // function's one other call site (PeripheralSyncService, the peripheral/served side)
@@ -201,6 +205,8 @@ class MuleRepository(
             },
             onAckFailure = onAckFailure,
             onProgressDeliveryFailure = onProgressDeliveryFailure,
+            freshAdvertisement = freshAdvertisement,
+            onDialed = onDialed,
         )
         bluetoothStateRepository.recordPolled()
         return info
@@ -394,6 +400,7 @@ class MuleRepository(
         myLastCountStatusLineNumber: Long,
         sinceByOrigin: Map<String, Long> = emptyMap(),
         sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
+        mySyncedSinceMillis: Long = 0,
         myRecordsSince: suspend (sinceLineNumber: Long, since: PeerSince) -> List<SyncRecord>,
         onPeerRecordsReceived: suspend (List<SyncRecord>) -> Unit,
     ) {
@@ -401,7 +408,7 @@ class MuleRepository(
         val myDeviceName = settingsRepository.getOrCreateDeviceName()
         pullClient.exchangePeerData(
             advertisement, myDeviceId, myDeviceName, countStatusOnly, expectPeerPullData,
-            myLastLineNumber, myLastCountStatusLineNumber, sinceByOrigin, sinceCountStatusByOrigin,
+            myLastLineNumber, myLastCountStatusLineNumber, sinceByOrigin, sinceCountStatusByOrigin, mySyncedSinceMillis,
             myRecordsSince = myRecordsSince, onPeerRecordsReceived = onPeerRecordsReceived,
         )
     }

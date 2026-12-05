@@ -31,6 +31,11 @@ oneway interface IBleHardwareCommands {
     void connect(long requestId, String address);
     void disconnect(long requestId, String address);
     void cancelConnection(long requestId, String address);
+    // The main process gave up on connect(connectRequestId) — timed out or cancelled — before (or
+    // just as) it got the result. Cancels the connect if it's still running, or ends the
+    // connection it already made, so the connect gates it holds are always given back. See
+    // ConnectLease's own doc for the leak this closes.
+    void abandonConnect(long connectRequestId);
     void readCharacteristic(long requestId, String address, in ParcelUuid characteristicUuid);
     void writeCharacteristic(long requestId, String address, in ParcelUuid characteristicUuid,
             in byte[] value, int writeType);

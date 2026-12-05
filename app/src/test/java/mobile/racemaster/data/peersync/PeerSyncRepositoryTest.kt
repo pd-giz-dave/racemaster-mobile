@@ -19,9 +19,27 @@ import org.junit.Test
 private class FakePeerSeenRecordDao : PeerSeenRecordDao {
     private val rows = mutableListOf<PeerSeenRecordEntity>()
 
+    private var nextId = 1L
+
     override suspend fun insertAll(rows: List<PeerSeenRecordEntity>) {
-        this.rows += rows
+        this.rows += rows.map { it.copy(id = nextId++) }
     }
+
+    override suspend fun findId(raceGroupId: String, mode: HistoryMode, originDeviceId: String, lineNumber: Long): Long? =
+        rows.firstOrNull {
+            it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId && it.lineNumber == lineNumber
+        }?.id
+
+    override suspend fun raiseSyncedAt(id: Long, syncedAtMillis: Long) {
+        val index = rows.indexOfFirst { it.id == id }
+        if (index >= 0 && (rows[index].syncedAtMillis ?: Long.MIN_VALUE) < syncedAtMillis) {
+            rows[index] = rows[index].copy(syncedAtMillis = syncedAtMillis)
+        }
+    }
+
+    override suspend fun getMaxSyncedAtMillisInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long? =
+        rows.filter { it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId }
+            .mapNotNull { it.syncedAtMillis }.maxOrNull()
 
     override suspend fun getLastMergedLineNumber(originDeviceId: String): Long? =
         rows.filter { it.originDeviceId == originDeviceId }.maxOfOrNull { it.lineNumber }
@@ -98,10 +116,61 @@ class PeerSyncRepositoryTest {
         splitNumber: Int? = null,
         originDeviceId: String? = null,
         originDeviceName: String? = null,
+        syncedAtMillis: Long? = null,
     ) = SyncRecord(
         action = action, bibNumber = bibNumber, splitTime = null, splitNumber = splitNumber, lineNumber = lineNumber, note = note,
         timestampMillis = timestampMillis, originDeviceId = originDeviceId, originDeviceName = originDeviceName,
+        syncedAtMillis = syncedAtMillis,
     )
+
+    // Sync-state refresh — a row merged while unsynced must turn green here once its origin
+    // confirms it (bib 801's un-eject stayed orange on the pair phone indefinitely).
+
+    private suspend fun mergeFromA(vararg records: SyncRecord) = repository.mergeRecords(
+        raceGroupId = "group-1", mode = HistoryMode.COUNT, senderDeviceId = "device-a", senderDeviceName = "brave-reef",
+        ownDeviceId = "this-device", records = records.toList(),
+    )
+
+    @Test
+    fun aReReportedLineRaisesTheExistingRowsSyncTimeInsteadOfDuplicatingIt() = runTest {
+        mergeFromA(syncRecord("CountUnejected", 801, 1797L, "beacon=1", 1_000L))
+        mergeFromA(syncRecord("CountUnejected", 801, 1797L, "beacon=1", 1_000L, syncedAtMillis = 5_000L))
+        val rows = repository.observeGroup("group-1", HistoryMode.COUNT).first()
+        assertEquals(1, rows.size)
+        assertEquals(5_000L, rows.single().syncedAtMillis)
+    }
+
+    @Test
+    fun aReReportedLineNeverMovesTheSyncTimeBackwardsOrClearsIt() = runTest {
+        mergeFromA(syncRecord("CountUnejected", 801, 1797L, "beacon=1", 1_000L, syncedAtMillis = 5_000L))
+        mergeFromA(syncRecord("CountUnejected", 801, 1797L, "beacon=1", 1_000L, syncedAtMillis = 3_000L))
+        mergeFromA(syncRecord("CountUnejected", 801, 1797L, "beacon=1", 1_000L, syncedAtMillis = null))
+        assertEquals(5_000L, repository.observeGroup("group-1", HistoryMode.COUNT).first().single().syncedAtMillis)
+    }
+
+    @Test
+    fun theSameLineTwiceInOneBatchIsStoredOnceWithTheLatestSyncTime() = runTest {
+        mergeFromA(
+            syncRecord("CountSeen", 802, 10L, "beacon=2 seen=1 of=5", 1_000L),
+            syncRecord("CountSeen", 802, 10L, "beacon=2 seen=1 of=5", 1_000L, syncedAtMillis = 4_000L),
+        )
+        val rows = repository.observeGroup("group-1", HistoryMode.COUNT).first()
+        assertEquals(1, rows.size)
+        assertEquals(4_000L, rows.single().syncedAtMillis)
+    }
+
+    @Test
+    fun maxSyncedAtMillisIsZeroWhenNothingIsSyncedAndOtherwiseTheLatestForThatOriginOnly() = runTest {
+        assertEquals(0L, repository.maxSyncedAtMillis("group-1", HistoryMode.COUNT, "device-a"))
+        mergeFromA(
+            syncRecord("CountSeen", 801, 1L, "beacon=1 seen=1 of=5", 1_000L, syncedAtMillis = 2_000L),
+            syncRecord("CountSeen", 802, 2L, "beacon=2 seen=2 of=5", 1_100L, syncedAtMillis = 7_000L),
+            syncRecord("CountSeen", 803, 3L, "beacon=3 seen=3 of=5", 1_200L),
+            syncRecord("CountSeen", 804, 4L, "beacon=4 seen=4 of=5", 1_300L, syncedAtMillis = 9_000L, originDeviceId = "device-b", originDeviceName = "calm-fox"),
+        )
+        assertEquals(7_000L, repository.maxSyncedAtMillis("group-1", HistoryMode.COUNT, "device-a"))
+        assertEquals(9_000L, repository.maxSyncedAtMillis("group-1", HistoryMode.COUNT, "device-b"))
+    }
 
     @Test
     fun groupKeyIgnoresLocationForNonBibsModes() {

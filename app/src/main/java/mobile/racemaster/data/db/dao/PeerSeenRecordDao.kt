@@ -35,6 +35,26 @@ interface PeerSeenRecordDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(rows: List<PeerSeenRecordEntity>)
 
+    // The row already holding this origin's line in this group, if any — mergeRecords' own
+    // re-report check (a row is now updated in place instead of inserted a second time; see
+    // PeerSyncRepository.mergeRecords' own doc).
+    @Query(
+        "SELECT id FROM peer_seen_records " +
+            "WHERE raceGroupId = :raceGroupId AND mode = :mode AND originDeviceId = :originDeviceId AND lineNumber = :lineNumber LIMIT 1",
+    )
+    suspend fun findId(raceGroupId: String, mode: HistoryMode, originDeviceId: String, lineNumber: Long): Long?
+
+    // Only ever moves a row's sync time forward (or sets it where there was none).
+    @Query("UPDATE peer_seen_records SET syncedAtMillis = :syncedAtMillis WHERE id = :id AND (syncedAtMillis IS NULL OR syncedAtMillis < :syncedAtMillis)")
+    suspend fun raiseSyncedAt(id: Long, syncedAtMillis: Long)
+
+    // The latest sync time held for this origin's rows — PeerHello.syncedSinceMillis' value.
+    @Query(
+        "SELECT MAX(syncedAtMillis) FROM peer_seen_records " +
+            "WHERE raceGroupId = :raceGroupId AND mode = :mode AND originDeviceId = :originDeviceId",
+    )
+    suspend fun getMaxSyncedAtMillisInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long?
+
     // The highest lineNumber already merged for this specific origin — the resume cursor
     // PeerSyncRepository compares a freshly-pulled peer's own lastLineNumber against, the exact
     // same delta-sync shape MuleRepository.lastPulledLineNumber already uses for the ordinary

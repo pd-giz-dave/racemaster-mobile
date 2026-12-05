@@ -202,6 +202,7 @@ class MuleSyncEngine(
     private val closeModeRepository: CloseModeRepository,
     private val settingsRepository: SettingsRepository,
     private val progressRepository: ProgressRepository,
+    private val bleConnectionLog: BleConnectionLog,
 ) {
     // A background engine that talks to arbitrary other phones over BLE regardless of what
     // screen (if any) is currently showing must never let a stray uncaught exception take
@@ -503,6 +504,21 @@ class MuleSyncEngine(
                             (decoded != null && matchesShortDeviceId(existing, decoded.shortDeviceId))
                     }?.key
                     if (existingKey != null) {
+                        // Diagnostic: a *resolved* phone re-sighted under a different address is a
+                        // random-address rotation (see matchesShortDeviceId's own doc) — logged so
+                        // a connection log shows how often each phone's address changes, i.e.
+                        // whether the "new address on nearly every visit" pattern in the connect
+                        // log (each one paying a ~3s first-contact connect) is rotation or not.
+                        // Only on an actual change, and only for a known deviceId, so it's rare
+                        // enough to leave on.
+                        val tracked = discoveredFlow.value.getValue(existingKey)
+                        if (tracked.deviceId != null && tracked.requiredAdvertisement.address != address) {
+                            bleConnectionLog.log(
+                                "scan",
+                                "address rotated: ${tracked.deviceName.ifBlank { tracked.deviceId }} " +
+                                    "${tracked.requiredAdvertisement.address} -> $address",
+                            )
+                        }
                         // Already tracked — still refresh the stored advertisement itself
                         // (a fresh scan callback can carry an updated scan-response payload,
                         // e.g. this peer's lastLineNumber has since advanced) so shouldConnect
@@ -748,6 +764,7 @@ class MuleSyncEngine(
             muleRepository.readDeviceInfo(
                 device.requiredAdvertisement,
                 progressToDeliver = heldProgress?.toPayload(), progressRaceLabel = heldProgress?.raceLabel,
+                freshAdvertisement = { discoveredFlow.value[key]?.advertisement },
             )
         }
             .recordingAttempt(peerLabel)
@@ -846,7 +863,11 @@ class MuleSyncEngine(
         val now = System.currentTimeMillis()
         val merged = base.copy(
             deviceKey = newKey,
-            advertisement = device.advertisement,
+            // The stored entry's advertisement, not [device]'s: [device] is the snapshot this
+            // visit started from, and the scan may have stored a rotated address since — see
+            // pullAllVisibleDevices' own matching note. Writing the snapshot back here used to
+            // clobber it, so the *next* visit dialed the dead address again.
+            advertisement = (current[oldKey] ?: current[newKey])?.advertisement ?: device.advertisement,
             deviceId = newKey,
             deviceName = info.deviceName,
             raceLabel = info.raceLabel,
@@ -901,12 +922,15 @@ class MuleSyncEngine(
             discoveredFlow.value = discoveredFlow.value - key
             return
         }
-        val failures = device.consecutiveFailures + 1
+        // Built from the stored entry (see mergeDeviceInfo's note) so a failed visit doesn't
+        // overwrite a fresher advertisement the scan stored while it was in flight.
+        val stored = discoveredFlow.value[key] ?: device
+        val failures = stored.consecutiveFailures + 1
         discoveredFlow.value = discoveredFlow.value + (
-            key to device.copy(
+            key to stored.copy(
                 consecutiveFailures = failures,
                 unreachable = failures >= UNREACHABLE_FAILURE_THRESHOLD,
-                lastFailureReason = cause?.let(::describeConnectFailure) ?: device.lastFailureReason,
+                lastFailureReason = cause?.let(::describeConnectFailure) ?: stored.lastFailureReason,
             )
         )
     }
@@ -1034,7 +1058,15 @@ class MuleSyncEngine(
         // this tick has its rows replaced with what it reports right now.
         val relayRows = relayFlow.value.filterValues { it.relayedViaDeviceKey in discoveredFlow.value.keys }.toMutableMap()
         val now = System.currentTimeMillis()
-        for ((key, device) in discoveredFlow.value.toList()) {
+        for ((key, snapshotDevice) in discoveredFlow.value.toList()) {
+            // Re-read the stored entry here rather than trusting the tick-start snapshot: earlier
+            // devices in this same tick can take many seconds each (a connect plus settle delays),
+            // and in that time startScan may have stored a newer advertisement for this one — a
+            // phone's random address rotates (typically on every disconnect), after which the
+            // snapshot's address no longer exists and dialing it fails after ~5s with
+            // "Disconnect detected", three times per attempt. Confirmed in a field connection log:
+            // "address rotated: mighty-bunting 42:56… -> 7E:02…" followed by dials to 42:56… again.
+            val device = discoveredFlow.value[key] ?: snapshotDevice
             val decoded = muleRepository.decodeAdvertisedIdentity(device.requiredAdvertisement)
             // Cheap (a local DAO query, no BLE op) — checked ahead of shouldConnect so a
             // pending confirmation can force a reconnect on its own, rather than only ever
@@ -1078,6 +1110,9 @@ class MuleSyncEngine(
                 // CONNECT_TIMEOUT), even though this read's own connect kept succeeding fast and
                 // reliably moments earlier. A genuine sink confirmation must reach the operator
                 // watching that source regardless of which specific connection carried it.
+                // Where readDeviceInfo really connected (see its onDialed doc): every follow-up dial below
+                // goes there, not to a snapshot address the peer may have already abandoned.
+                var dialed = device.requiredAdvertisement
                 val periodicResult = runCatching {
                     muleRepository.readDeviceInfo(
                         device.requiredAdvertisement, device.deviceId, device.raceLabel,
@@ -1095,6 +1130,8 @@ class MuleSyncEngine(
                         onAckFailure = { reason -> tickFailure = "Confirmation relay to $peerLabel failed: $reason" },
                         // Same reasoning, for a still-broken progress relay.
                         onProgressDeliveryFailure = { reason -> tickFailure = "Progress relay to $peerLabel failed: $reason" },
+                        freshAdvertisement = { discoveredFlow.value[key]?.advertisement },
+                        onDialed = { dialed = it },
                     )
                 }
                     .recordingAttempt(peerLabel)
@@ -1111,14 +1148,14 @@ class MuleSyncEngine(
                 val raceLikelyReset = freshInfo.lastLineNumber < since
                 val effectiveSince = effectiveSince(freshInfo.lastLineNumber, since)
                 mergeDeviceInfo(key, device, freshInfo, effectiveSince)
-                deliverTargetedProgressIfPending(device.requiredAdvertisement, freshInfo.deviceId, peerLabel)
-                deliverAnnouncedRacesIfAny(device.requiredAdvertisement, peerLabel)
+                deliverTargetedProgressIfPending(dialed, freshInfo.deviceId, peerLabel)
+                deliverAnnouncedRacesIfAny(dialed, peerLabel)
                 val hasNewData = freshInfo.lastLineNumber - effectiveSince > 0
                 Log.d(TAG, "pull decision: key=$key deviceId=${freshInfo.deviceId} lastLineNumber=${freshInfo.lastLineNumber} since=$effectiveSince raceLikelyReset=$raceLikelyReset hasNewData=$hasNewData")
                 if (hasNewData) {
                     val result = runCatching {
                         muleRepository.pullFrom(
-                            device.requiredAdvertisement,
+                            dialed,
                             freshInfo.raceLabel,
                             freshInfo.deviceId,
                             freshInfo.deviceName,
@@ -1131,8 +1168,9 @@ class MuleSyncEngine(
                         // the next periodic refresh, up to AUTO_SYNC_INTERVAL later.
                         runCatching {
                             muleRepository.readDeviceInfo(
-                                device.requiredAdvertisement,
+                                dialed,
                                 progressToDeliver = heldProgress?.toPayload(), progressRaceLabel = heldProgress?.raceLabel,
+                                freshAdvertisement = { discoveredFlow.value[key]?.advertisement },
                             )
                         }
                             .recordingAttempt(peerLabel)
@@ -1148,7 +1186,7 @@ class MuleSyncEngine(
                 // Only bothered with when that count says there's something to fetch, so a leaf
                 // Time/Bibs/CP phone (always relayCount == 0) never pays this extra round trip.
                 val relayEntries = if (freshInfo.relayCount > 0) {
-                    runCatching { muleRepository.pullRelayManifest(device.requiredAdvertisement) }
+                    runCatching { muleRepository.pullRelayManifest(dialed) }
                         .recordingAttempt(peerLabel)
                         .getOrElse { emptyList() }
                 } else {
@@ -1165,7 +1203,7 @@ class MuleSyncEngine(
                 // ever cache a targeted entry addressed to this device's own id under this path;
                 // case-1 direct delivery just above already covers that).
                 for (entry in relayEntries) {
-                    deliverTargetedProgressIfPending(device.requiredAdvertisement, entry.originDeviceId, peerLabel)
+                    deliverTargetedProgressIfPending(dialed, entry.originDeviceId, peerLabel)
                 }
 
                 for (entry in relevantRelayEntries(myDeviceId, relayEntries)) {
@@ -1187,7 +1225,7 @@ class MuleSyncEngine(
                     if (entry.lastLineNumber - effectiveRelaySince <= 0 && !relayHasPendingConfirmation) continue
                     val relayResult = runCatching {
                         muleRepository.pullFrom(
-                            device.requiredAdvertisement,
+                            dialed,
                             sourceRaceLabel = entry.originRaceLabel,
                             sourceDeviceId = entry.originDeviceId,
                             sourceDeviceName = entry.originDeviceName,
@@ -1411,7 +1449,23 @@ internal fun describeConnectFailure(cause: Throwable): String = when (cause) {
     is GattStatusException -> "GATT error ${cause.status}"
     is NotConnectedException -> "disconnected"
     is GattRequestRejectedException -> "rejected"
-    else -> cause::class.simpleName ?: "unknown error"
+    // A failure reported by the BLE subprocess reaches here as a bare IllegalStateException carrying
+    // only the subprocess's own error text (MulePullClient.connectTo), so the class name says nothing
+    // — "IllegalStateException" is what the Mule list showed for every one of these. Classified by
+    // message instead.
+    else -> describeSubprocessFailureMessage(cause.message) ?: cause::class.simpleName ?: "unknown error"
+}
+
+/** Short reason for a connect failure the BLE subprocess reported as text, or null if unrecognised.
+ *  "Disconnect detected" is what Kable raises when the link drops during connect — in practice a dial
+ *  to an address the peer has already rotated away from (count phones change their random address
+ *  about every 40s, so a stale one is dead within moments). */
+internal fun describeSubprocessFailureMessage(message: String?): String? = when {
+    message == null -> null
+    "Disconnect detected" in message -> "disconnected (address may be stale)"
+    "subprocess not bound" in message -> "Bluetooth service restarting"
+    "Timed out waiting" in message -> "timeout"
+    else -> null
 }
 
 /**

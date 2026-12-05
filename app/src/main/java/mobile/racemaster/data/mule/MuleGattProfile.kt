@@ -786,6 +786,16 @@ data class PeerHello(
     // field existed).
     val sinceByOrigin: Map<String, Long> = emptyMap(),
     val sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
+    // The latest SyncRecord.syncedAtMillis this device already holds for any row that originated
+    // on the peripheral ([PeerSyncRepository.maxSyncedAtMillis]) — 0 if it holds none. The cursor
+    // above only ever says which *lines* this device has, and a row is merged once, at whatever
+    // sync state it was in then; a line that reaches the server afterwards would otherwise stay
+    // "unsynced" on this device forever (confirmed live: bib 801's un-eject was green on its
+    // author but orange on its pair, indefinitely). The peripheral also returns any of its own
+    // count-status rows confirmed synced after this, whatever their line number — see
+    // [countStatusEventsFrom]. Defaulted 0 so an older build's hello still decodes (and, being 0,
+    // just gets every confirmed row once).
+    val syncedSinceMillis: Long = 0,
 )
 
 /** The peripheral's reply to a [PeerHello], read from [MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID]
@@ -805,6 +815,10 @@ data class PeerSince(
     // peripheral hasn't directly talked to yet, not just its own directly-authored ones.
     val sinceByOrigin: Map<String, Long> = emptyMap(),
     val sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
+    // [PeerHello.syncedSinceMillis]'s mirror image: the latest syncedAtMillis the peripheral holds
+    // for any row that originated on the dialing side, so the dialing side's own push can include
+    // its rows confirmed synced since, not only its newly-recorded ones.
+    val syncedSinceMillis: Long = 0,
 )
 
 /** Written to [MuleGattProfile.PEER_RESEND_CHARACTERISTIC_UUID] by the dialing side once

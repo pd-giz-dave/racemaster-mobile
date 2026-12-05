@@ -668,6 +668,9 @@ class PeerSyncEngine(
     private suspend fun ownShortDeviceId(): Long =
         cachedOwnShortDeviceId ?: MuleGattProfile.shortDeviceId(settingsRepository.getOrCreateDeviceId()).also { cachedOwnShortDeviceId = it }
 
+    // The address each peer was last successfully connected to — see startPullLoop's peer selection.
+    private val lastDialedAddressByPeer = java.util.concurrent.ConcurrentHashMap<Long, String>()
+
     private fun startPullLoop() {
         engineScope.launch {
             while (isActive) {
@@ -683,9 +686,18 @@ class PeerSyncEngine(
                 // pair TODO.md's "restrict peers to 2" actually means (see ownPickFlow's own
                 // doc) — so there is at most one peer to consider here now, not a list.
                 val partnerId = confirmedPartnerIdFlow.value ?: continue
-                val peer = nearbyPeersFlow.value.values.firstOrNull {
-                    peerGroupDetector.groupKeyOf(it.decoded) == groupKey && it.decoded.shortDeviceId == partnerId
-                } ?: continue
+                // nearbyPeersFlow is keyed by BLE address, so a peer that rotated its address has an
+                // entry per address it's used. Start from the one this engine last connected to, not
+                // the most recently SCANNED: the peer re-advertises under a new address after every
+                // connection, yet our link to the old one is still held and reuses in ~3ms, where the
+                // newest address costs a fresh ~3s connect every cycle (confirmed live). The connect
+                // layer already moves off that address by itself once it's gone stale or just failed
+                // (MulePullClient.isSpent), so this only needs to hand it the right starting point —
+                // falling back to the most recently seen when there is no usable last-dialed one.
+                val candidates = nearbyPeersFlow.value.values
+                    .filter { peerGroupDetector.groupKeyOf(it.decoded) == groupKey && it.decoded.shortDeviceId == partnerId }
+                val peer = lastDialedAddressByPeer[partnerId]?.let { last -> candidates.firstOrNull { it.advertisement.address == last } }
+                    ?: candidates.maxByOrNull { it.lastSeenAtMillis } ?: continue
                 // Part 2: central/peripheral role negotiation — this device only ever dials its
                 // confirmed partner if it's central for it (lower shortDeviceId wins), eliminating
                 // the mutual-dial collision this engine's whole backoff mechanism below was
@@ -709,7 +721,21 @@ class PeerSyncEngine(
     }
 
     private suspend fun pullFromPeerIfNeeded(peer: NearbyPeer, groupKey: String, mode: HistoryMode, raceId: Long, raceStartedAtMillis: Long?) {
-        val info = runCatching { muleRepository.readDeviceInfo(peer.advertisement) }
+        // The address readDeviceInfo actually connected to — see its onDialed doc. The exchange
+        // below must dial this one, not peer.advertisement, which may be an address the peer has
+        // since abandoned.
+        var dialed = peer.advertisement
+        val info = runCatching { muleRepository.readDeviceInfo(
+            peer.advertisement,
+            onDialed = { dialed = it },
+            // nearbyPeersFlow is keyed by BLE address, so a rotated address shows up as a second
+            // entry for the same peer — a retry should dial whichever was seen most recently.
+            freshAdvertisement = {
+                nearbyPeersFlow.value.values
+                    .filter { it.decoded.shortDeviceId == peer.decoded.shortDeviceId }
+                    .maxByOrNull { it.lastSeenAtMillis }?.advertisement
+            },
+        ) }
             .onFailure { e ->
                 Log.w(TAG, "peer-sync readDeviceInfo failed", e)
                 // Confirmed in the field, 1:1 against real two/three-phone sessions: Android's
@@ -744,6 +770,7 @@ class PeerSyncEngine(
                 )
             }
             .getOrNull() ?: return
+        lastDialedAddressByPeer[peer.decoded.shortDeviceId] = dialed.address
         // A successful connect resets this peer's backoff — exponential backoff only makes sense
         // relative to a *run* of consecutive failures; carrying a doubled window over into an
         // otherwise-healthy link would just add needless latency to every future pull.
@@ -788,6 +815,9 @@ class PeerSyncEngine(
         val ownDeviceId = settingsRepository.getOrCreateDeviceId()
         val sinceByOrigin = peerSyncRepository.knownOriginCursors(groupKey, mode, info.deviceId, countStatusOnly = false)
         val sinceCountStatusByOrigin = peerSyncRepository.knownOriginCursors(groupKey, mode, info.deviceId, countStatusOnly = true)
+        // See PeerHello.syncedSinceMillis — what lets the peer refresh the sync state of rows we
+        // already hold from it, not just send new ones.
+        val mySyncedSinceMillis = peerSyncRepository.maxSyncedAtMillis(groupKey, mode, info.deviceId)
         // Behind the Bluetooth logging toggle, same as pairingOutcomeFlow's own new trace line
         // above — pins down exactly what cursor comparison this device made, so a successful but
         // no-op exchange is distinguishable from one that never ran at all (exchangePeerData's
@@ -803,16 +833,18 @@ class PeerSyncEngine(
         var peerRecordsCount = -1
         runCatching {
             muleRepository.exchangePeerData(
-                peer.advertisement,
+                dialed,
                 countStatusOnly = countStatusOnly,
                 expectPeerPullData = expectPeerPullData,
                 myLastLineNumber = myLastLineNumber,
                 myLastCountStatusLineNumber = myLastCountStatusLineNumber,
                 sinceByOrigin = sinceByOrigin,
                 sinceCountStatusByOrigin = sinceCountStatusByOrigin,
+                mySyncedSinceMillis = mySyncedSinceMillis,
                 myRecordsSince = { since, peerSince ->
                     val localRecords = if (countStatusOnly) {
-                        countModeRepository.countStatusEventsSince(raceId, since, maxRecords = null).map { it.toSyncRecord(raceStartedAtMillis) }
+                        countModeRepository.countStatusEventsSince(raceId, since, maxRecords = null, syncedSinceMillis = peerSince.syncedSinceMillis)
+                            .map { it.toSyncRecord(raceStartedAtMillis) }
                     } else {
                         raceRepository.getHistorySinceLineNumber(raceId, since).map { it.toSyncRecord(raceStartedAtMillis) }
                     }

@@ -8,6 +8,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelUuid
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.channels.awaitClose
@@ -150,7 +151,11 @@ class BleSubprocessConnection(private val context: Context) {
             pendingNotifyChunks.remove(requestId)?.complete(NotifyChunksResult(chunksSent, stalled))
         }
         override fun onAdvertisingSuccess(requestId: Long) {
-            advertisingEvents.tryEmit(AdvertisingEvent.Success(requestId))
+            // See identityUpdateRequestIds. Everything up to and including requestId is consumed:
+            // several updates can coalesce into the one outcome reported against the latest id.
+            val wasIdentityUpdate = identityUpdateRequestIds.contains(requestId)
+            identityUpdateRequestIds.removeIf { it <= requestId }
+            advertisingEvents.tryEmit(AdvertisingEvent.Success(requestId, identityUpdate = wasIdentityUpdate))
         }
         override fun onAdvertisingFailure(requestId: Long, reason: String?) {
             advertisingEvents.tryEmit(AdvertisingEvent.Failure(requestId, reason ?: "unknown"))
@@ -292,8 +297,17 @@ class BleSubprocessConnection(private val context: Context) {
      *  exactly like PeripheralSyncService's former `txChannel.trySend(TxCommand.IdentityChanged)`
      *  call sites did. */
     fun updateAdvertisedIdentity(primary: AdvertiseData, scanResponse: AdvertiseData?) {
-        commands?.updateAdvertisedIdentity(requestIdGenerator.incrementAndGet(), primary, scanResponse)
+        val requestId = requestIdGenerator.incrementAndGet()
+        identityUpdateRequestIds.add(requestId)
+        commands?.updateAdvertisedIdentity(requestId, primary, scanResponse)
     }
+
+    // Request ids of updateAdvertisedIdentity calls whose outcome hasn't been reported yet, so the
+    // matching AdvertisingEvent.Success can say it was an in-place identity update (the advertising
+    // set kept running, same address) rather than a start — both arrive through the same AIDL
+    // callback, and "[advertise] started" every 60s used to read as a restart that rotates the
+    // BLE address, which it isn't (see BleHardwareService.doRefreshAdvertisedIdentity).
+    private val identityUpdateRequestIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** See AdvertisingRefreshCoalescer.onSuppressionChanged's own doc for what this actually
      *  gates — now applied inside BleHardwareService's own coalescer instead of
@@ -369,6 +383,13 @@ class BleSubprocessConnection(private val context: Context) {
         commandsSnapshot.connect(requestId, address)
         return try {
             deferred.await()
+        } catch (e: CancellationException) {
+            // The caller gave up (a timeout, or its own cancellation) — oneway and non-blocking, so
+            // safe to send from here. Without it the subprocess would go on to take the connect
+            // gates for a request nobody is waiting on and never give them back; see
+            // BleHardwareService's ConnectLease doc.
+            runCatching { commandsSnapshot.abandonConnect(requestId) }
+            throw e
         } finally {
             pendingConnects.remove(requestId)
         }
@@ -587,7 +608,10 @@ data class MtuChangeEvent(val address: String, val mtu: Int)
  *  startPeripheralActorLoop doc) only ever produce one of these, correlated to the most recent
  *  one. */
 sealed interface AdvertisingEvent {
-    data class Success(val requestId: Long) : AdvertisingEvent
+    /** [identityUpdate] is true when this reports an [BleSubprocessConnection.updateAdvertisedIdentity]
+     *  request — the running advertising set's data was swapped in place — and false when it
+     *  reports the advertiser actually starting (or restarting). */
+    data class Success(val requestId: Long, val identityUpdate: Boolean = false) : AdvertisingEvent
 
     /** [reason] is [BleSubprocessConnection.ADVERTISE_FAILED_DATA_TOO_LARGE_REASON] for that one
      *  specific, retryable failure, or a free-text "status=$code"/timeout description otherwise. */

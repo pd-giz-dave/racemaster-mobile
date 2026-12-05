@@ -6,6 +6,8 @@ import mobile.racemaster.data.db.dao.PeerOriginSummary
 import mobile.racemaster.data.db.dao.PeerSeenRecordDao
 import mobile.racemaster.data.db.entity.HistoryMode
 import mobile.racemaster.data.db.entity.PeerSeenRecordEntity
+import mobile.racemaster.data.mule.PeerHello
+import mobile.racemaster.data.mule.PeerSince
 import mobile.racemaster.data.mule.SyncRecord
 
 /**
@@ -67,8 +69,12 @@ class PeerSyncRepository(
      *  out of `note` (see [mobile.racemaster.data.repository.CountModeRepository.parseBeaconCount],
      *  which does the same for purely local rows — SyncRecord has no dedicated beaconNumber field
      *  of its own) once here, at merge time, rather than leaving every later query to re-parse it.
-     *  Insert-only, no dedup at write time (see [PeerSeenRecordDao.insertAll]'s own doc for why
-     *  that's safe to defer to read time). */
+     *  A line this device already holds (same group/mode/origin/lineNumber) is not inserted again:
+     *  if the re-reported copy carries a later [SyncRecord.syncedAtMillis] the existing row's own
+     *  is raised to it instead. That's how a row merged while still unsynced later turns green here
+     *  — see [PeerHello.syncedSinceMillis] for what makes the sender re-report it. (Re-reports used
+     *  to be inserted as harmless duplicates; the union views still collapse by real-world key, so
+     *  rows written before this change are unaffected.) */
     suspend fun mergeRecords(
         raceGroupId: String,
         mode: HistoryMode,
@@ -98,8 +104,26 @@ class PeerSyncRepository(
             )
         }
         if (rows.isEmpty()) return
-        peerSeenRecordDao.insertAll(rows)
+        // One copy per line within the batch itself, keeping whichever carries the latest sync time
+        // (the same line can arrive both as a "new" record and as a sync refresh, or via relay too).
+        val perLine = rows.groupBy { Triple(it.originDeviceId, it.lineNumber, it.mode) }
+            .map { (_, copies) -> copies.maxByOrNull { it.syncedAtMillis ?: Long.MIN_VALUE }!! }
+        val toInsert = mutableListOf<PeerSeenRecordEntity>()
+        for (row in perLine) {
+            val existingId = peerSeenRecordDao.findId(row.raceGroupId, row.mode, row.originDeviceId, row.lineNumber)
+            if (existingId == null) {
+                toInsert += row
+            } else if (row.syncedAtMillis != null) {
+                peerSeenRecordDao.raiseSyncedAt(existingId, row.syncedAtMillis)
+            }
+        }
+        if (toInsert.isNotEmpty()) peerSeenRecordDao.insertAll(toInsert)
     }
+
+    /** The latest sync time this device holds for [originDeviceId]'s rows in [raceGroupId]/[mode]
+     *  (0 if none) — what goes out as [PeerHello.syncedSinceMillis]/[PeerSince.syncedSinceMillis]. */
+    suspend fun maxSyncedAtMillis(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long =
+        peerSeenRecordDao.getMaxSyncedAtMillisInGroup(raceGroupId, mode, originDeviceId) ?: 0L
 
     /** Every origin this device could relay to [excludeOriginDeviceId] (always the device on the
      *  other end of whichever connection this is being computed for) within [raceGroupId]/[mode]

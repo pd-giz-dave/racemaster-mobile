@@ -317,6 +317,15 @@ class MuleSyncEngineTest {
         )
     }
 
+    @Test
+    fun aSubprocessReportedFailureIsDescribedByItsMessageNotItsClassName() {
+        assertEquals("disconnected (address may be stale)", describeConnectFailure(IllegalStateException("Disconnect detected")))
+        assertEquals("Bluetooth service restarting", describeConnectFailure(IllegalStateException("subprocess not bound")))
+        assertEquals("timeout", describeConnectFailure(IllegalStateException("Timed out waiting for 10000 ms")))
+        assertEquals("IllegalStateException", describeConnectFailure(IllegalStateException("something else")))
+        assertEquals("IllegalStateException", describeConnectFailure(IllegalStateException()))
+    }
+
     // describeConnectFailure — classifies a failed readDeviceInfo attempt into a short,
     // operator-facing label shown on the device's own Nearby-devices row (see
     // DiscoveredDevice.lastFailureReason), so a repeat field occurrence (TODO.md's "Sony phone

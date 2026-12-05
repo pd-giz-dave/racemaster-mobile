@@ -167,6 +167,33 @@ fun unionSeenBeacons(
     notYetReseenBeacons: Set<Int>,
 ): Set<Int> = (localSeenBeaconNumbers + peerSeenBeaconNumbers) - notYetReseenBeacons
 
+/** Whether a detected beacon should write a fresh local COUNT_SEEN row — [CountModeViewModel]'s
+ *  `commitDetection` gate. Two independent reasons to say no: the beacon is [status]-EJECTED (stays
+ *  excluded until explicitly let back in), or this device's own ledger already holds a COUNT_SEEN
+ *  row for it ([localSeenBeaconNumbers]).
+ *
+ *  That second reason must not apply to a beacon in [notYetReseenBeacons] (its latest eject, from
+ *  ANY device, is newer than its latest sighting). This device's own COUNT_SEEN row can outlive a
+ *  real eject: an eject by a peer never folds this device's own row out (an eject only folds the
+ *  ejecting device's own targeted row — see [HistoryAction.COUNT_EJECTED]'s own doc), and even a
+ *  local eject only folds the one COUNT_SEEN group it points at, so a beacon that was counted twice
+ *  keeps the other. [unionSeenBeacons] already corrects for that when deciding what to *display*
+ *  (the beacon shows under Not Seen), but this gate used the uncorrected local set — so after an
+ *  un-eject the beacon sat under Not Seen, physically in range, and was never counted again.
+ *  Confirmed live on the two Count phones with bib 801 / beacon 1: mighty-bunting's own stale
+ *  COUNT_SEEN (line 1718) predated humble-ibis's eject, and humble-ibis held two COUNT_SEEN rows for
+ *  it with its eject pointing at only one. Once the fresh row is written it is newer than the
+ *  eject, the beacon leaves [notYetReseenBeacons], and this returns false again — no repeats. */
+fun shouldRecordDetection(
+    beaconNumber: Int,
+    localSeenBeaconNumbers: Set<Int>,
+    notYetReseenBeacons: Set<Int>,
+    status: CountBeaconStatus?,
+): Boolean {
+    if (status == CountBeaconStatus.EJECTED) return false
+    return beaconNumber !in localSeenBeaconNumbers || beaconNumber in notYetReseenBeacons
+}
+
 /** Beacons whose most recent COUNT_EJECTED (local or peer) is newer than their most recent
  *  COUNT_SEEN (local or peer) — the question [unionSeenBeacons] actually needs answered, and
  *  deliberately NOT the same question [mergedStatusByBeacon]'s tri-state EJECTED/WAS_EJECTED/null
@@ -212,6 +239,39 @@ fun notYetReseenBeacons(localRows: List<HistoryLineEntity>, peerRows: List<PeerS
     }.keys
 }
 
+/** The "m" in the `seen=m of=n` note of the COUNT_SEEN row about to be written for [beaconNumber]:
+ *  how many *distinct* beacons are counted once that row exists. Computed from
+ *  [rawCurrentSegmentRows] (the UNFOLDED current segment — see [CountModeRepository.currentSegmentRaw])
+ *  rather than from a count of COUNT_SEEN rows, which is what overshot [n]:
+ *  - the same beacon can legitimately have several COUNT_SEEN rows (a re-sighting after an
+ *    un-eject, or two detections committed close together), and each was counted again;
+ *  - an eject only folds out the one row it targets, and an eject by a *peer* folds out none of this
+ *    device's rows, so a beacon that is currently ejected still contributed its stale row(s).
+ *  A beacon whose latest eject (this device's own rows, or [notYetReseenElsewhere] — the caller's
+ *  peer-aware set, see [notYetReseenBeacons]) is newer than its latest sighting is not counted,
+ *  exactly the rule [unionSeenBeacons] uses for what the screen shows; [beaconNumber] itself always
+ *  is. Seen by peers only does not count here: this is this device's own tally, as it always was. */
+fun countedBeaconTally(
+    rawCurrentSegmentRows: List<HistoryLineEntity>,
+    beaconNumber: Int,
+    notYetReseenElsewhere: Set<Int> = emptySet(),
+): Int = (countedBeacons(rawCurrentSegmentRows, notYetReseenElsewhere) + beaconNumber).size
+
+/** The distinct beacons this device's own rows currently count as seen — see [countedBeaconTally]
+ *  for the rule. Also [CountModeRepository.recordCount]'s own authoritative "already counted?"
+ *  check, made inside its transaction against the database itself: the view model's gate reads a
+ *  copy that trails the database by a flow emission, and a beacon advertises many times a second,
+ *  so a second detection routinely slipped through right after the first row was written and
+ *  recorded the same beacon again (confirmed live: bib 801 re-counted twice in one minute, notes
+ *  `seen=6 of=5` then `seen=7 of=5`; the earlier `seen=5`/`seen=8` pair was the same race). */
+fun countedBeacons(rawCurrentSegmentRows: List<HistoryLineEntity>, notYetReseenElsewhere: Set<Int> = emptySet()): Set<Int> {
+    val notYetReseen = notYetReseenBeacons(rawCurrentSegmentRows, emptyList()) + notYetReseenElsewhere
+    return rawCurrentSegmentRows
+        .filter { it.action == HistoryAction.COUNT_SEEN }
+        .mapNotNull { parseBeaconCount(it.note) }
+        .toSet() - notYetReseen
+}
+
 /** Count Mode peer-sync's own filtered view of [rawCurrentSegmentRows] — just the COUNT_SEEN/
  *  COUNT_EJECTED/COUNT_UNEJECTED rows a peer's "seen" union (see
  *  [mobile.racemaster.data.peersync.PeerSyncRepository.extractBeaconNumber]/
@@ -225,10 +285,19 @@ fun notYetReseenBeacons(localRows: List<HistoryLineEntity>, peerRows: List<PeerS
  *  wrapper supplying [rawCurrentSegmentRows] from [CountModeRepository.currentSegmentRaw].
  *  [sinceLineNumber]/[maxRecords] page the same way computeRecordsPayload's general path does —
  *  see PullRequest.maxRecords's own doc. */
-fun countStatusEventsFrom(rawCurrentSegmentRows: List<HistoryLineEntity>, sinceLineNumber: Long, maxRecords: Int?): List<HistoryLineEntity> {
+fun countStatusEventsFrom(
+    rawCurrentSegmentRows: List<HistoryLineEntity>,
+    sinceLineNumber: Long,
+    maxRecords: Int?,
+    // Peer-sync only (see PeerHello.syncedSinceMillis): also include rows at or below
+    // [sinceLineNumber] that were confirmed synced after this time, so the peer can bring its own
+    // copy's sync state up to date. Null (every other caller) leaves the query exactly as it was.
+    syncedSinceMillis: Long? = null,
+): List<HistoryLineEntity> {
     val relevant = rawCurrentSegmentRows.filter {
         (it.action == HistoryAction.COUNT_SEEN || it.action == HistoryAction.COUNT_EJECTED || it.action == HistoryAction.COUNT_UNEJECTED) &&
-            it.lineNumber > sinceLineNumber
+            (it.lineNumber > sinceLineNumber ||
+                (syncedSinceMillis != null && it.syncedAtMillis != null && it.syncedAtMillis > syncedSinceMillis))
     }.sortedBy { it.lineNumber }
     return if (maxRecords != null) relevant.take(maxRecords) else relevant
 }
@@ -315,12 +384,17 @@ class CountModeRepository(
         bibNumber: Int?,
         totalCount: Int,
         timestampMillis: Long = System.currentTimeMillis(),
+        // Beacons a peer's eject has left needing a re-sighting — see [countedBeaconTally]. The
+        // caller's own snapshot (this repository has no peer rows); empty when there are none.
+        notYetReseenBeacons: Set<Int> = emptySet(),
     ) {
         db.withTransaction {
             val race = raceDao.getById(raceId) ?: return@withTransaction
-            val alreadySeen = currentSegment(historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT))
-                .count { it.action == HistoryAction.COUNT_SEEN }
-            val seenCount = alreadySeen + 1
+            val raw = currentSegmentRaw(historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT))
+            // Authoritative duplicate guard — see [countedBeacons]. Not an error: the caller's own
+            // gate is only a cheap first filter and is allowed to be a moment stale.
+            if (beaconNumber in countedBeacons(raw, notYetReseenBeacons)) return@withTransaction
+            val seenCount = countedBeaconTally(raw, beaconNumber, notYetReseenBeacons)
             historyLineDao.insert(
                 HistoryLineEntity(
                     raceId = raceId,
@@ -525,8 +599,13 @@ class CountModeRepository(
      *  seen/ejected events, wasting BLE chunk budget on data no Count Mode reader ever consults).
      *  [sinceLineNumber]/[maxRecords] page the same way computeRecordsPayload's general path
      *  does — see PullRequest.maxRecords's own doc. */
-    suspend fun countStatusEventsSince(raceId: Long, sinceLineNumber: Long, maxRecords: Int?): List<HistoryLineEntity> =
-        countStatusEventsFrom(currentSegmentRaw(historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT)), sinceLineNumber, maxRecords)
+    suspend fun countStatusEventsSince(
+        raceId: Long,
+        sinceLineNumber: Long,
+        maxRecords: Int?,
+        syncedSinceMillis: Long? = null,
+    ): List<HistoryLineEntity> =
+        countStatusEventsFrom(currentSegmentRaw(historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT)), sinceLineNumber, maxRecords, syncedSinceMillis)
 
     /** The highest lineNumber among [countStatusEventsSince]'s own filtered rows (0 if none) —
      *  what a Count Mode peer-sync pull compares its own cursor against instead of the race's raw

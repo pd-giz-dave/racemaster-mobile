@@ -167,6 +167,14 @@ class RaceHistoryViewModelTest {
     // can't just be reversed back into a label).
 
     private class UncalledPeerSeenRecordDao : PeerSeenRecordDao {
+    override suspend fun findId(raceGroupId: String, mode: HistoryMode, originDeviceId: String, lineNumber: Long): Long? =
+        throw UnsupportedOperationException("not used by this test")
+
+    override suspend fun raiseSyncedAt(id: Long, syncedAtMillis: Long) = throw UnsupportedOperationException("not used by this test")
+
+    override suspend fun getMaxSyncedAtMillisInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long? =
+        throw UnsupportedOperationException("not used by this test")
+
         override suspend fun insertAll(rows: List<PeerSeenRecordEntity>) = error("not used by this test")
         override suspend fun getLastMergedLineNumber(originDeviceId: String) = error("not used by this test")
         override suspend fun getLastMergedCountStatusLineNumber(originDeviceId: String) = error("not used by this test")

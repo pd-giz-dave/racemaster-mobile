@@ -55,6 +55,7 @@ import mobile.racemaster.data.repository.mergedStatusByBeacon
 import mobile.racemaster.data.repository.parseBeaconCount
 import mobile.racemaster.data.repository.latestPeerCountEventRowByBeacon
 import mobile.racemaster.data.repository.notYetReseenBeacons
+import mobile.racemaster.data.repository.shouldRecordDetection
 import mobile.racemaster.data.repository.unionSeenBeacons
 import mobile.racemaster.data.settings.AppMode
 import mobile.racemaster.data.settings.SettingsRepository
@@ -848,11 +849,12 @@ class CountModeViewModel(
     }
 
     private suspend fun commitDetection(beaconNumber: Int) {
-        if (beaconNumber in seenBeaconNumbers) return
-        // Ejected and not yet explicitly let back in (unejectBeacon) — stays excluded regardless
-        // of how many times it's detected; TODO.md: the earlier cooldown-based auto-recount
-        // "does not work operationally" and is gone (see this class' own doc).
-        if (statusByBeacon[beaconNumber] == CountBeaconStatus.EJECTED) return
+        // Already counted, or ejected and not yet explicitly let back in (unejectBeacon) — stays
+        // excluded regardless of how many times it's detected; TODO.md: the earlier cooldown-based
+        // auto-recount "does not work operationally" and is gone (see this class' own doc). A stale
+        // local COUNT_SEEN row from before someone's eject does NOT count as "already counted" —
+        // see shouldRecordDetection's own doc for the field incident (bib 801 never re-seen).
+        if (!shouldRecordDetection(beaconNumber, seenBeaconNumbers, notYetReseenBeacons, statusByBeacon[beaconNumber])) return
         // See inFlightCommits' own doc — must run before this function's first suspension point
         // below, so it's ordered against any other commitDetection call for this same beacon
         // still queued on this same (Main.immediate) dispatcher, not racing it.
@@ -863,7 +865,7 @@ class CountModeViewModel(
             // The seen tally itself is deliberately not computed here from seenBeaconNumbers —
             // see CountModeRepository.recordCount's own doc for why that used to race when two
             // beacons committed close together.
-            countModeRepository.recordCount(raceId, beaconNumber, bib, bibByBeaconNumber.size)
+            countModeRepository.recordCount(raceId, beaconNumber, bib, bibByBeaconNumber.size, notYetReseenBeacons = notYetReseenBeacons)
         } finally {
             inFlightCommits.remove(beaconNumber)
         }

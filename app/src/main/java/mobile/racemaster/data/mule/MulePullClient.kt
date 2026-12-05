@@ -26,6 +26,7 @@ import mobile.racemaster.data.ble.BLE_WRITE_TYPE_WITH_RESPONSE
 import mobile.racemaster.data.ble.BleSubprocessConnection
 import mobile.racemaster.data.ble.ConnectResultDto
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
 
 /** BLE central: scans for [MuleGattProfile.SERVICE_UUID], connects to a nearby Time/Bibs/Mule
@@ -87,7 +88,7 @@ class MulePullClient(
         bleConnectionLog.log("connect", "attempt: address=${advertisement.address}")
         val connectStartedAtMillis = System.currentTimeMillis()
         val result = try {
-            withTimeout(CONNECT_TIMEOUT) { bleSubprocessConnection.connect(advertisement.address) }
+            withTimeout(CONNECT_TIMEOUT + CONNECT_OUTER_SLACK) { bleSubprocessConnection.connect(advertisement.address) }
         } catch (e: TimeoutCancellationException) {
             bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=$e")
             throw MulePhaseTimeoutException("connecting", e)
@@ -97,8 +98,52 @@ class MulePullClient(
             throw IllegalStateException(result.errorDescription ?: "connect failed: address=${advertisement.address}")
         }
         bleConnectionLog.log("connect", "connected after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address}")
+        noteAddressUsed(advertisement.address)
         return result
     }
+
+    // When each BLE address was last successfully connected to or finished with. A phone's
+    // advertising address changes as a side effect of every inbound connection (confirmed from an
+    // HCI trace: the stack re-enables its advertising set right after each connection completes and
+    // the controller then advertises under a fresh private address — one rotation per connection,
+    // nothing the app does), so an address we've connected to is dead as soon as that link goes away.
+    // Dialing it again then fails after ~5s ("Disconnect detected"), three times per call. See
+    // [isAddressSpent] and [awaitUnspentAdvertisement].
+    private val addressLastUsedAtMillis = ConcurrentHashMap<String, Long>()
+
+    // Addresses that turned out to still work when dialed after being treated as spent — a peer that
+    // doesn't rotate — so later calls to them skip the wait.
+    private val addressesKnownStable: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    private fun noteAddressUsed(address: String) {
+        val now = System.currentTimeMillis()
+        addressLastUsedAtMillis[address] = now
+        if (addressLastUsedAtMillis.size > ADDRESS_HISTORY_MAX) {
+            addressLastUsedAtMillis.entries.removeIf { now - it.value > ADDRESS_HISTORY_TTL_MILLIS }
+        }
+    }
+
+    // When a whole dial of each address last failed. A dial that failed is probably to an address the
+    // peer has abandoned, and the next call that is handed the same stale address (a caller's
+    // snapshot of the peer, taken before the failure) should start from the newer one rather than
+    // spend another ~5s finding that out.
+    private val addressFailedAtMillis = ConcurrentHashMap<String, Long>()
+
+    private fun noteAddressFailed(address: String) {
+        val now = System.currentTimeMillis()
+        addressFailedAtMillis[address] = now
+        if (addressFailedAtMillis.size > ADDRESS_HISTORY_MAX) {
+            addressFailedAtMillis.entries.removeIf { now - it.value > ADDRESS_HISTORY_TTL_MILLIS }
+        }
+    }
+
+    private fun failedRecently(address: String): Boolean =
+        addressFailedAtMillis[address]?.let { System.currentTimeMillis() - it < FAILED_ADDRESS_WINDOW.inWholeMilliseconds } == true
+
+    private fun isSpent(address: String): Boolean =
+        address !in addressesKnownStable &&
+            (isAddressSpent(addressLastUsedAtMillis[address], System.currentTimeMillis(), SPENT_ADDRESS_REUSE_WINDOW.inWholeMilliseconds) ||
+                failedRecently(address))
 
     /** Ends a connection opened by a prior successful [connectTo] — [succeeded] distinguishes a
      *  clean return (held open for a possible next caller to reuse, exactly like this file's
@@ -106,7 +151,12 @@ class MulePullClient(
      *  disconnected and evicted, exactly like this file's former `evictAfterFailedConnect`) — see
      *  [BleSubprocessConnection.disconnect]/[BleSubprocessConnection.cancelConnection]'s own docs. */
     private suspend fun endConnection(advertisement: AdvertisementDto, succeeded: Boolean) {
-        if (succeeded) bleSubprocessConnection.disconnect(advertisement.address) else bleSubprocessConnection.cancelConnection(advertisement.address)
+        if (succeeded) {
+            noteAddressUsed(advertisement.address)
+            bleSubprocessConnection.disconnect(advertisement.address)
+        } else {
+            bleSubprocessConnection.cancelConnection(advertisement.address)
+        }
     }
 
     // Temporary/diagnostic — added while chasing a peer that never resolves out of
@@ -286,23 +336,74 @@ class MulePullClient(
         onAckFailure: suspend (String) -> Unit = {},
         // Same idea as [onAckFailure], for the progress-delivery write above.
         onProgressDeliveryFailure: suspend (String) -> Unit = {},
+        // Re-consulted before every retry (not before the first attempt): returns the freshest
+        // advertisement the caller now holds for this same peer, or null for "no change". A phone's
+        // random BLE address rotates (typically when its last connection ends), after which the
+        // address this call started with no longer exists — dialing it again just burns another
+        // ~5s "Disconnect detected" per attempt, three times over, while the scan has already
+        // delivered the live one. See [selectRetryAdvertisement].
+        freshAdvertisement: suspend () -> AdvertisementDto? = { null },
+        // Receives the advertisement this call actually connected to, once it has. That differs from
+        // [advertisement] whenever a retry switched to a re-advertised address, and a caller that
+        // goes on to dial the same peer again (pull, exchange) must dial THAT one: the held link is
+        // on it, so a follow-up to the original address is a fresh connect to an address the peer
+        // no longer uses — ~5s "Disconnect detected" each time.
+        onDialed: (AdvertisementDto) -> Unit = {},
     ): DeviceInfo {
         require(sinkConfirmedOrigins.isEmpty() || pullerDeviceId != null) {
             "pullerDeviceId is required when sinkConfirmedOrigins is non-empty"
         }
         var lastError: Throwable? = null
+        var target = advertisement
         for (attempt in 1..READ_DEVICE_INFO_ATTEMPTS) {
+            // A retry, or a first attempt on an address already used up (see [isAddressSpent]),
+            // prefers the freshest address the caller holds. And before the FIRST attempt only, if
+            // all it has is a used-up address, the peer's re-advertisement is given a few seconds to
+            // show up before dialing a dead one — a retry after a failed dial doesn't wait again
+            // (that would turn a dead address's three ~5s attempts into three of ~9s).
+            //
+            // A first attempt on an address still inside the reuse window stays on it: the held
+            // link is probably still up on that address (the peer re-advertises under a new one
+            // after every connection, yet the link itself survives), and reusing it costs ~3ms
+            // where switching to the newer address forces a fresh ~3.4s connect.
+            val preferred = if (attempt > 1 || isSpent(target.address)) selectRetryAdvertisement(target, freshAdvertisement()) else target
+            val next = awaitUnspentAdvertisement(
+                current = preferred,
+                fresh = freshAdvertisement,
+                isSpent = ::isSpent,
+                graceMillis = if (attempt == 1) SPENT_ADDRESS_GRACE.inWholeMilliseconds else 0L,
+                pollMillis = SPENT_ADDRESS_POLL.inWholeMilliseconds,
+            )
+            if (next.address != target.address) {
+                Log.w(TAG, "readDeviceInfo attempt $attempt/$READ_DEVICE_INFO_ATTEMPTS: peer re-advertised, switching address ${target.address} -> ${next.address}")
+                bleConnectionLog.log("connect", "switching to re-advertised address: ${target.address} -> ${next.address}")
+            }
+            target = next
+            val dialedSpent = isSpent(target.address)
+            // Only an address spent by USE is evidence of a non-rotating peer if the dial works; one
+            // that merely failed recently and then connected was a transient failure, not that.
+            val dialedSpentByUse = dialedSpent && !failedRecently(target.address)
+            if (dialedSpent) {
+                bleConnectionLog.log("connect", "no newer address seen — dialing already-used address anyway: address=${target.address}")
+            }
             try {
                 return readDeviceInfoOnce(
-                    advertisement, pullerDeviceId, pullerDeviceName, sinkConfirmedOrigins,
+                    target, pullerDeviceId, pullerDeviceName, sinkConfirmedOrigins,
                     progressToDeliver, progressRaceLabel, onConfirmationsRelayed, onAckFailure, onProgressDeliveryFailure,
-                )
+                ).also {
+                    onDialed(target)
+                    // It worked after all: this peer's address doesn't rotate, so don't make later
+                    // calls wait for one that will never come.
+                    if (dialedSpentByUse) addressesKnownStable.add(target.address)
+                    addressFailedAtMillis.remove(target.address)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 lastError = e
+                noteAddressFailed(target.address)
                 if (attempt < READ_DEVICE_INFO_ATTEMPTS) {
-                    Log.w(TAG, "readDeviceInfo attempt $attempt/$READ_DEVICE_INFO_ATTEMPTS failed for address=${advertisement.address} — retrying", e)
+                    Log.w(TAG, "readDeviceInfo attempt $attempt/$READ_DEVICE_INFO_ATTEMPTS failed for address=${target.address} — retrying", e)
                     delay(READ_DEVICE_INFO_RETRY_DELAY)
                 }
             }
@@ -707,6 +808,8 @@ class MulePullClient(
         // myLastLineNumber/myLastCountStatusLineNumber above.
         sinceByOrigin: Map<String, Long> = emptyMap(),
         sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
+        // Forwarded into PeerHello.syncedSinceMillis — see its own doc.
+        mySyncedSinceMillis: Long = 0,
         // Receives the peripheral's own reply (PeerSince) alongside the plain cursor, so a caller
         // can relay records it holds for a third origin the peripheral reported it doesn't have
         // yet — see PeerSince.sinceByOrigin's own doc.
@@ -747,7 +850,10 @@ class MulePullClient(
                         advertisement.address,
                         helloUuid,
                         json.encodeToString(
-                            PeerHello(myDeviceId, myDeviceName, myLastLineNumber, myLastCountStatusLineNumber, sinceByOrigin, sinceCountStatusByOrigin),
+                            PeerHello(
+                                myDeviceId, myDeviceName, myLastLineNumber, myLastCountStatusLineNumber, sinceByOrigin, sinceCountStatusByOrigin,
+                                syncedSinceMillis = mySyncedSinceMillis,
+                            ),
                         ).toByteArray(Charsets.UTF_8),
                         BLE_WRITE_TYPE_WITH_RESPONSE,
                     )
@@ -980,6 +1086,32 @@ class MulePullClient(
         // sync loop chooses to re-poll; fixed at their original values regardless of how
         // aggressively the poll interval is tuned for latency.
         private val CONNECT_TIMEOUT = 10_000.milliseconds
+
+        // Added on top of CONNECT_TIMEOUT for connectTo's outer bound only. BleHardwareService's
+        // connect bounds just the native connect at CONNECT_TIMEOUT, then adds its own settle delay
+        // (2s) and MTU negotiation, plus any wait for the single connect permit — so with the same
+        // 10s here the outer bound routinely raced a slow-but-successful connect (a field log shows
+        // a connect succeeding after 9285ms) and gave up on it. Giving the subprocess's own clean
+        // timeout room to fire first makes it the ordinary failure report; this one stays a
+        // backstop. A timeout here also now abandons the subprocess-side request (see
+        // BleSubprocessConnection.connect), so it can't leak the connect gates either way.
+        private val CONNECT_OUTER_SLACK = 6_000.milliseconds
+
+        // How long after a connection to an address the idle link BleHardwareService keeps open can
+        // still be trusted to be up (a held link is reused by the next call within a tick, in ~3ms).
+        // Past it, the address counts as used up — see [isAddressSpent].
+        private val SPENT_ADDRESS_REUSE_WINDOW = 10_000.milliseconds
+
+        // How long to wait for a peer's new address before dialing a used-up one anyway. The scan
+        // normally delivers the re-advertised address within ~0.2–1.7s of the connection (measured).
+        private val SPENT_ADDRESS_GRACE = 4_000.milliseconds
+        private val SPENT_ADDRESS_POLL = 250.milliseconds
+
+        // How long a failed dial keeps its address treated as abandoned — see addressFailedAtMillis.
+        private val FAILED_ADDRESS_WINDOW = 30_000.milliseconds
+
+        private const val ADDRESS_HISTORY_MAX = 256
+        private const val ADDRESS_HISTORY_TTL_MILLIS = 10 * 60_000L
         private val PULL_TIMEOUT = 15_000.milliseconds
 
         // Bounds readDeviceInfo's own MTU negotiation + characteristic read, once connected —
@@ -1211,4 +1343,40 @@ internal fun ackBatches(
         chunksOf(sinkConfirmedOrigins) {
             AckPayload(deviceId = deviceId, ackedOrigins = emptyList(), deviceName = deviceName, sinkConfirmedOrigins = it)
         }
+}
+
+/** The advertisement a [MulePullClient.readDeviceInfo] retry should dial: [fresh] when the caller
+ *  has one, else the one just tried. Pure so the choice is testable without a BLE stack. */
+internal fun selectRetryAdvertisement(current: AdvertisementDto, fresh: AdvertisementDto?): AdvertisementDto = fresh ?: current
+
+/** True when [address] was last connected to or finished with at [lastUsedAtMillis] and that was
+ *  longer than [reuseWindowMillis] ago — long enough that the link BleHardwareService keeps open for
+ *  reuse (see its `disconnect`) can no longer be assumed up, and with it the address no longer
+ *  assumed valid. Within the window the address is still the one a live link is on (a tick's
+ *  consecutive reads/pulls reuse it in ~3ms), so it isn't spent. Never used = not spent. */
+internal fun isAddressSpent(lastUsedAtMillis: Long?, nowMillis: Long, reuseWindowMillis: Long): Boolean =
+    lastUsedAtMillis != null && nowMillis - lastUsedAtMillis > reuseWindowMillis
+
+/** Returns [current] unless it [isSpent], in which case waits up to [graceMillis] (polling [fresh]
+ *  every [pollMillis]) for the peer to be seen under a different, unspent address, and returns that.
+ *  If none arrives, returns the last candidate anyway — a peer that doesn't rotate, or a scan that
+ *  has gone quiet, must still get dialed. [nowMillis]/[sleep] are injectable so the timing is
+ *  testable without real time. */
+internal suspend fun awaitUnspentAdvertisement(
+    current: AdvertisementDto,
+    fresh: suspend () -> AdvertisementDto?,
+    isSpent: (String) -> Boolean,
+    graceMillis: Long,
+    pollMillis: Long,
+    nowMillis: () -> Long = System::currentTimeMillis,
+    sleep: suspend (Long) -> Unit = { delay(it) },
+): AdvertisementDto {
+    var candidate = current
+    if (!isSpent(candidate.address)) return candidate
+    val deadline = nowMillis() + graceMillis
+    while (isSpent(candidate.address) && nowMillis() < deadline) {
+        sleep(pollMillis)
+        candidate = fresh() ?: candidate
+    }
+    return candidate
 }

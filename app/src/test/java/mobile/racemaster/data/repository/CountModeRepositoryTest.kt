@@ -7,6 +7,8 @@ import mobile.racemaster.data.db.entity.PeerSeenRecordEntity
 import mobile.racemaster.data.mule.toHistoryAction
 import mobile.racemaster.data.mule.toServerAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -252,6 +254,38 @@ class CountModeRepositoryTest {
         )
     }
 
+    // shouldRecordDetection — commitDetection's own gate. Regression for bib 801 / beacon 1, never
+    // re-counted after an un-eject because a stale local COUNT_SEEN row still sat in the local set.
+
+    @Test
+    fun aNeverSeenBeaconIsRecorded() {
+        assertTrue(shouldRecordDetection(1, emptySet(), emptySet(), null))
+    }
+
+    @Test
+    fun anAlreadyCountedBeaconIsNotRecordedAgain() {
+        assertFalse(shouldRecordDetection(1, setOf(1), emptySet(), null))
+    }
+
+    @Test
+    fun anEjectedBeaconStaysExcludedEvenWhenNotYetReseen() {
+        assertFalse(shouldRecordDetection(1, emptySet(), setOf(1), CountBeaconStatus.EJECTED))
+        assertFalse(shouldRecordDetection(1, setOf(1), setOf(1), CountBeaconStatus.EJECTED))
+    }
+
+    @Test
+    fun aStaleLocalSeenRowDoesNotBlockRecountingAfterAPeerEjectAndUneject() {
+        // mighty-bunting: its own COUNT_SEEN for beacon 1 predates the peer's eject, so the beacon is
+        // in the local set AND in notYetReseen; un-ejected, its status is WAS_EJECTED.
+        assertTrue(shouldRecordDetection(1, setOf(1, 2, 3, 4, 5), setOf(1), CountBeaconStatus.WAS_EJECTED))
+    }
+
+    @Test
+    fun onceFreshlyReseenTheBeaconIsNotRecordedAgain() {
+        // The fresh COUNT_SEEN is newer than the eject, so it has left notYetReseen.
+        assertFalse(shouldRecordDetection(1, setOf(1, 2, 3, 4, 5), emptySet(), CountBeaconStatus.WAS_EJECTED))
+    }
+
     // notYetReseenBeacons — the actual eject-vs-seen timestamp comparison unionSeenBeacons' own
     // exclusion set comes from. See its own doc for why this, not mergedStatusByBeacon's tri-state
     // status, is the right question: a later REDUNDANT uneject (no new eject behind it) must never
@@ -334,7 +368,7 @@ class CountModeRepositoryTest {
     // relay-sync path was transferring (and letting its cursor advance past) routine Ping rows
     // that have nothing to do with the seen/ejected union these two functions exist to serve.
 
-    private fun row(action: HistoryAction, lineNumber: Long, beaconNumber: Int? = null) = HistoryLineEntity(
+    private fun row(action: HistoryAction, lineNumber: Long, beaconNumber: Int? = null, syncedAtMillis: Long? = null) = HistoryLineEntity(
         raceId = 1L,
         mode = HistoryMode.COUNT,
         action = action,
@@ -342,7 +376,106 @@ class CountModeRepositoryTest {
         lineNumber = lineNumber,
         note = beaconNumber?.let { "beacon=$it" },
         timestampMillis = lineNumber,
+        syncedAtMillis = syncedAtMillis,
     )
+
+    // countedBeaconTally — the "m" of a COUNT_SEEN row's `seen=m of=n` note. Regression: m overshot n
+    // because it counted COUNT_SEEN rows, not distinct currently-counted beacons.
+
+    private fun seenRow(lineNumber: Long, beacon: Int, at: Long = lineNumber) =
+        row(HistoryAction.COUNT_SEEN, lineNumber, beacon).copy(timestampMillis = at)
+
+    private fun ejectRow(lineNumber: Long, beacon: Int, at: Long = lineNumber) =
+        row(HistoryAction.COUNT_EJECTED, lineNumber, beacon).copy(timestampMillis = at)
+
+    @Test
+    fun theTallyCountsTheNewBeaconPlusEveryOtherCountedOne() {
+        assertEquals(3, countedBeaconTally(listOf(seenRow(1, 1), seenRow(2, 2)), beaconNumber = 3))
+    }
+
+    @Test
+    fun aBeaconWithSeveralSeenRowsIsCountedOnce() {
+        // humble-ibis held two COUNT_SEEN rows for beacon 1 (lines 1705/1709).
+        val rows = listOf(seenRow(1705, 1), seenRow(1709, 1), seenRow(1710, 2))
+        assertEquals(3, countedBeaconTally(rows, beaconNumber = 3))
+    }
+
+    @Test
+    fun anEjectedBeaconIsNotCountedUntilItIsReSeen() {
+        val rows = listOf(seenRow(1, 1), seenRow(2, 2), ejectRow(3, 1))
+        // Beacon 1 was ejected after its sighting: outstanding, so only beacon 2 (+ the new beacon 3).
+        assertEquals(2, countedBeaconTally(rows, beaconNumber = 3))
+        // Re-seeing beacon 1 itself brings it back: 1 (new) + 2 = 2.
+        assertEquals(2, countedBeaconTally(rows, beaconNumber = 1))
+    }
+
+    @Test
+    fun aReSeenBeaconAfterItsEjectIsCountedAgain() {
+        val rows = listOf(seenRow(1, 1), ejectRow(2, 1), seenRow(3, 1), seenRow(4, 2))
+        assertEquals(3, countedBeaconTally(rows, beaconNumber = 3))
+    }
+
+    @Test
+    fun aPeersEjectOfABeaconThisDeviceHasStaleSightingsOfIsNotCounted() {
+        // mighty-bunting: its own COUNT_SEEN for beacon 1 predates humble-ibis's eject, which this
+        // device has no row for — only the caller's peer-aware set knows.
+        val rows = listOf(seenRow(1, 1), seenRow(2, 2), seenRow(3, 3), seenRow(4, 4))
+        assertEquals(4, countedBeaconTally(rows, beaconNumber = 5, notYetReseenElsewhere = setOf(1)))
+    }
+
+    @Test
+    fun countedBeaconsDrivesTheDuplicateGuard() {
+        val rows = listOf(seenRow(1, 1), seenRow(2, 2), ejectRow(3, 2))
+        // Beacon 1 is counted (a second sighting must be refused); beacon 2 was ejected after its
+        // sighting (a fresh one must be accepted); an unseen beacon is accepted.
+        assertEquals(setOf(1), countedBeacons(rows))
+        // ... and a peer's eject of beacon 1 makes a fresh sighting acceptable too.
+        assertEquals(emptySet<Int>(), countedBeacons(listOf(seenRow(1, 1)), notYetReseenElsewhere = setOf(1)))
+    }
+
+    @Test
+    fun theTallyNeverExceedsTheNumberOfDistinctBeaconsEvenAfterRepeatedEjectCycles() {
+        val rows = listOf(
+            seenRow(1, 1), seenRow(2, 2), seenRow(3, 3), seenRow(4, 4),
+            ejectRow(5, 1), seenRow(6, 1), ejectRow(7, 1), seenRow(8, 1), seenRow(9, 1),
+        )
+        assertEquals(5, countedBeaconTally(rows, beaconNumber = 5))
+    }
+
+    // syncedSinceMillis — the peer-sync sync-state refresh (PeerHello.syncedSinceMillis).
+
+    @Test
+    fun countStatusEventsFromAlsoReturnsOlderRowsConfirmedSyncedAfterTheGivenTime() {
+        val rows = listOf(
+            row(HistoryAction.COUNT_SEEN, lineNumber = 1, beaconNumber = 1, syncedAtMillis = 100),
+            row(HistoryAction.COUNT_UNEJECTED, lineNumber = 2, beaconNumber = 1, syncedAtMillis = 900),
+            row(HistoryAction.COUNT_SEEN, lineNumber = 3, beaconNumber = 2),
+            row(HistoryAction.COUNT_SEEN, lineNumber = 4, beaconNumber = 3),
+        )
+        // The peer already holds lines up to 3, and knows sync state up to t=500.
+        val events = countStatusEventsFrom(rows, sinceLineNumber = 3, maxRecords = null, syncedSinceMillis = 500)
+        // Line 2 (synced at 900, past the peer's 500) is a refresh; line 1 (100) is already known;
+        // line 3 is unsynced and already held; line 4 is simply new.
+        assertEquals(listOf(2L, 4L), events.map { it.lineNumber })
+    }
+
+    @Test
+    fun countStatusEventsFromWithoutASyncedSinceBehavesExactlyAsBefore() {
+        val rows = listOf(
+            row(HistoryAction.COUNT_SEEN, lineNumber = 1, beaconNumber = 1, syncedAtMillis = 900),
+            row(HistoryAction.COUNT_SEEN, lineNumber = 2, beaconNumber = 2),
+        )
+        assertEquals(listOf(2L), countStatusEventsFrom(rows, sinceLineNumber = 1, maxRecords = null).map { it.lineNumber })
+    }
+
+    @Test
+    fun countStatusEventsFromWithASyncedSinceOfZeroReturnsEveryConfirmedRowOnce() {
+        val rows = listOf(
+            row(HistoryAction.COUNT_SEEN, lineNumber = 1, beaconNumber = 1, syncedAtMillis = 100),
+            row(HistoryAction.COUNT_SEEN, lineNumber = 2, beaconNumber = 2),
+        )
+        assertEquals(listOf(1L), countStatusEventsFrom(rows, sinceLineNumber = 2, maxRecords = null, syncedSinceMillis = 0).map { it.lineNumber })
+    }
 
     @Test
     fun countStatusEventsFromExcludesNonCountActionsEvenWhenInterspersed() {

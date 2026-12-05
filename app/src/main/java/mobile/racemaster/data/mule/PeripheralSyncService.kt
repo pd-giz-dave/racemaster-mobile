@@ -730,7 +730,8 @@ class PeripheralSyncService : Service() {
                 val scanStaleSeconds = (now - lastActivityAtMillis) / 1000
                 val scanWedged = now - lastActivityAtMillis >= BLE_WEDGE_THRESHOLD.inWholeMilliseconds
                 val connectStreak = container.bluetoothStateRepository.connectWedgeStreak.value
-                val connectWedged = connectStreak >= CONNECT_WEDGE_STREAK_THRESHOLD
+                val scanSilentMillis = now - lastScanResultAtMillis
+                val connectWedged = shouldSelfDestructForConnectFailures(connectStreak, scanSilentMillis)
                 if (!scanWedged && !connectWedged) continue
                 // .warn, not .log — unlike the heuristic-only version this replaces, this now
                 // triggers a real action (a subprocess kill), so it's worth having on record
@@ -739,7 +740,8 @@ class PeripheralSyncService : Service() {
                 container.bleConnectionLog.warn(
                     "watchdog",
                     if (connectWedged) {
-                        "connect() failed $connectStreak times in a row with no success — self-destructing :ble subprocess"
+                        "connect() failed $connectStreak times in a row with no success (no scan result for ${scanSilentMillis / 1000}s) — " +
+                            "self-destructing :ble subprocess"
                     } else {
                         "no scan/BT activity for ${scanStaleSeconds}s — self-destructing :ble subprocess"
                     },
@@ -853,7 +855,7 @@ class PeripheralSyncService : Service() {
             container.bleSubprocessConnection.advertisingEvents.collect { event ->
                 when (event) {
                     is AdvertisingEvent.Success -> {
-                        container.bleConnectionLog.log("advertise", "started")
+                        container.bleConnectionLog.log("advertise", if (event.identityUpdate) "identity updated in place" else "started")
                         container.bluetoothStateRepository.recordAdvertisingSuccess()
                     }
                     is AdvertisingEvent.Failure -> {
@@ -1302,6 +1304,11 @@ class PeripheralSyncService : Service() {
                             } else {
                                 emptyMap()
                             },
+                            syncedSinceMillis = if (groupKey != null && mode != null) {
+                                container.peerSyncRepository.maxSyncedAtMillis(groupKey, mode, hello.deviceId)
+                            } else {
+                                0L
+                            },
                         )
                     }.getOrDefault(PeerSince(0, 0))
                     peerSinceByAddress[address] = since
@@ -1318,7 +1325,7 @@ class PeripheralSyncService : Service() {
                         val countStatusOnly = mode == HistoryMode.COUNT
                         val sinceLineNumber = if (countStatusOnly) hello.sinceCountStatusLineNumber else hello.sinceLineNumber
                         val sinceByOrigin = if (countStatusOnly) hello.sinceCountStatusByOrigin else hello.sinceByOrigin
-                        val payload = computePeerPullPayload(countStatusOnly, sinceLineNumber, groupKey, mode, hello.deviceId, sinceByOrigin)
+                        val payload = computePeerPullPayload(countStatusOnly, sinceLineNumber, groupKey, mode, hello.deviceId, sinceByOrigin, hello.syncedSinceMillis)
                         if (payload != null) sendPeerPullData(address, payload)
                     }.onFailure { Log.e(TAG, "peer pull-data payload computation failed for $address", it) }
                 }
@@ -1514,11 +1521,13 @@ class PeripheralSyncService : Service() {
         mode: HistoryMode?,
         excludeOriginDeviceId: String,
         sinceByOrigin: Map<String, Long>,
+        // See PeerHello.syncedSinceMillis — Count Mode only; the general path never refreshes.
+        syncedSinceMillis: Long = 0,
     ): String? {
         val raceId = servingState.raceId ?: return null
         val race = container.raceRepository.getRace(raceId)
         val local = if (countStatusOnly) {
-            container.countModeRepository.countStatusEventsSince(raceId, sinceLineNumber, null)
+            container.countModeRepository.countStatusEventsSince(raceId, sinceLineNumber, null, syncedSinceMillis)
                 .map { row -> row.toSyncRecord(race?.timeModeStartedAtMillis) }
         } else {
             container.raceRepository.getHistorySinceLineNumber(raceId, sinceLineNumber)
@@ -1735,13 +1744,25 @@ class PeripheralSyncService : Service() {
                 container.raceRepository.recordLineSyncs(race.id, origin.lineNumbers, ack.deviceId, targetName = ack.deviceName, isSink = true)
                 continue
             }
-            if (origin.originDeviceId == null) {
-                if (raceId != null) {
-                    container.raceRepository.markHistorySyncedByLineNumber(raceId, origin.lineNumbers)
-                    container.raceRepository.recordLineSyncs(raceId, origin.lineNumbers, ack.deviceId, targetName = ack.deviceName, isSink = true)
+            if (isOwnOrigin(origin.originDeviceId, deviceId)) {
+                // A Mule relaying a sink confirmation back to the very device that recorded the
+                // lines names that device by its own id (MuleRepository.pullFrom tags every
+                // confirmation with the source's id, direct pull or not) — only the web app's own
+                // ack, and a plain pull's ackedOrigins, use null for "this device's own race".
+                // Treating only null as "mine" left every Mule-relayed confirmation falling
+                // through to the relay branch below, a no-op for a phone's own lines: the Mule
+                // showed them green and marked them told, the recording phone showed them orange
+                // forever. A confirmation naming this device resolves its race by the label it
+                // carries (which can differ from the active race, e.g. after a race switch).
+                val ownRaceId = if (origin.originDeviceId == null) raceId else container.raceRepository.getRaceByLabel(origin.originRaceLabel.orEmpty())?.id
+                if (ownRaceId != null) {
+                    container.raceRepository.markHistorySyncedByLineNumber(ownRaceId, origin.lineNumbers)
+                    container.raceRepository.recordLineSyncs(ownRaceId, origin.lineNumbers, ack.deviceId, targetName = ack.deviceName, isSink = true)
+                } else {
+                    container.bleConnectionLog.log("gatt-server", "sink confirmation for this device's race \"${origin.originRaceLabel}\" ignored — no such local race (${origin.lineNumbers.size} lines)")
                 }
             } else {
-                container.muleRepository.markRelayedRecordsSynced(origin.originDeviceId, origin.originRaceLabel.orEmpty(), origin.lineNumbers, ack.deviceName)
+                container.muleRepository.markRelayedRecordsSynced(origin.originDeviceId!!, origin.originRaceLabel.orEmpty(), origin.lineNumbers, ack.deviceName)
             }
         }
     }
@@ -1823,16 +1844,9 @@ class PeripheralSyncService : Service() {
         // enough that a phone legitimately alone with nothing nearby for a while never trips it,
         // short enough to catch the problem well within a single race rather than after hours,
         // as happened in the field incident this exists to catch.
-        private val BLE_WEDGE_CHECK_INTERVAL = 30_000.milliseconds
+        private val BLE_WEDGE_CHECK_INTERVAL = 5_000.milliseconds
         private val BLE_WEDGE_THRESHOLD = 180_000.milliseconds
 
-        // See startBleWedgeWatchdogLoop's own doc for the field incident this threshold answers
-        // to. 8 straight failures against MulePullClient's own CONNECT_TIMEOUT (10s) is 80s+ of
-        // zero progress at minimum — confirmed in the field as already far past what a healthy
-        // phone's ordinary RF-driven flakiness produces (real successes keep interleaving with
-        // real failures there), while still catching a genuine wedge in well under
-        // BLE_WEDGE_THRESHOLD's 180s.
-        private const val CONNECT_WEDGE_STREAK_THRESHOLD = 8
         private const val MAX_SCAN_RESPONSE_ATTEMPTS = 2
         private const val MAX_CACHED_RESPONSES = 64
         private const val CACHED_RESPONSE_MAX_AGE_MS = 60_000L
@@ -1920,6 +1934,14 @@ class PeripheralSyncService : Service() {
     }
 }
 
+/** Whether an ack's [originDeviceId] names this device's own recorded lines: null (the wire
+ *  convention for "the peripheral's own race" — a plain pull ack, or the web app's) or this
+ *  device's own id (how a Mule tags a sink confirmation it relays back to the phone that
+ *  recorded the lines). Anything else is a relayed copy of some other device's data held in
+ *  `pulled_records`. Pulled out as a pure function, matching [sinkConfirmedOrigins]'s precedent. */
+internal fun isOwnOrigin(originDeviceId: String?, ownDeviceId: String): Boolean =
+    originDeviceId == null || originDeviceId == ownDeviceId
+
 /**
  * Which lines an [AckPayload] confirms as fully synced (reached a genuine sink) as opposed to
  * merely relayed to a mule, grouped by origin (see [AckedOrigin]'s own doc for why a flat,
@@ -1991,3 +2013,36 @@ internal fun isProgressTerminatorChunk(value: ByteArray): Boolean =
  *  pure function for the same reason as [isProgressTerminatorChunk] above. */
 internal fun reassembleProgressChunks(chunks: List<ByteArray>): ByteArray =
     chunks.fold(ByteArray(0)) { acc, chunk -> acc + chunk }
+
+// See startBleWedgeWatchdogLoop's own doc for the field incident these answer to. The streak counts
+// *recorded attempts* (one per MuleSyncEngine readDeviceInfo call, see
+// BluetoothStateRepository.recordConnectAttempt), and each of those is itself up to
+// READ_DEVICE_INFO_ATTEMPTS (3) raw connects of ~5s each — so 5 means ~15 raw failures (~100s) with zero
+// successes anywhere. Was 8 (~24 raw failures, ~150s) checked only every 30s: measured on the
+// "zingy-brook" Mule on 2026-12-04, every wedge episode (9 in 6 hours) then ran 26–55 raw failures —
+// roughly 3 minutes of nothing reaching the web app — before the kill fired. The longest *non*-wedge
+// streak in that same log was 11 raw failures (~4 recorded attempts), so 5 still sits above ordinary
+// RF flakiness.
+private const val CONNECT_WEDGE_STREAK_THRESHOLD = 5
+
+// The lower bar when the scan has ALSO gone quiet — see shouldSelfDestructForConnectFailures.
+private const val SCAN_SILENT_CONNECT_STREAK_THRESHOLD = 2
+private const val SCAN_SILENT_MILLIS = 45_000L
+
+/**
+ * Whether the BLE watchdog should kill the `:ble` subprocess for a run of failed connects.
+ * [connectStreak] failed `readDeviceInfo` calls in a row with no success anywhere is a wedge on its
+ * own at [CONNECT_WEDGE_STREAK_THRESHOLD]; but if the scan has ALSO delivered nothing for
+ * [SCAN_SILENT_MILLIS], a much shorter run is enough ([SCAN_SILENT_CONNECT_STREAK_THRESHOLD]).
+ * Confirmed live on the "zingy-brook" Mule (2026-12-04): its scan delivered no result at all —
+ * of any device — for 3.4 minutes, while the count phones changed their random address about every
+ * 40s, so every dial went to an address that no longer existed ("Disconnect detected" after ~5s,
+ * surfaced as IllegalStateException). Connect attempts kept the "no activity" check fresh, and the
+ * plain streak needed 5 failed calls (~2 minutes) — the stall cost most of that again. A silent scan
+ * plus failing connects is a different situation from failing connects with a healthy scan (a
+ * genuinely unreachable peer), which is why the quiet scan is part of the condition: on its own, a
+ * quiet scan in an empty room is normal. Pure so it's directly testable.
+ */
+internal fun shouldSelfDestructForConnectFailures(connectStreak: Int, scanSilentMillis: Long): Boolean =
+    connectStreak >= CONNECT_WEDGE_STREAK_THRESHOLD ||
+        (connectStreak >= SCAN_SILENT_CONNECT_STREAK_THRESHOLD && scanSilentMillis >= SCAN_SILENT_MILLIS)

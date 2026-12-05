@@ -43,6 +43,7 @@ import com.juul.tuulbox.coroutines.TuulboxCoroutinesInitializer
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -154,6 +155,35 @@ class BleHardwareService : Service() {
 
     @Synchronized
     private fun mutexFor(address: String): Mutex = peripheralMutexes.getOrPut(address) { Mutex() }
+
+    // Every connect() request's claim on the connect gates, by its requestId — see ConnectLease's
+    // doc. An entry leaves when its connect fails, is abandoned, or the main process ends it with
+    // disconnect/cancelConnection.
+    private val connectLeases = ConcurrentHashMap<Long, ConnectLease>()
+
+    /** The lease currently holding [address]'s connection (the one `connect` succeeded for and
+     *  the main process hasn't ended yet), if any. */
+    private fun leaseHolding(address: String): ConnectLease? =
+        connectLeases.values.firstOrNull { it.address == address && it.holdsAnything() }
+
+    private fun endLease(lease: ConnectLease) {
+        connectLeases.values.remove(lease)
+        lease.release()
+    }
+
+    /** Undoes a connect() whose caller gave up. Idempotent (see abandonConnect). The native
+     *  connection is only torn down if this lease actually held the address's lock — otherwise
+     *  whatever connection exists for the address belongs to a different request. */
+    private suspend fun teardownAbandonedConnect(requestId: Long, lease: ConnectLease) {
+        if (lease.ownsAddress()) {
+            val addr = lease.address
+            peripherals.remove(addr)?.let { runCatching { it.disconnect() } }
+            negotiatedMtus.remove(addr)
+            if (heldConnection?.address == addr) heldConnection = null
+        }
+        lease.release()
+        connectLeases.remove(requestId)
+    }
 
     // Every characteristic this process touches (central role) lives under
     // MuleGattProfile.SERVICE_UUID — true of every real call site this plan moved (central
@@ -827,48 +857,79 @@ class BleHardwareService : Service() {
         // Composite connect — mirrors MulePullClient's former connectOrEvict exactly (see its
         // pre-migration doc): held-connection reuse fast path, otherwise evict-if-not-Disconnected
         // defensively, fresh connect, settle delay, MTU negotiation. Also acquires
-        // sharedConnectSemaphore/mutexFor(address) and — on success only — deliberately leaves
-        // them held: there is no single Kotlin block spanning "connect through whatever
-        // read/write/observe calls the main process makes next through its own disconnect/
-        // cancelConnection call" the way MulePullClient's old withPermit{withLock{...}} block
-        // was, since those are now separate IPC round trips. disconnect/cancelConnection below are
-        // what release them — see BleSubprocessConnection.connect's own doc.
+        // sharedConnectSemaphore/mutexFor(address) — through a [ConnectLease], see its doc — and on
+        // success deliberately leaves them held: there is no single Kotlin block spanning "connect
+        // through whatever read/write/observe calls the main process makes next through its own
+        // disconnect/cancelConnection call" the way MulePullClient's old withPermit{withLock{...}}
+        // block was, since those are now separate IPC round trips. disconnect/cancelConnection
+        // below end the lease on the normal path; abandonConnect ends it if the main process gave
+        // up on this request first. See BleSubprocessConnection.connect's own doc.
         override fun connect(requestId: Long, address: String?) {
             val addr = address ?: return
-            serviceScope.launch {
-                sharedConnectSemaphore.acquire()
-                mutexFor(addr).lock()
-                val held = heldConnection
-                if (held != null && held.address == addr && held.peripheral.state.value is State.Connected) {
-                    heldConnection = null
-                    callback?.onConnectResult(requestId, ConnectResultDto(true, negotiatedMtus[addr], null, null))
-                    return@launch
-                }
-                if (held != null) {
-                    heldConnection = null
-                    withContext(NonCancellable) { runCatching { held.peripheral.disconnect() } }
-                }
-                val peripheral = peripheralFor(addr)
-                val stateBeforeConnect = peripheral.state.value
-                if (stateBeforeConnect !is State.Disconnected) {
-                    Log.w(TAG, "peripheral not Disconnected before connect (was $stateBeforeConnect) — disconnecting first: address=$addr")
-                    runCatching { peripheral.disconnect() }
-                }
+            val lease = ConnectLease(addr, sharedConnectSemaphore, mutexFor(addr))
+            connectLeases[requestId] = lease
+            lease.job = serviceScope.launch {
                 try {
-                    withTimeout(CONNECT_TIMEOUT) { peripheral.connect() }
-                } catch (e: Throwable) {
-                    peripherals.remove(addr)
-                    if (heldConnection?.address == addr) heldConnection = null
-                    withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
-                    mutexFor(addr).unlock()
-                    sharedConnectSemaphore.release()
-                    callback?.onConnectResult(requestId, ConnectResultDto(false, null, null, e.message ?: e.toString()))
-                    return@launch
+                    lease.acquire()
+                    // Abandoned while queued (or between the two gates): stop before touching the radio.
+                    ensureActive()
+                    val held = heldConnection
+                    if (held != null && held.address == addr && held.peripheral.state.value is State.Connected) {
+                        heldConnection = null
+                        callback?.onConnectResult(requestId, ConnectResultDto(true, negotiatedMtus[addr], null, null))
+                        return@launch
+                    }
+                    if (held != null) {
+                        heldConnection = null
+                        withContext(NonCancellable) { runCatching { held.peripheral.disconnect() } }
+                    }
+                    val peripheral = peripheralFor(addr)
+                    val stateBeforeConnect = peripheral.state.value
+                    if (stateBeforeConnect !is State.Disconnected) {
+                        Log.w(TAG, "peripheral not Disconnected before connect (was $stateBeforeConnect) — disconnecting first: address=$addr")
+                        runCatching { peripheral.disconnect() }
+                    }
+                    try {
+                        withTimeout(CONNECT_TIMEOUT) { peripheral.connect() }
+                    } catch (e: Throwable) {
+                        // An abandon (plain cancellation) is the outer handler's to clean up; only
+                        // this connect's own timeout or a real failure is reported as one here.
+                        if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                        peripherals.remove(addr)
+                        if (heldConnection?.address == addr) heldConnection = null
+                        withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
+                        lease.release()
+                        connectLeases.remove(requestId)
+                        callback?.onConnectResult(requestId, ConnectResultDto(false, null, null, e.message ?: e.toString()))
+                        return@launch
+                    }
+                    delay(CONNECT_SETTLE_DELAY)
+                    val negotiatedMtu = runCatching { (peripheral as? AndroidPeripheral)?.requestMtu(MuleGattProfile.REQUESTED_MTU) }.getOrNull()
+                    if (negotiatedMtu != null) negotiatedMtus[addr] = negotiatedMtu
+                    callback?.onConnectResult(requestId, ConnectResultDto(true, negotiatedMtu ?: negotiatedMtus[addr], null, null))
+                } catch (e: CancellationException) {
+                    withContext(NonCancellable) { teardownAbandonedConnect(requestId, lease) }
+                    throw e
                 }
-                delay(CONNECT_SETTLE_DELAY)
-                val negotiatedMtu = runCatching { (peripheral as? AndroidPeripheral)?.requestMtu(MuleGattProfile.REQUESTED_MTU) }.getOrNull()
-                if (negotiatedMtu != null) negotiatedMtus[addr] = negotiatedMtu
-                callback?.onConnectResult(requestId, ConnectResultDto(true, negotiatedMtu ?: negotiatedMtus[addr], null, null))
+            }
+        }
+
+        // The main process stopped waiting for connect(connectRequestId) — see the AIDL doc. Two
+        // cases: the coroutine is still running (cancel it; its own handler above tears down), or
+        // it already finished having delivered a result nobody took (tear down here). A cancel
+        // that lands after the coroutine's last suspension point doesn't throw into its handler —
+        // it lets the body finish with both gates still held — hence the completion hook, which is
+        // a no-op in every case where the handler already ran (teardown is idempotent).
+        override fun abandonConnect(connectRequestId: Long) {
+            val lease = connectLeases[connectRequestId] ?: return
+            val job = lease.job
+            if (job != null && job.isActive) {
+                job.cancel()
+                job.invokeOnCompletion {
+                    serviceScope.launch { withContext(NonCancellable) { teardownAbandonedConnect(connectRequestId, lease) } }
+                }
+            } else {
+                serviceScope.launch { withContext(NonCancellable) { teardownAbandonedConnect(connectRequestId, lease) } }
             }
         }
 
@@ -877,10 +938,16 @@ class BleHardwareService : Service() {
         // exactly like MulePullClient's former endConnection(succeeded = true)/heldConnection.
         override fun disconnect(requestId: Long, address: String?) {
             val addr = address ?: return
+            val lease = leaseHolding(addr)
+            if (lease == null) {
+                // Already ended (e.g. abandoned) — nothing of this request's to release, and
+                // releasing anyway is exactly the over-release ConnectLease exists to prevent.
+                callback?.onDisconnectResult(requestId, true)
+                return
+            }
             val peripheral = peripherals[addr]
             if (peripheral != null) heldConnection = HeldConnection(addr, peripheral)
-            mutexFor(addr).unlock()
-            sharedConnectSemaphore.release()
+            endLease(lease)
             callback?.onDisconnectResult(requestId, true)
         }
 
@@ -891,12 +958,12 @@ class BleHardwareService : Service() {
         override fun cancelConnection(requestId: Long, address: String?) {
             val addr = address ?: return
             serviceScope.launch {
+                val lease = leaseHolding(addr)
                 val peripheral = peripherals.remove(addr)
                 negotiatedMtus.remove(addr)
                 if (heldConnection?.address == addr) heldConnection = null
                 if (peripheral != null) withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
-                mutexFor(addr).unlock()
-                sharedConnectSemaphore.release()
+                if (lease != null) endLease(lease)
                 callback?.onDisconnectResult(requestId, true)
             }
         }

@@ -159,4 +159,28 @@ class PeripheralSyncServiceTest {
     fun reassembleProgressChunksOfAnEmptyListIsAnEmptyArray() {
         assertArrayEquals(ByteArray(0), reassembleProgressChunks(emptyList()))
     }
+
+    // A Mule relays a sink confirmation back to the phone that recorded the lines tagged with that
+    // phone's OWN device id (not null) — field bug: those confirmations were treated as relayed
+    // copies of someone else's data, so the recording phone stayed orange forever while the Mule
+    // showed green.
+    @Test
+    fun anOriginNamingThisDeviceOrNullIsOwnAndAnyOtherIsRelayed() {
+        assertEquals(true, isOwnOrigin(null, "me"))
+        assertEquals(true, isOwnOrigin("me", "me"))
+        assertEquals(false, isOwnOrigin("someone-else", "me"))
+    }
+
+    @Test
+    fun aLongConnectFailureStreakAloneIsAWedge() {
+        assertFalse(shouldSelfDestructForConnectFailures(connectStreak = 4, scanSilentMillis = 0))
+        assertTrue(shouldSelfDestructForConnectFailures(connectStreak = 5, scanSilentMillis = 0))
+    }
+
+    @Test
+    fun aShortStreakIsEnoughOnlyWhileTheScanIsAlsoSilent() {
+        assertFalse(shouldSelfDestructForConnectFailures(connectStreak = 2, scanSilentMillis = 44_000))
+        assertTrue(shouldSelfDestructForConnectFailures(connectStreak = 2, scanSilentMillis = 45_000))
+        assertFalse(shouldSelfDestructForConnectFailures(connectStreak = 1, scanSilentMillis = 600_000))
+    }
 }

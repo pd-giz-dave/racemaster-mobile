@@ -128,6 +128,7 @@ class DefaultAppContainer(context: Context) : AppContainer {
         MuleSyncEngine(
             muleRepository, bluetoothStateRepository, raceRepository, timeModeRepository, bibsModeRepository,
             countModeRepository, closeModeRepository, settingsRepository, progressRepository,
+            bleConnectionLog,
         )
     }
 

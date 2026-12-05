@@ -2,6 +2,7 @@ package mobile.racemaster.data.mule
 
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -234,5 +235,79 @@ class MulePullClientTest {
         val bytes = """{"deviceId":"d1","raceLabel":"r","lastLineNumber":3}""".toByteArray()
 
         assertEquals("d1", decodeDeviceInfo(bytes, negotiatedMtu = null, json = json).deviceId)
+    }
+
+    // selectRetryAdvertisement — a retry dials the peer's freshest address, not the one that just failed.
+
+    private fun adv(address: String) = mobile.racemaster.data.ble.AdvertisementDto(address, null, -60, emptyList(), emptyMap())
+
+    @Test
+    fun aRetryDialsTheFreshAdvertisementWhenOneExists() {
+        assertEquals("NEW", selectRetryAdvertisement(adv("OLD"), adv("NEW")).address)
+    }
+
+    @Test
+    fun aRetryKeepsTheCurrentAdvertisementWhenThereIsNoFreshOne() {
+        assertEquals("OLD", selectRetryAdvertisement(adv("OLD"), null).address)
+    }
+
+    // isAddressSpent / awaitUnspentAdvertisement — an address already connected to is dead once its
+    // idle link is gone, because the peer re-advertises under a new one after every connection.
+
+    @Test
+    fun anAddressNeverUsedIsNotSpent() {
+        assertFalse(isAddressSpent(null, nowMillis = 1_000_000, reuseWindowMillis = 10_000))
+    }
+
+    @Test
+    fun anAddressUsedWithinTheReuseWindowIsStillLive() {
+        assertFalse(isAddressSpent(995_000, nowMillis = 1_000_000, reuseWindowMillis = 10_000))
+    }
+
+    @Test
+    fun anAddressUsedLongerAgoThanTheReuseWindowIsSpent() {
+        assertTrue(isAddressSpent(980_000, nowMillis = 1_000_000, reuseWindowMillis = 10_000))
+    }
+
+    private class FakeClock {
+        var now = 0L
+        val sleeps = mutableListOf<Long>()
+        suspend fun sleep(ms: Long) { sleeps += ms; now += ms }
+    }
+
+    @Test
+    fun anUnspentAddressIsReturnedImmediatelyWithNoWait() = kotlinx.coroutines.test.runTest {
+        val clock = FakeClock()
+        val result = awaitUnspentAdvertisement(
+            adv("A"), fresh = { null }, isSpent = { false }, graceMillis = 4_000, pollMillis = 250,
+            nowMillis = { clock.now }, sleep = clock::sleep,
+        )
+        assertEquals("A", result.address)
+        assertEquals(emptyList<Long>(), clock.sleeps)
+    }
+
+    @Test
+    fun aSpentAddressWaitsForTheNewOneAndReturnsItAsSoonAsItAppears() = kotlinx.coroutines.test.runTest {
+        val clock = FakeClock()
+        val result = awaitUnspentAdvertisement(
+            adv("OLD"),
+            // The new address is first seen on the third poll.
+            fresh = { if (clock.sleeps.size >= 3) adv("NEW") else adv("OLD") },
+            isSpent = { it == "OLD" }, graceMillis = 4_000, pollMillis = 250,
+            nowMillis = { clock.now }, sleep = clock::sleep,
+        )
+        assertEquals("NEW", result.address)
+        assertEquals(3, clock.sleeps.size)
+    }
+
+    @Test
+    fun aSpentAddressWithNothingNewIsDialedAnywayAfterTheGrace() = kotlinx.coroutines.test.runTest {
+        val clock = FakeClock()
+        val result = awaitUnspentAdvertisement(
+            adv("OLD"), fresh = { null }, isSpent = { true }, graceMillis = 1_000, pollMillis = 250,
+            nowMillis = { clock.now }, sleep = clock::sleep,
+        )
+        assertEquals("OLD", result.address)
+        assertEquals(1_000L, clock.sleeps.sum())
     }
 }
