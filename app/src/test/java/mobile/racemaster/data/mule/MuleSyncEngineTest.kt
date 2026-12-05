@@ -8,6 +8,7 @@ import kotlinx.coroutines.withTimeout
 import mobile.racemaster.data.db.dao.PulledSourceSummary
 import mobile.racemaster.data.db.entity.KnownDeviceEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -369,5 +370,86 @@ class MuleSyncEngineTest {
     @Test
     fun anUnrecognisedFailureFallsBackToItsClassName() {
         assertEquals("IllegalStateException", describeConnectFailure(IllegalStateException("boom")))
+    }
+
+    // withFailedVisit — a failed visit must be recorded against the entry as it is now, and must
+    // never bring back an entry a concurrent resolve has already merged away.
+
+    private fun entry(key: String, deviceId: String?, failures: Int = 0) = DiscoveredDevice(
+        deviceKey = key, advertisement = null, deviceId = deviceId, consecutiveFailures = failures,
+    )
+
+    @Test
+    fun aFailedVisitBumpsTheFailureCountOfTheStoredEntry() {
+        val devices = mapOf("phone-a" to entry("phone-a", "phone-a", failures = 1))
+
+        val result = withFailedVisit(devices, "phone-a", "timed out")
+
+        assertEquals(2, result.getValue("phone-a").consecutiveFailures)
+        assertEquals("timed out", result.getValue("phone-a").lastFailureReason)
+    }
+
+    @Test
+    fun aFailedVisitToAnEntryThatIsGoneDoesNotBringItBack() {
+        // The address key was merged into the phone's deviceId key while the visit was in flight.
+        val devices = mapOf("phone-a" to entry("phone-a", "phone-a"))
+
+        val result = withFailedVisit(devices, "7D:02:3F:0C:32:F3", "timed out")
+
+        assertEquals(devices, result)
+    }
+
+    @Test
+    fun theThirdConsecutiveFailureFlipsTheEntryToUnreachable() {
+        val devices = mapOf("phone-a" to entry("phone-a", "phone-a", failures = 2))
+
+        assertTrue(withFailedVisit(devices, "phone-a", null).getValue("phone-a").unreachable)
+    }
+
+    // isSupersededByResolved — an unresolved entry for a phone another entry already resolved is a
+    // stale duplicate under a rotated address and must not be dialed.
+
+    @Test
+    fun anUnresolvedEntryForAnAlreadyResolvedPhoneIsSuperseded() {
+        val devices = mapOf(
+            "phone-a" to entry("phone-a", "phone-a"),
+            "7D:02:3F:0C:32:F3" to entry("7D:02:3F:0C:32:F3", null),
+        )
+
+        assertTrue(isSupersededByResolved(devices, "7D:02:3F:0C:32:F3", MuleGattProfile.shortDeviceId("phone-a")))
+    }
+
+    @Test
+    fun anUnresolvedEntryForADifferentPhoneIsNotSuperseded() {
+        val devices = mapOf(
+            "phone-a" to entry("phone-a", "phone-a"),
+            "7D:02:3F:0C:32:F3" to entry("7D:02:3F:0C:32:F3", null),
+        )
+
+        assertFalse(isSupersededByResolved(devices, "7D:02:3F:0C:32:F3", MuleGattProfile.shortDeviceId("phone-b")))
+    }
+
+    @Test
+    fun anEntryThatCannotBeIdentifiedIsNeverSuperseded() {
+        val devices = mapOf(
+            "phone-a" to entry("phone-a", "phone-a"),
+            "7D:02:3F:0C:32:F3" to entry("7D:02:3F:0C:32:F3", null),
+        )
+
+        assertFalse(isSupersededByResolved(devices, "7D:02:3F:0C:32:F3", null))
+    }
+
+    @Test
+    fun aResolvedEntryIsNeverSupersededByItself() {
+        val devices = mapOf("phone-a" to entry("phone-a", "phone-a"))
+
+        assertFalse(isSupersededByResolved(devices, "phone-a", MuleGattProfile.shortDeviceId("phone-a")))
+    }
+
+    @Test
+    fun anEntryThatIsGoneIsNotSuperseded() {
+        val devices = mapOf("phone-a" to entry("phone-a", "phone-a"))
+
+        assertFalse(isSupersededByResolved(devices, "7D:02:3F:0C:32:F3", MuleGattProfile.shortDeviceId("phone-a")))
     }
 }

@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
@@ -726,6 +727,20 @@ class MuleSyncEngine(
         }
     }
 
+    // Keys with a first-sighting resolve in flight or queued — see refreshDeviceInfo.
+    private val resolvingKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val firstSightingGate = kotlinx.coroutines.sync.Mutex()
+
+    /** Removes [key]'s unresolved entry from the list when another entry has already resolved the
+     *  same phone (see [isSupersededByResolved]). True if it was removed. */
+    private fun dropIfSupersededByResolved(key: String, device: DiscoveredDevice): Boolean {
+        val shortId = muleRepository.decodeAdvertisedIdentity(device.requiredAdvertisement)?.shortDeviceId
+        if (!isSupersededByResolved(discoveredFlow.value, key, shortId)) return false
+        bleConnectionLog.log("scan", "dropping duplicate unresolved entry for an already-resolved phone: key=$key")
+        discoveredFlow.value = discoveredFlow.value - key
+        return true
+    }
+
     // Only used for a newly-discovered device's first resolve (see startScan()) — the
     // periodic loop no longer needs a separate universal refresh pass, since
     // pullAllVisibleDevices() (called every tick from autoPullIfArmed) already
@@ -733,14 +748,34 @@ class MuleSyncEngine(
     // whether it ends up pulling anything, so a second full pass here would just double the
     // BLE traffic (and doubled contention) for no benefit.
     private suspend fun refreshDeviceInfo(key: String) {
-        // Several peers can all be first-sighted within the same scan burst (the common
-        // "several phones already sitting near each other" case) — each spawns its own
-        // independent launch{} in startScan(), so without this jitter they'd all queue on
-        // MulePullClient's shared connect bound in the same instant and release in lockstep
-        // every time a permit frees, rather than spreading naturally across
-        // FIRST_SIGHTING_JITTER's window.
-        delay(Random.nextLong(FIRST_SIGHTING_JITTER.inWholeMilliseconds))
+        // Marked for the whole of this call, queueing included, so the periodic loop leaves the
+        // entry alone: a periodic visit racing a first-sighting connect for the same key is the same
+        // dial twice (seen at start-up: both logged within 1.3s, each holding the one connect slot).
+        resolvingKeys.add(key)
+        try {
+            // Several peers can all be first-sighted within the same scan burst (the common
+            // "several phones already sitting near each other" case) — each spawns its own
+            // independent launch{} in startScan(), so without this jitter they'd all queue on
+            // MulePullClient's shared connect bound in the same instant and release in lockstep
+            // every time a permit frees, rather than spreading naturally across
+            // FIRST_SIGHTING_JITTER's window.
+            delay(Random.nextLong(FIRST_SIGHTING_JITTER.inWholeMilliseconds))
+            // One first-sighting resolve at a time. There's only one connect slot anyway, so this
+            // costs nothing — and it means each one re-checks, after waiting its turn, whether the
+            // phone behind it has been resolved by an earlier one (see resolveFirstSighting).
+            firstSightingGate.withLock { resolveFirstSighting(key) }
+        } finally {
+            resolvingKeys.remove(key)
+        }
+    }
+
+    private suspend fun resolveFirstSighting(key: String) {
         val device = discoveredFlow.value[key] ?: return
+        // A phone that advertised under a second address before the first resolve finished gets a
+        // second unresolved entry; once the first has resolved, dialing the second just spends the
+        // connect slot (and ~3s, or a 5-16s timeout if that address has rotated) rediscovering a
+        // phone already known. Drop it instead.
+        if (dropIfSupersededByResolved(key, device)) return
         // Whatever progress this Mule is currently holding (BLE delivery or direct server
         // fetch), offered to this peer too — see MuleRepository.readDeviceInfo's own
         // progressToDeliver/progressRaceLabel doc. Actual delivery only happens if this peer's
@@ -923,15 +958,10 @@ class MuleSyncEngine(
             return
         }
         // Built from the stored entry (see mergeDeviceInfo's note) so a failed visit doesn't
-        // overwrite a fresher advertisement the scan stored while it was in flight.
-        val stored = discoveredFlow.value[key] ?: device
-        val failures = stored.consecutiveFailures + 1
-        discoveredFlow.value = discoveredFlow.value + (
-            key to stored.copy(
-                consecutiveFailures = failures,
-                unreachable = failures >= UNREACHABLE_FAILURE_THRESHOLD,
-                lastFailureReason = cause?.let(::describeConnectFailure) ?: stored.lastFailureReason,
-            )
+        // overwrite a fresher advertisement the scan stored while it was in flight — and, when
+        // there is no stored entry any more, leaves the map alone (see [withFailedVisit]).
+        discoveredFlow.value = withFailedVisit(
+            discoveredFlow.value, key, cause?.let(::describeConnectFailure),
         )
     }
 
@@ -1058,7 +1088,7 @@ class MuleSyncEngine(
         // this tick has its rows replaced with what it reports right now.
         val relayRows = relayFlow.value.filterValues { it.relayedViaDeviceKey in discoveredFlow.value.keys }.toMutableMap()
         val now = System.currentTimeMillis()
-        for ((key, snapshotDevice) in discoveredFlow.value.toList()) {
+        for ((key, _) in discoveredFlow.value.toList()) {
             // Re-read the stored entry here rather than trusting the tick-start snapshot: earlier
             // devices in this same tick can take many seconds each (a connect plus settle delays),
             // and in that time startScan may have stored a newer advertisement for this one — a
@@ -1066,7 +1096,14 @@ class MuleSyncEngine(
             // snapshot's address no longer exists and dialing it fails after ~5s with
             // "Disconnect detected", three times per attempt. Confirmed in a field connection log:
             // "address rotated: mighty-bunting 42:56… -> 7E:02…" followed by dials to 42:56… again.
-            val device = discoveredFlow.value[key] ?: snapshotDevice
+            // An entry that has gone from the map since the tick started was resolved or dropped in
+            // the meantime (a first-sighting connect finishing under its real deviceId removes the
+            // address key it started from): visiting the stale snapshot would "discover" a phone
+            // already resolved, dialing an address that's usually dead by now.
+            val device = discoveredFlow.value[key] ?: continue
+            // Its first-sighting resolve is already on the way (or queued) — see refreshDeviceInfo.
+            if (key in resolvingKeys) continue
+            if (dropIfSupersededByResolved(key, device)) continue
             val decoded = muleRepository.decodeAdvertisedIdentity(device.requiredAdvertisement)
             // Cheap (a local DAO query, no BLE op) — checked ahead of shouldConnect so a
             // pending confirmation can force a reconnect on its own, rather than only ever
@@ -1389,7 +1426,7 @@ class MuleSyncEngine(
         // A single missed BLE read is ordinary noise (see DiscoveredDevice's doc comment) —
         // this many *consecutive* misses (roughly this many AUTO_SYNC_INTERVAL ticks) before
         // a device is actually flagged unreachable/shown red.
-        private const val UNREACHABLE_FAILURE_THRESHOLD = 3
+        internal const val UNREACHABLE_FAILURE_THRESHOLD = 3
 
         // Never a real BLE address (those are always MAC-formatted), so this can't collide
         // with a genuinely discovered device's deviceKey/deviceId.
@@ -1502,6 +1539,46 @@ internal fun describeSubprocessFailureMessage(message: String?): String? = when 
  * Pulled out as a pure top-level function (matching [relevantRelayEntries]/[dedupRelayRows]'s
  * own precedent) so this decision is directly testable without any BLE plumbing.
  */
+/**
+ * [devices] with a failed visit to [key] recorded against that entry, as it is NOW. Unchanged when
+ * [key] is no longer there: a visit that was in flight when a concurrent first-sighting connect
+ * resolved the same phone (merging the address key away) used to write its stale snapshot back
+ * under the old key, resurrecting an unresolved "Discovering…" ghost for a phone that was already
+ * resolved — which the next tick then dialed again, at an address that had usually rotated away.
+ */
+/** True when [key]'s entry is still unresolved while another entry has already resolved the phone
+ *  whose short id [shortDeviceId] was decoded from it — i.e. it's a stale duplicate under another
+ *  address and shouldn't be dialed. False when the phone can't be identified ([shortDeviceId] null):
+ *  that one is dialed as before, and the merge on success collapses it. */
+internal fun isSupersededByResolved(
+    devices: Map<String, DiscoveredDevice>,
+    key: String,
+    shortDeviceId: Long?,
+): Boolean {
+    if (shortDeviceId == null) return false
+    val entry = devices[key] ?: return false
+    if (entry.deviceId != null) return false
+    return devices.any { (otherKey, other) ->
+        otherKey != key && other.deviceId != null && MuleGattProfile.shortDeviceId(other.deviceId) == shortDeviceId
+    }
+}
+
+internal fun withFailedVisit(
+    devices: Map<String, DiscoveredDevice>,
+    key: String,
+    failureReason: String?,
+): Map<String, DiscoveredDevice> {
+    val stored = devices[key] ?: return devices
+    val failures = stored.consecutiveFailures + 1
+    return devices + (
+        key to stored.copy(
+            consecutiveFailures = failures,
+            unreachable = failures >= MuleSyncEngine.UNREACHABLE_FAILURE_THRESHOLD,
+            lastFailureReason = failureReason ?: stored.lastFailureReason,
+        )
+    )
+}
+
 internal fun shouldConnect(
     device: DiscoveredDevice,
     decoded: MuleGattProfile.AdvertisedIdentity?,

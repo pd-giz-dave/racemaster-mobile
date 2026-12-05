@@ -123,6 +123,9 @@ class MuleRepository(
 
     fun scanForDevices(): Flow<AdvertisementDto> = pullClient.scanForDevices()
 
+    /** See [MulePullClient.restartScan]. */
+    fun restartScan(reason: String) = pullClient.restartScan(reason)
+
     /** See [MulePullClient.scanForMules]'s own doc. */
     fun scanForMules(): Flow<AdvertisementDto> = pullClient.scanForMules()
 

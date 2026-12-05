@@ -12,6 +12,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.filter
@@ -25,6 +31,7 @@ import mobile.racemaster.data.ble.AdvertisementDto
 import mobile.racemaster.data.ble.BLE_WRITE_TYPE_WITH_RESPONSE
 import mobile.racemaster.data.ble.BleSubprocessConnection
 import mobile.racemaster.data.ble.ConnectResultDto
+import mobile.racemaster.data.ble.ScanHealthCounter
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
@@ -85,22 +92,48 @@ class MulePullClient(
      *  case) doesn't resolve in time, or a plain exception carrying [ConnectResultDto.errorDescription]
      *  if the subprocess reported a genuine connect failure. */
     private suspend fun connectTo(advertisement: AdvertisementDto): ConnectResultDto {
-        bleConnectionLog.log("connect", "attempt: address=${advertisement.address}")
-        val connectStartedAtMillis = System.currentTimeMillis()
-        val result = try {
-            withTimeout(CONNECT_TIMEOUT + CONNECT_OUTER_SLACK) { bleSubprocessConnection.connect(advertisement.address) }
-        } catch (e: TimeoutCancellationException) {
-            bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=$e")
-            throw MulePhaseTimeoutException("connecting", e)
+        // Waits for the one central-connect slot HERE, before the timeout below starts. The BLE
+        // process has the same single permit (see BleHardwareService.sharedConnectSemaphore) and
+        // used to be where callers queued — but the outer timeout was already running by then, so a
+        // call stuck behind another one's 5-16s of failed dialing timed out having never tried to
+        // connect, and was logged and counted as a failed connect to its own, perfectly good,
+        // address. With the wait on this side the subprocess's permit is always free when we get
+        // there, and the "failed after Nms" figures are connect time only.
+        val queuedAtMillis = System.currentTimeMillis()
+        connectGate.acquire()
+        var slotHeld = true
+        try {
+            val waitedMillis = System.currentTimeMillis() - queuedAtMillis
+            if (waitedMillis >= CONNECT_QUEUE_LOG_THRESHOLD.inWholeMilliseconds) {
+                bleConnectionLog.log("connect", "waited ${waitedMillis}ms for the connect slot: address=${advertisement.address}")
+            }
+            bleConnectionLog.log("connect", "attempt: address=${advertisement.address}")
+            val connectStartedAtMillis = System.currentTimeMillis()
+            val result = try {
+                withTimeout(CONNECT_TIMEOUT + CONNECT_OUTER_SLACK) { bleSubprocessConnection.connect(advertisement.address) }
+            } catch (e: TimeoutCancellationException) {
+                bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=$e")
+                throw MulePhaseTimeoutException("connecting", e)
+            }
+            if (!result.success) {
+                bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=${result.errorDescription}")
+                throw IllegalStateException(result.errorDescription ?: "connect failed: address=${advertisement.address}")
+            }
+            bleConnectionLog.log("connect", "connected after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address}")
+            noteAddressUsed(advertisement.address)
+            // The slot now belongs to the connection, like the BLE process's own permit: endConnection
+            // releases it, and every caller pairs a successful connectTo with an endConnection.
+            slotHeld = false
+            return result
+        } finally {
+            if (slotHeld) connectGate.release()
         }
-        if (!result.success) {
-            bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=${result.errorDescription}")
-            throw IllegalStateException(result.errorDescription ?: "connect failed: address=${advertisement.address}")
-        }
-        bleConnectionLog.log("connect", "connected after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address}")
-        noteAddressUsed(advertisement.address)
-        return result
     }
+
+    // The one central-connect slot, mirroring BleHardwareService's own (single-permit) semaphore —
+    // held from a connectTo that gets as far as trying until its connection ends (endConnection) or
+    // the connect fails.
+    private val connectGate = Semaphore(1)
 
     // When each BLE address was last successfully connected to or finished with. A phone's
     // advertising address changes as a side effect of every inbound connection (confirmed from an
@@ -151,11 +184,15 @@ class MulePullClient(
      *  disconnected and evicted, exactly like this file's former `evictAfterFailedConnect`) — see
      *  [BleSubprocessConnection.disconnect]/[BleSubprocessConnection.cancelConnection]'s own docs. */
     private suspend fun endConnection(advertisement: AdvertisementDto, succeeded: Boolean) {
-        if (succeeded) {
-            noteAddressUsed(advertisement.address)
-            bleSubprocessConnection.disconnect(advertisement.address)
-        } else {
-            bleSubprocessConnection.cancelConnection(advertisement.address)
+        try {
+            if (succeeded) {
+                noteAddressUsed(advertisement.address)
+                bleSubprocessConnection.disconnect(advertisement.address)
+            } else {
+                bleSubprocessConnection.cancelConnection(advertisement.address)
+            }
+        } finally {
+            connectGate.release()
         }
     }
 
@@ -215,9 +252,24 @@ class MulePullClient(
     // UnmetRequirementException case invisibly now (see its own doc) — the retryWhen here instead
     // covers this *connection* breaking (e.g. the subprocess dying mid-scan), re-subscribing to
     // scanEvents() fresh once BleSubprocessConnection has rebound.
+    // Bumped by [restartScan]: flatMapLatest cancels the running scan session (scanStop) and starts a
+    // new one (scanStart with a fresh requestId), which replaces the native scan in the BLE process.
+    // Subscribers of sharedAdvertisements see no interruption beyond the gap while it restarts.
+    private val scanRestartGeneration = MutableStateFlow(0)
+
+    // Per-interval counts for the periodic scan-health log line — see [ScanHealthCounter].
+    // scanUpstreamActive is true only while the shared scan is running (it has subscribers).
+    private val scanUpstreamActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val scanHealth = ScanHealthCounter()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val sharedAdvertisements: SharedFlow<AdvertisementDto> =
-        bleSubprocessConnection.scanEvents(desiredLowLatencyScanning.value)
+        scanRestartGeneration.flatMapLatest { bleSubprocessConnection.scanEvents(desiredLowLatencyScanning.value) }
             .onEach { advertisement ->
+                scanHealth.record(
+                    System.currentTimeMillis(), advertisement.address,
+                    ParcelUuid(MuleGattProfile.SERVICE_UUID) in advertisement.uuids,
+                )
                 // See BluetoothStateRepository.lastScanResultAtMillis's own doc — this is the one
                 // choke point proving the shared native scan is actually delivering results at
                 // all, for every consumer (scanForDevices/scanForAdvertisements alike),
@@ -238,7 +290,30 @@ class MulePullClient(
                 delay(SCAN_RETRY_DELAY)
                 true
             }
+            .onStart { scanUpstreamActive.set(true) }
+            .onCompletion { scanUpstreamActive.set(false) }
             .shareIn(scanScope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 2_000L), replay = 0)
+
+    init {
+        // The health line is on a timer, not driven by results: the failure it exists to expose is
+        // results stopping, which a per-result log could never show.
+        scanScope.launch {
+            while (true) {
+                delay(SCAN_HEALTH_LOG_INTERVAL)
+                if (scanUpstreamActive.get()) {
+                    bleConnectionLog.log("scan-health", scanHealth.summarizeAndReset(System.currentTimeMillis()))
+                }
+            }
+        }
+    }
+
+    /** Restarts the shared native scan without disturbing anything that consumes it. For a caller that
+     *  has evidence the scan has gone deaf to something it should be hearing — see
+     *  [mobile.racemaster.data.ble.PartnerScanRecovery]. */
+    fun restartScan(reason: String) {
+        bleConnectionLog.log("scan-health", "restarting shared scan: $reason")
+        scanRestartGeneration.update { it + 1 }
+    }
 
     fun scanForDevices(): Flow<AdvertisementDto> =
         sharedAdvertisements.filter { advertisement -> ParcelUuid(MuleGattProfile.SERVICE_UUID) in advertisement.uuids }
@@ -1110,6 +1185,8 @@ class MulePullClient(
         // How long a failed dial keeps its address treated as abandoned — see addressFailedAtMillis.
         private val FAILED_ADDRESS_WINDOW = 30_000.milliseconds
 
+        private val SCAN_HEALTH_LOG_INTERVAL = 30_000.milliseconds
+        private val CONNECT_QUEUE_LOG_THRESHOLD = 250.milliseconds
         private const val ADDRESS_HISTORY_MAX = 256
         private const val ADDRESS_HISTORY_TTL_MILLIS = 10 * 60_000L
         private val PULL_TIMEOUT = 15_000.milliseconds

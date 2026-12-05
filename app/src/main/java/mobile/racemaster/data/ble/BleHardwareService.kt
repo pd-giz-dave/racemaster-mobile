@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
@@ -135,6 +136,46 @@ class BleHardwareService : Service() {
     // sharedAdvertisements — now wrapping this via IPC — still does for ITS several internal
     // subscribers (MuleSyncEngine, PeerSyncEngine, BeaconScanEngine, ...).
     private var scanJob: Job? = null
+    private val scanSession = ScanSessionTracker()
+
+    // The native scan for one session. Restarts the underlying scan when the scanner's flow ends
+    // without an error (nothing retried that before — it left the scan silently dead while the main
+    // process believed it was running) and when it has delivered no advertisement of any kind for
+    // SCAN_SILENCE_RESTART. Both restarts only recreate the native scan; no state outside it is
+    // touched, so a restart with nothing around merely finds nothing again. Logged with Log.w — this
+    // process has no BleConnectionLog; the main process's scan-health line shows the effect.
+    private suspend fun runScanSession() = supervisorScope {
+        while (isActive) {
+            val lastResultAtMillis = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
+            val collector = launch {
+                desiredLowLatencyScanning
+                    .flatMapLatest { ll -> (if (ll) lowLatencyScanner else balancedScanner).advertisements }
+                    .retryWhen { cause, _ ->
+                        if (cause is CancellationException) throw cause
+                        Log.w(TAG, "shared BLE scan failed — retrying", cause)
+                        delay(SCAN_RETRY_DELAY)
+                        true
+                    }
+                    .collect { advertisement ->
+                        lastResultAtMillis.set(android.os.SystemClock.elapsedRealtime())
+                        callback?.onScanResult(advertisement.toDto())
+                    }
+            }
+            var silent = false
+            while (collector.isActive) {
+                delay(SCAN_SILENCE_CHECK_INTERVAL)
+                if (android.os.SystemClock.elapsedRealtime() - lastResultAtMillis.get() >= SCAN_SILENCE_RESTART.inWholeMilliseconds) {
+                    silent = true
+                    collector.cancel()
+                    break
+                }
+            }
+            collector.join()
+            if (!isActive) break
+            Log.w(TAG, if (silent) "shared BLE scan delivered nothing for $SCAN_SILENCE_RESTART — restarting it" else "shared BLE scan flow ended — restarting it")
+            delay(SCAN_RETRY_DELAY)
+        }
+    }
 
     // Everything below, through negotiatedMtus, is moved verbatim from MulePullClient (see its
     // pre-migration doc for the field evidence behind each of these) — this process is now the
@@ -825,27 +866,20 @@ class BleHardwareService : Service() {
 
         // --- Central scanning — real, see BleHardwareService's own scanner/toDto fields above.
 
-        // Idempotent while already running — BleSubprocessConnection.scanEvents() only calls
-        // this on a genuine 0-to-1 re-subscription, but nothing stops a future caller from
-        // calling it again for the same still-active session, so this stays a safe no-op (aside
-        // from applying lowLatency) rather than leaking a second collector.
+        // A start for the session already running keeps the running scan (if it is still alive); a
+        // start for a different session replaces it, so a main-process-requested restart really does
+        // restart the native scan. See ScanSessionTracker for why scanStop below must be tied to the
+        // session too.
         override fun scanStart(requestId: Long, lowLatency: Boolean) {
             desiredLowLatencyScanning.value = lowLatency
-            if (scanJob?.isActive == true) return
-            scanJob = serviceScope.launch {
-                desiredLowLatencyScanning
-                    .flatMapLatest { ll -> (if (ll) lowLatencyScanner else balancedScanner).advertisements }
-                    .retryWhen { cause, _ ->
-                        if (cause is CancellationException) throw cause
-                        Log.w(TAG, "shared BLE scan failed — retrying", cause)
-                        delay(SCAN_RETRY_DELAY)
-                        true
-                    }
-                    .collect { advertisement -> callback?.onScanResult(advertisement.toDto()) }
-            }
+            val isNewSession = scanSession.begin(requestId)
+            if (!isNewSession && scanJob?.isActive == true) return
+            scanJob?.cancel()
+            scanJob = serviceScope.launch { runScanSession() }
         }
 
         override fun scanStop(requestId: Long) {
+            if (!scanSession.end(requestId)) return
             scanJob?.cancel()
             scanJob = null
         }
@@ -1326,6 +1360,10 @@ class BleHardwareService : Service() {
         // Same value/reasoning as MulePullClient's own pre-migration SCAN_RETRY_DELAY — see
         // scanStart's retryWhen for why this lives here now instead.
         private val SCAN_RETRY_DELAY = 3_000.milliseconds
+
+        // See runScanSession.
+        private val SCAN_SILENCE_RESTART = 30_000.milliseconds
+        private val SCAN_SILENCE_CHECK_INTERVAL = 5_000.milliseconds
 
         // Same values/reasoning as MulePullClient's own pre-migration CONNECT_TIMEOUT/
         // CONNECT_SETTLE_DELAY/READ_TIMEOUT/ACK_WRITE_TIMEOUT/MAX_CONCURRENT_CENTRAL_CONNECTS —
