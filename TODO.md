@@ -342,6 +342,46 @@ chipset capability, not an OS one.
       — a model missing from the table reads as "health not available" rather than a wrong
       number. Verified live on an XCover7 (82% health, rated 4050mAh) and a Mi 9 SE (89% health,
       rated 3070mAh), both correct and distinct from the XCover4's 2800mAh.
+- [x] need a way to see race announcements arriving, show as another item in the races screen,
+      want what it is where it came from and when, source is either via a mule or direct from
+      the server or both
+      Done as one read-only "Announced" row per race label in the Races list
+      (`HistoryItemUi.RaceAnnouncementItem`), showing the race name/date and, newest first, each
+      source that announced it with its last-received time. `AnnouncedRaceRepository` now also
+      keeps `arrivals` — the latest announcement per (race label, source), capped at 200 — fed
+      from the three places an announcement can reach a phone: the server's race list
+      (`MuleRepository.getAvailableRaces`), a Mule's Bluetooth `ANNOUNCED_RACES` write
+      (`PeripheralSyncService`), and the web app's WiFi `POST /api/local/announce-race`
+      (`LocalHttpServer`) — the last one is an extra source beyond the mule/server two asked
+      for, since it is a real arrival path. Caveats: (1) in-memory only, like the announced list
+      itself, so it starts empty after a process restart; (2) the server's side only appears
+      because opening the Races screen now fires one `getAvailableRaces` (nothing else asks the
+      server for its race list outside Setup Race's picker), so it needs a login and sync not
+      off; (3) a Mule-sourced row can't name which Mule — the `ANNOUNCED_RACES` write carries no
+      identity, and addresses rotate — so it just says "Mule (Bluetooth)". No delete button:
+      it's a log of what others announced, not this device's data. `compileDebugKotlin
+      testDebugUnitTest lint` clean (new `AnnouncedRaceRepositoryTest`, grouping tests in
+      `RaceHistoryViewModelTest`); not yet looked at on a device.
+- [x] is it worth having separate sub-processes for the peer-to-peer sync and the beacon
+      scanning to get better bt reliability - so scans cannot interfere with each other
+      Answer (2026-12-05): no, not as framed. Processes don't isolate the radio — every process
+      of the app still goes through the same Bluetooth service and controller, so any
+      interference between scans would happen below the process level. The scan failures seen
+      so far were app-level bugs in starting/stopping the one shared scan (a stop that could
+      kill a newer session's scan, a scan never restarted after its flow ended cleanly, a scan
+      gone quiet unnoticed), not one scan disturbing another; those are fixed/guarded inside
+      the single BLE process (`ScanSessionTracker`, the self-restarting scan session,
+      `PartnerScanRecovery`, the `scan-health` log). In the earlier wedge Beacon Programmer's
+      separate scan kept working while the Mule's was stuck, which points at one scan session
+      failing, not scans conflicting. A second process costs memory (the BLE process is already
+      ~96 MB on a 2 GB phone), another foreground notification and more bind/restart code.
+      Where a split could matter: beacon scanning and peer discovery share one scan, so when it
+      dies both go together, and the watchdog's last resort kills the whole BLE process, dropping
+      the GATT server, advertising and live connections too. If that becomes a real problem,
+      split scanning from the GATT side (not peer sync from beacons); a separate scan
+      registration for beacons is a cheaper first step. Revisit if the `scan-health` logs show
+      scans dying in ways only a process kill cures, or watchdog kills start dropping peer links.
+      Not tested: whether two concurrent scanners interfere on these Broadcom phones.
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -637,6 +677,63 @@ In outline the 'beacon plan' consists of:
       the time it was reported hours later. Wired `BleConnectionLog` into `CloseModeViewModel`/
       `BeaconScanEngine`/`IdentifyFobViewModel` (all newly) and added a gated `.log(...)` call
       alongside the existing `Log.w` in all five.
+- [x] the propagated ejected lines should follow the same colour scheme as the rest,
+      red->orange->green to follow their sync status — **partially wrong as marked here, since
+      fixed further**: `eb6b6b9` only ever coloured a row from *this device's own* local
+      HistoryLineEntity row; a peer-sourced Ejected/Seen row (the winning status came from a
+      different phone's own eject/uneject/seen) had nothing of this device's own to read a sync
+      state from at all, so it always rendered black/uncoloured regardless of whether the
+      originating device had actually confirmed it at the server — confirmed live: mighty-bunting
+      showing a peer-relayed eject in plain black while zingy-brook (the device that wrote it)
+      showed it green. Fixed by carrying `syncedAtMillis` through the whole peer-sync wire path —
+      `SyncRecord` → `PeerSeenRecordEntity` (new column, `MIGRATION_41_42`) → re-relayed onward —
+      so `CountModeViewModel.recomputeOutstanding` can fall back to a matching peer row's own
+      `syncedAtMillis` (`peerStatusRowByBeacon`/`latestPeerCountEventRowByBeacon`) when the local
+      row doesn't back the current status.
+- [x] that fix above has its own remaining gap, confirmed live immediately after shipping it:
+      mighty-bunting kept showing an eject as orange ("relayed, not yet synced") when the same
+      row was already green (confirmed synced) on zingy-brook, its origin — root cause: the peer
+      row mighty-bunting already held had been merged *before* the `syncedAtMillis` fix shipped,
+      backfilled to `null` by the migration, and the peer-sync pull protocol is a one-way,
+      cursor-based delta sync (`PeerSyncRepository`/`lastMergedCountStatusLineNumber`) — once a
+      lineNumber is merged it's never requested again, so there's no way for a device to be told
+      later "that row you already have is now confirmed synced". This isn't just a one-off
+      backfill artifact: a peer-sync relay (fast, BLE, seconds) routinely finishes well before the
+      *same* row's own HTTP push confirms (which can lag far behind — the entire reason Mule Mode
+      exists for poor-connectivity sites), so most rows will actually get relayed while still
+      orange, and then stay stuck there under the current protocol even once genuinely confirmed.
+      Needs a real fix, not attempted yet. Two approaches considered:
+      (a) resend not-yet-synced rows on every BLE pull regardless of the normal cursor (small,
+      bounded dataset for Count's own status rows, so cheap) until they're confirmed, plus a
+      de-dup/merge rule that reliably prefers the newer "now synced" copy over an older unsynced
+      duplicate of the same row (same real-world timestampMillis on both, so the merge's own
+      "latest by timestamp" reduction can't tell them apart by timestamp alone); or
+      (b) **(user's suggestion, likely the better direction when the phone has connectivity)**
+      have the racemaster server itself note each line's confirmed-synced status in
+      `progress.json` and have this app react to that instead of propagating it peer-to-peer at
+      all — `progress.json`'s own delivery is already a key-based merge/upsert
+      (`ProgressRepository.mergeEntries`), not an append-only ledger, so a newer "now confirmed"
+      entry for the same beacon/bib would just overwrite the stale one, sidestepping (a)'s
+      de-dup/tie-break problem entirely; and it already reaches offline devices for free via the
+      existing Mule BLE relay (`PeripheralSyncService`'s progress delivery), not just a direct
+      HTTP poll, so it isn't only an "online" mechanism in practice. Needs a server-side change
+      (`/home/dave/racemaster`, a separate repo) to actually track and publish per-line sync
+      confirmation into that file, plus reading it back out here and feeding it into
+      `CountModeViewModel.recomputeOutstanding`'s sync-state computation alongside/instead of
+      `peerStatusRowByBeacon`. Probably the one to implement; (a) only if (b) turns out not to
+      cover some case.
+- [x] entering Count Mode on a segment that already had some old COUNT_SEEN/EJECTED/UNEJECTED
+      row (e.g. a beacon tested during setup, or just reopening a parked segment later) showed
+      the "Left the pen?" dialog immediately, before this screen visit had detected anything
+      itself — `checkWalkedAwayFromPen`'s own persisted-history floor
+      (`restoredLastActivityAtMillis`, added in `375477a` to survive a crash-restart) is, by
+      definition, already "stale" the instant it's read back, so it read identically to a phone
+      that really had just gone quiet. Capped at `RESTORED_ACTIVITY_MAX_AGE_MILLIS` (60s,
+      generous for a genuine crash/relaunch, tight for "reopened much later") — older than that,
+      treated the same as no persisted history at all. Also gated `checkWalkedAwayFromPen` on
+      `bibByBeaconNumber` being non-empty — the actual common case (no beacons issued for this
+      race yet means no expectation list, i.e. no race actively being counted, so there's nothing
+      to have walked away from, regardless of any leftover history's age).
 
 ## Tweaks/Bugs
 
@@ -865,36 +962,14 @@ In outline the 'beacon plan' consists of:
       follow), where something crosses feature boundaries create 'virtual' features, if I want
       to change some behaviour I do not want to go hunting all over the place to find code that
       needs tweaking, make the features as small as possible, 
-- [ ] when attempt to delete a race from the races page that is active and it asks to reset
-      first, if the user selects reset instead of returning to the race list re-show the delete
-      dialog so the user can go on to do the actual delete as it is not blocked by the active mode
+- [ ] when attempt to delete a race from the races page that is active and it asks to reset first,
+      if the user selects reset instead of returning to the race list re-show the delete dialog
+      so the user can go on to do the actual delete as it is now not blocked by the active mode
 - [ ] only show the back icon (<-) if its destination differs from home, otherwise just show home
 - [ ] add an exit button on the mode picker screen that after a confirm exits the app with all
       services stopped, add it on the same row as progress and help
 - [ ] review the code looking for risks/bugs/redundances/re-factoring opportunities
       (DRY - do not repeat yourself) alternative architectures, alternative code structures, et al
-- [ ] is it worth having a separate sub-process for the peer-to-peer sync to get better bt
-      reliability - so mule mode and peer-to-peer mode cannot interfere with each other
-- [x] need a way to see race announcements arriving, show as another item in the races screen,
-      want what it is where it came from and when, source is either via a mule or direct from
-      the server or both
-      Done as one read-only "Announced" row per race label in the Races list
-      (`HistoryItemUi.RaceAnnouncementItem`), showing the race name/date and, newest first, each
-      source that announced it with its last-received time. `AnnouncedRaceRepository` now also
-      keeps `arrivals` — the latest announcement per (race label, source), capped at 200 — fed
-      from the three places an announcement can reach a phone: the server's race list
-      (`MuleRepository.getAvailableRaces`), a Mule's Bluetooth `ANNOUNCED_RACES` write
-      (`PeripheralSyncService`), and the web app's WiFi `POST /api/local/announce-race`
-      (`LocalHttpServer`) — the last one is an extra source beyond the mule/server two asked
-      for, since it is a real arrival path. Caveats: (1) in-memory only, like the announced list
-      itself, so it starts empty after a process restart; (2) the server's side only appears
-      because opening the Races screen now fires one `getAvailableRaces` (nothing else asks the
-      server for its race list outside Setup Race's picker), so it needs a login and sync not
-      off; (3) a Mule-sourced row can't name which Mule — the `ANNOUNCED_RACES` write carries no
-      identity, and addresses rotate — so it just says "Mule (Bluetooth)". No delete button:
-      it's a log of what others announced, not this device's data. `compileDebugKotlin
-      testDebugUnitTest lint` clean (new `AnnouncedRaceRepositoryTest`, grouping tests in
-      `RaceHistoryViewModelTest`); not yet looked at on a device.
 
 ## Factor out all the BLe stuff so there is a single source of truth
 
@@ -916,63 +991,6 @@ In outline the 'beacon plan' consists of:
       web app, beacons not counted can be determined from the progress.json file
 - [ ] bibs retired at CPn should not be expected to be seen at CPn+ or the finish, but should
       be expected at the close station, this is irrespective of the timing method
-- [x] the propagated ejected lines should follow the same colour scheme as the rest,
-      red->orange->green to follow their sync status — **partially wrong as marked here, since
-      fixed further**: `eb6b6b9` only ever coloured a row from *this device's own* local
-      HistoryLineEntity row; a peer-sourced Ejected/Seen row (the winning status came from a
-      different phone's own eject/uneject/seen) had nothing of this device's own to read a sync
-      state from at all, so it always rendered black/uncoloured regardless of whether the
-      originating device had actually confirmed it at the server — confirmed live: mighty-bunting
-      showing a peer-relayed eject in plain black while zingy-brook (the device that wrote it)
-      showed it green. Fixed by carrying `syncedAtMillis` through the whole peer-sync wire path —
-      `SyncRecord` → `PeerSeenRecordEntity` (new column, `MIGRATION_41_42`) → re-relayed onward —
-      so `CountModeViewModel.recomputeOutstanding` can fall back to a matching peer row's own
-      `syncedAtMillis` (`peerStatusRowByBeacon`/`latestPeerCountEventRowByBeacon`) when the local
-      row doesn't back the current status.
-- [ ] that fix above has its own remaining gap, confirmed live immediately after shipping it:
-      mighty-bunting kept showing an eject as orange ("relayed, not yet synced") when the same
-      row was already green (confirmed synced) on zingy-brook, its origin — root cause: the peer
-      row mighty-bunting already held had been merged *before* the `syncedAtMillis` fix shipped,
-      backfilled to `null` by the migration, and the peer-sync pull protocol is a one-way,
-      cursor-based delta sync (`PeerSyncRepository`/`lastMergedCountStatusLineNumber`) — once a
-      lineNumber is merged it's never requested again, so there's no way for a device to be told
-      later "that row you already have is now confirmed synced". This isn't just a one-off
-      backfill artifact: a peer-sync relay (fast, BLE, seconds) routinely finishes well before the
-      *same* row's own HTTP push confirms (which can lag far behind — the entire reason Mule Mode
-      exists for poor-connectivity sites), so most rows will actually get relayed while still
-      orange, and then stay stuck there under the current protocol even once genuinely confirmed.
-      Needs a real fix, not attempted yet. Two approaches considered:
-      (a) resend not-yet-synced rows on every BLE pull regardless of the normal cursor (small,
-      bounded dataset for Count's own status rows, so cheap) until they're confirmed, plus a
-      de-dup/merge rule that reliably prefers the newer "now synced" copy over an older unsynced
-      duplicate of the same row (same real-world timestampMillis on both, so the merge's own
-      "latest by timestamp" reduction can't tell them apart by timestamp alone); or
-      (b) **(user's suggestion, likely the better direction when the phone has connectivity)**
-      have the racemaster server itself note each line's confirmed-synced status in
-      `progress.json` and have this app react to that instead of propagating it peer-to-peer at
-      all — `progress.json`'s own delivery is already a key-based merge/upsert
-      (`ProgressRepository.mergeEntries`), not an append-only ledger, so a newer "now confirmed"
-      entry for the same beacon/bib would just overwrite the stale one, sidestepping (a)'s
-      de-dup/tie-break problem entirely; and it already reaches offline devices for free via the
-      existing Mule BLE relay (`PeripheralSyncService`'s progress delivery), not just a direct
-      HTTP poll, so it isn't only an "online" mechanism in practice. Needs a server-side change
-      (`/home/dave/racemaster`, a separate repo) to actually track and publish per-line sync
-      confirmation into that file, plus reading it back out here and feeding it into
-      `CountModeViewModel.recomputeOutstanding`'s sync-state computation alongside/instead of
-      `peerStatusRowByBeacon`. Probably the one to implement; (a) only if (b) turns out not to
-      cover some case.
-- [x] entering Count Mode on a segment that already had some old COUNT_SEEN/EJECTED/UNEJECTED
-      row (e.g. a beacon tested during setup, or just reopening a parked segment later) showed
-      the "Left the pen?" dialog immediately, before this screen visit had detected anything
-      itself — `checkWalkedAwayFromPen`'s own persisted-history floor
-      (`restoredLastActivityAtMillis`, added in `375477a` to survive a crash-restart) is, by
-      definition, already "stale" the instant it's read back, so it read identically to a phone
-      that really had just gone quiet. Capped at `RESTORED_ACTIVITY_MAX_AGE_MILLIS` (60s,
-      generous for a genuine crash/relaunch, tight for "reopened much later") — older than that,
-      treated the same as no persisted history at all. Also gated `checkWalkedAwayFromPen` on
-      `bibByBeaconNumber` being non-empty — the actual common case (no beacons issued for this
-      race yet means no expectation list, i.e. no race actively being counted, so there's nothing
-      to have walked away from, regardless of any leftover history's age).
 
 ## Start line
 
