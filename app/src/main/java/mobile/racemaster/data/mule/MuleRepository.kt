@@ -123,8 +123,6 @@ class MuleRepository(
 
     fun scanForDevices(): Flow<AdvertisementDto> = pullClient.scanForDevices()
 
-    /** See [MulePullClient.restartScan]. */
-    fun restartScan(reason: String) = pullClient.restartScan(reason)
 
     /** See [MulePullClient.scanForMules]'s own doc. */
     fun scanForMules(): Flow<AdvertisementDto> = pullClient.scanForMules()
@@ -337,6 +335,9 @@ class MuleRepository(
         sinceLineNumber: Long,
         requestOriginDeviceId: String? = null,
         requestOriginRaceLabel: String? = null,
+        // Caps this one request to that many of the source's earliest not-yet-pulled lines — see
+        // PullRequest.maxRecords's own doc. Null asks for everything since [sinceLineNumber].
+        maxRecords: Int? = null,
     ): Int {
         var count = 0
         val myDeviceId = settingsRepository.getOrCreateDeviceId()
@@ -358,6 +359,7 @@ class MuleRepository(
             requestOriginDeviceId,
             requestOriginRaceLabel,
             sinkConfirmedOrigins,
+            maxRecords = maxRecords,
             onReceived = { records ->
                 count = storePulledRecords(sourceRaceLabel, sourceDeviceId, sourceDeviceName, records, direct = requestOriginDeviceId == null)
             },

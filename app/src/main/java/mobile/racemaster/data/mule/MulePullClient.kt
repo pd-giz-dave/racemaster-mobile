@@ -14,10 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.filter
@@ -32,6 +30,7 @@ import mobile.racemaster.data.ble.BLE_WRITE_TYPE_WITH_RESPONSE
 import mobile.racemaster.data.ble.BleSubprocessConnection
 import mobile.racemaster.data.ble.ConnectResultDto
 import mobile.racemaster.data.ble.ScanHealthCounter
+import mobile.racemaster.data.ble.ScanHealthEvent
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
@@ -252,29 +251,18 @@ class MulePullClient(
     // UnmetRequirementException case invisibly now (see its own doc) — the retryWhen here instead
     // covers this *connection* breaking (e.g. the subprocess dying mid-scan), re-subscribing to
     // scanEvents() fresh once BleSubprocessConnection has rebound.
-    // Bumped by [restartScan]: flatMapLatest cancels the running scan session (scanStop) and starts a
-    // new one (scanStart with a fresh requestId), which replaces the native scan in the BLE process.
-    // Subscribers of sharedAdvertisements see no interruption beyond the gap while it restarts.
-    private val scanRestartGeneration = MutableStateFlow(0)
-
     // Per-interval counts for the periodic scan-health log line — see [ScanHealthCounter].
     // scanUpstreamActive is true only while the shared scan is running (it has subscribers).
     private val scanUpstreamActive = java.util.concurrent.atomic.AtomicBoolean(false)
     private val scanHealth = ScanHealthCounter()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     private val sharedAdvertisements: SharedFlow<AdvertisementDto> =
-        scanRestartGeneration.flatMapLatest { bleSubprocessConnection.scanEvents(desiredLowLatencyScanning.value) }
+        bleSubprocessConnection.scanEvents(desiredLowLatencyScanning.value)
             .onEach { advertisement ->
                 scanHealth.record(
                     System.currentTimeMillis(), advertisement.address,
                     ParcelUuid(MuleGattProfile.SERVICE_UUID) in advertisement.uuids,
                 )
-                // See BluetoothStateRepository.lastScanResultAtMillis's own doc — this is the one
-                // choke point proving the shared native scan is actually delivering results at
-                // all, for every consumer (scanForDevices/scanForAdvertisements alike),
-                // regardless of whether this particular advertisement matches anyone's filter.
-                bluetoothStateRepository.recordScanResult()
                 if (loggedRawAddresses.add(advertisement.address)) {
                     Log.d(
                         TAG,
@@ -295,6 +283,30 @@ class MulePullClient(
             .shareIn(scanScope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 2_000L), replay = 0)
 
     init {
+        // What the BLE process reports about the RAW scan — it drops everything that isn't ours before
+        // forwarding (see ScanForwardFilter), so this process can no longer judge scan health, or spot
+        // a stall, from the results that reach it. Collected for the life of this client, not only
+        // while the scan has subscribers: the events simply stop when no scan is running.
+        scanScope.launch {
+            bleSubprocessConnection.scanHealthEvents.collect { event ->
+                when (event) {
+                    // See BluetoothStateRepository.lastScanResultAtMillis's own doc: proof the native
+                    // scan is delivering anything at all, ours or not.
+                    is ScanHealthEvent.Stats -> {
+                        scanHealth.recordRaw(event.rawResults)
+                        if (event.rawResults > 0) bluetoothStateRepository.recordScanActivity()
+                    }
+                    ScanHealthEvent.StallStarted -> bluetoothStateRepository.recordScanStallStarted()
+                    is ScanHealthEvent.SilenceEnded -> {
+                        bluetoothStateRepository.recordScanSilenceEnded(event.denseBefore)
+                        // Every silence of a few seconds — see ScanStallTracker for the pattern this
+                        // exists to pin down. denseBefore=true is the abrupt-cut signature.
+                        bleConnectionLog.warn("scan-stall", "no scan results for ${event.silentMillis}ms; denseBefore=${event.denseBefore}")
+                    }
+                    ScanHealthEvent.SubprocessRestarted -> bluetoothStateRepository.recordScanSubprocessRestarted()
+                }
+            }
+        }
         // The health line is on a timer, not driven by results: the failure it exists to expose is
         // results stopping, which a per-result log could never show.
         scanScope.launch {
@@ -305,14 +317,6 @@ class MulePullClient(
                 }
             }
         }
-    }
-
-    /** Restarts the shared native scan without disturbing anything that consumes it. For a caller that
-     *  has evidence the scan has gone deaf to something it should be hearing — see
-     *  [mobile.racemaster.data.ble.PartnerScanRecovery]. */
-    fun restartScan(reason: String) {
-        bleConnectionLog.log("scan-health", "restarting shared scan: $reason")
-        scanRestartGeneration.update { it + 1 }
     }
 
     fun scanForDevices(): Flow<AdvertisementDto> =
@@ -563,7 +567,7 @@ class MulePullClient(
             // *second* operation still carries.
             val deviceInfoUuid = ParcelUuid(MuleGattProfile.DEVICE_INFO_CHARACTERISTIC_UUID)
             val readResult = try {
-                withTimeout(READ_TIMEOUT) { bleSubprocessConnection.readCharacteristic(advertisement.address, deviceInfoUuid) }
+                withTimeout(FIRST_OPERATION_TIMEOUT) { bleSubprocessConnection.readCharacteristic(advertisement.address, deviceInfoUuid) }
             } catch (e: TimeoutCancellationException) {
                 throw MulePhaseTimeoutException("reading", e)
             }
@@ -920,7 +924,7 @@ class MulePullClient(
             if (pullObserveDeferred != null) delay(300.milliseconds)
 
             val helloWrite = try {
-                withTimeout(ACK_WRITE_TIMEOUT) {
+                withTimeout(FIRST_OPERATION_TIMEOUT) {
                     bleSubprocessConnection.writeCharacteristic(
                         advertisement.address,
                         helloUuid,
@@ -939,7 +943,7 @@ class MulePullClient(
             if (!helloWrite.success) throw IllegalStateException("peer hello write failed: address=${advertisement.address} status=${helloWrite.errorStatus}")
 
             val since = try {
-                withTimeout(READ_TIMEOUT) {
+                withTimeout(FIRST_OPERATION_TIMEOUT) {
                     val readResult = bleSubprocessConnection.readCharacteristic(advertisement.address, sinceUuid)
                     if (readResult.errorStatus != 0) throw IllegalStateException("peer since read failed: address=${advertisement.address} status=${readResult.errorStatus}")
                     json.decodeFromString<PeerSince>(readResult.value.toString(Charsets.UTF_8))
@@ -1195,6 +1199,13 @@ class MulePullClient(
         // deliberately its own independent budget, not shared with CONNECT_TIMEOUT above; see
         // that function's own doc for the regression this separation fixes.
         private val READ_TIMEOUT = 10_000.milliseconds
+
+        // Bounds the first GATT operations on a freshly connected link — the device-info read, the
+        // peer hello write, the peer-since read: each a few bytes that complete in ~1s when the link
+        // is healthy. Seen live: on one phone the stack stalled (scanning included) for the whole
+        // 10s these used to be given, then the exchange failed anyway; ending a stalled link in 4s
+        // instead gives the stall less time to blind the scan and the retry sooner.
+        private val FIRST_OPERATION_TIMEOUT = 4_000.milliseconds
 
         // Bounds a single WithResponse write's wait for the peripheral's GATT response —
         // see the two call sites' own docs for why this can't just fall under PULL_TIMEOUT.

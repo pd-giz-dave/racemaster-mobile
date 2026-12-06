@@ -45,70 +45,6 @@ class ScanSessionTrackerTest {
     }
 }
 
-class PartnerScanRecoveryTest {
-    private val t0 = 1_000_000L
-
-    @Test
-    fun `no restart while the partner was seen recently`() {
-        val recovery = PartnerScanRecovery()
-        assertFalse(recovery.shouldRestart(t0 + 5_000, partnerLastSeenAtMillis = t0, expectingPartner = true))
-    }
-
-    @Test
-    fun `restarts once the partner has been unseen long enough`() {
-        val recovery = PartnerScanRecovery()
-        assertTrue(recovery.shouldRestart(t0 + 8_000, partnerLastSeenAtMillis = t0, expectingPartner = true))
-    }
-
-    @Test
-    fun `never restarts for a phone that was never paired`() {
-        val recovery = PartnerScanRecovery()
-        assertFalse(recovery.shouldRestart(t0 + 60_000, partnerLastSeenAtMillis = null, expectingPartner = true))
-    }
-
-    @Test
-    fun `never restarts when no mode screen is looking for a partner`() {
-        val recovery = PartnerScanRecovery()
-        assertFalse(recovery.shouldRestart(t0 + 60_000, partnerLastSeenAtMillis = t0, expectingPartner = false))
-    }
-
-    @Test
-    fun `waits out the cooldown between restarts`() {
-        val recovery = PartnerScanRecovery()
-        assertTrue(recovery.shouldRestart(t0 + 10_000, t0, true))
-        assertFalse(recovery.shouldRestart(t0 + 30_000, t0, true))
-        assertFalse(recovery.shouldRestart(t0 + 69_000, t0, true))
-        assertTrue(recovery.shouldRestart(t0 + 70_000, t0, true))
-    }
-
-    @Test
-    fun `stops after the per-absence cap so a real walk-away does not restart forever`() {
-        val recovery = PartnerScanRecovery()
-        var restarts = 0
-        var now = t0 + 10_000
-        repeat(20) {
-            if (recovery.shouldRestart(now, t0, true)) restarts++
-            now += 60_000
-        }
-        assertEquals(3, restarts)
-    }
-
-    @Test
-    fun `seeing the partner again ends the absence and re-arms the cap`() {
-        val recovery = PartnerScanRecovery()
-        var now = t0 + 10_000
-        repeat(3) {
-            assertTrue(recovery.shouldRestart(now, t0, true))
-            now += 60_000
-        }
-        assertFalse(recovery.shouldRestart(now, t0, true))
-        // The partner is sighted again, then goes quiet once more.
-        val seenAgain = now + 1_000
-        assertFalse(recovery.shouldRestart(seenAgain + 2_000, seenAgain, true))
-        assertTrue(recovery.shouldRestart(seenAgain + 70_000, seenAgain, true))
-    }
-}
-
 class ScanHealthCounterTest {
     @Test
     fun `summary counts results, RaceMaster results and distinct addresses`() {
@@ -116,8 +52,10 @@ class ScanHealthCounterTest {
         counter.record(1_000, "A", isRaceMaster = false)
         counter.record(2_000, "A", isRaceMaster = false)
         counter.record(3_000, "B", isRaceMaster = true)
+        counter.recordRaw(50)
+        counter.recordRaw(7)
         assertEquals(
-            "results=3 raceMaster=1 addresses=2 lastResultAgo=7s lastRaceMasterAgo=7s",
+            "results=3 raw=57 raceMaster=1 addresses=2 lastResultAgo=7s lastRaceMasterAgo=7s",
             counter.summarizeAndReset(10_000),
         )
     }
@@ -128,7 +66,7 @@ class ScanHealthCounterTest {
         counter.record(1_000, "A", isRaceMaster = true)
         counter.summarizeAndReset(2_000)
         assertEquals(
-            "results=0 raceMaster=0 addresses=0 lastResultAgo=39s lastRaceMasterAgo=39s",
+            "results=0 raw=0 raceMaster=0 addresses=0 lastResultAgo=39s lastRaceMasterAgo=39s",
             counter.summarizeAndReset(40_000),
         )
     }
@@ -136,8 +74,173 @@ class ScanHealthCounterTest {
     @Test
     fun `nothing seen yet reads as never`() {
         assertEquals(
-            "results=0 raceMaster=0 addresses=0 lastResultAgo=never lastRaceMasterAgo=never",
+            "results=0 raw=0 raceMaster=0 addresses=0 lastResultAgo=never lastRaceMasterAgo=never",
             ScanHealthCounter().summarizeAndReset(5_000),
         )
+    }
+}
+
+class ScanStallTrackerTest {
+    private val t0 = 1_000_000L
+
+    /** [perSecond] results a second for [seconds] seconds starting at [from]; returns the end time. */
+    private fun ScanStallTracker.stream(from: Long, seconds: Int, perSecond: Int = 40): Long {
+        var t = from
+        repeat(seconds * perSecond) {
+            resultReceived(t)
+            t += 1_000L / perSecond
+        }
+        return t
+    }
+
+    @Test
+    fun `steady results are never a stall`() {
+        val tracker = ScanStallTracker()
+        val end = tracker.stream(t0, 10)
+        assertFalse(tracker.stallStarted(end + 500))
+    }
+
+    @Test
+    fun `an abrupt silence after a dense stream starts a stall, reported once`() {
+        val tracker = ScanStallTracker()
+        val end = tracker.stream(t0, 10)
+        assertFalse(tracker.stallStarted(end + 2_000))
+        assertTrue(tracker.stallStarted(end + 4_000))
+        assertFalse(tracker.stallStarted(end + 5_000))
+        assertFalse(tracker.stallStarted(end + 11_000))
+    }
+
+    @Test
+    fun `the silence is reported when results resume, flagged as following a dense stream`() {
+        val tracker = ScanStallTracker()
+        val end = tracker.stream(t0, 10)
+        tracker.stallStarted(end + 4_000)
+        val stall = tracker.resultReceived(end + 12_000)
+        assertEquals(true, stall?.denseBefore)
+        assertEquals(12_025L, stall?.silentMillis)
+    }
+
+    @Test
+    fun `a second stall is reported again after results resume`() {
+        val tracker = ScanStallTracker()
+        var end = tracker.stream(t0, 10)
+        assertTrue(tracker.stallStarted(end + 4_000))
+        end = tracker.stream(end + 12_000, 10)
+        assertTrue(tracker.stallStarted(end + 4_000))
+    }
+
+    @Test
+    fun `a stream that fades out over time is not a stall, so a phone walking away is still asked`() {
+        val tracker = ScanStallTracker()
+        // A handful of results a second as the phone leaves range: never dense.
+        var t = t0
+        repeat(40) { tracker.resultReceived(t); t += 1_000 }
+        assertFalse(tracker.stallStarted(t + 5_000))
+        assertEquals(false, tracker.resultReceived(t + 20_000)?.denseBefore)
+    }
+
+    @Test
+    fun `a phone in an empty field that never had a dense stream is not a stall`() {
+        val tracker = ScanStallTracker()
+        tracker.resultReceived(t0)
+        assertFalse(tracker.stallStarted(t0 + 60_000))
+    }
+
+    @Test
+    fun `a stream that fades to sparse just before it stops is not a stall`() {
+        val tracker = ScanStallTracker()
+        var t = tracker.stream(t0, 10)
+        // Out of range: the last several seconds are a trickle, not a dense stream.
+        repeat(8) { tracker.resultReceived(t); t += 1_000 }
+        assertFalse(tracker.stallStarted(t + 10_000))
+    }
+
+    @Test
+    fun `a short pause is not a stall`() {
+        val tracker = ScanStallTracker()
+        val end = tracker.stream(t0, 10)
+        assertFalse(tracker.stallStarted(end + 2_500))
+        assertEquals(null, tracker.resultReceived(end + 2_500))
+    }
+
+    @Test
+    fun `no results ever is not a stall`() {
+        assertFalse(ScanStallTracker().stallStarted(t0))
+    }
+}
+
+class ScanStallHoldTest {
+    private val t0 = 1_000_000L
+
+    @Test
+    fun `nothing reported is not suspected`() {
+        val hold = ScanStallHold()
+        assertFalse(hold.suspected(t0))
+        assertEquals(null, hold.lastStallEndedAtMillis())
+    }
+
+    @Test
+    fun `suspected from the stall starting until it ends, then for the settle period`() {
+        val hold = ScanStallHold()
+        hold.stallStarted(t0)
+        assertTrue(hold.suspected(t0 + 10_000))
+        hold.silenceEnded(t0 + 12_000, denseBefore = true)
+        assertTrue(hold.suspected(t0 + 13_000))
+        assertFalse(hold.suspected(t0 + 15_100))
+        assertEquals(t0 + 12_000, hold.lastStallEndedAtMillis())
+    }
+
+    @Test
+    fun `a silence that did not follow a dense stream leaves no stall end`() {
+        val hold = ScanStallHold()
+        hold.silenceEnded(t0, denseBefore = false)
+        assertFalse(hold.suspected(t0))
+        assertEquals(null, hold.lastStallEndedAtMillis())
+    }
+
+    @Test
+    fun `a stall that never reports its end stops counting after the cap`() {
+        val hold = ScanStallHold()
+        hold.stallStarted(t0)
+        assertTrue(hold.suspected(t0 + 59_000))
+        assertFalse(hold.suspected(t0 + 61_000))
+    }
+
+    @Test
+    fun `the BLE process dying clears a stall it had reported`() {
+        val hold = ScanStallHold()
+        hold.stallStarted(t0)
+        hold.reset()
+        assertFalse(hold.suspected(t0 + 1_000))
+    }
+}
+
+class ScanForwardFilterTest {
+    private val none = emptyList<java.util.UUID>()
+
+    @Test
+    fun `our beacons are forwarded, by name`() {
+        assertTrue(ScanForwardFilter.isOurs("RM.027-59", none))
+        assertTrue(ScanForwardFilter.isOurs("RM.1001+4", none))
+    }
+
+    @Test
+    fun `phones running the Mule service or the Mule Mode marker are forwarded`() {
+        assertTrue(ScanForwardFilter.isOurs(null, listOf(mobile.racemaster.data.mule.MuleGattProfile.SERVICE_UUID)))
+        assertTrue(ScanForwardFilter.isOurs(null, listOf(mobile.racemaster.data.mule.MuleGattProfile.MULE_MODE_MARKER_SERVICE_UUID)))
+    }
+
+    @Test
+    fun `a foreign beacon with no name or no race name is dropped`() {
+        assertFalse(ScanForwardFilter.isOurs(null, none))
+        assertFalse(ScanForwardFilter.isOurs("", none))
+        assertFalse(ScanForwardFilter.isOurs("Fitbit Charge 5", none))
+        assertFalse(ScanForwardFilter.isOurs("DX-CP27", none))
+        assertFalse(ScanForwardFilter.isOurs("RM.27-59", none))
+    }
+
+    @Test
+    fun `an unrelated service does not get through`() {
+        assertFalse(ScanForwardFilter.isOurs(null, listOf(java.util.UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"))))
     }
 }

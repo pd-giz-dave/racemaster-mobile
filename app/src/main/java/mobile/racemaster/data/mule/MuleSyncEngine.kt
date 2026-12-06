@@ -1191,13 +1191,20 @@ class MuleSyncEngine(
                 Log.d(TAG, "pull decision: key=$key deviceId=${freshInfo.deviceId} lastLineNumber=${freshInfo.lastLineNumber} since=$effectiveSince raceLikelyReset=$raceLikelyReset hasNewData=$hasNewData")
                 if (hasNewData) {
                     val result = runCatching {
-                        muleRepository.pullFrom(
-                            dialed,
-                            freshInfo.raceLabel,
-                            freshInfo.deviceId,
-                            freshInfo.deviceName,
-                            effectiveSince,
-                        )
+                        pullInPages(
+                            firstSince = effectiveSince,
+                            sourceLastLineNumber = freshInfo.lastLineNumber,
+                            currentSince = { muleRepository.lastPulledLineNumber(freshInfo.deviceId, freshInfo.raceLabel) },
+                        ) { since, maxRecords ->
+                            muleRepository.pullFrom(
+                                dialed,
+                                freshInfo.raceLabel,
+                                freshInfo.deviceId,
+                                freshInfo.deviceName,
+                                since,
+                                maxRecords = maxRecords,
+                            ).also { got -> bleConnectionLog.log("pull", "page: $peerLabel since=$since got=$got of last=${freshInfo.lastLineNumber}") }
+                        }
                     }.recordingAttempt(peerLabel)
                     result.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
                     result.onSuccess {
@@ -1261,15 +1268,22 @@ class MuleSyncEngine(
                     val relayHasPendingConfirmation = muleRepository.hasSinkConfirmationToRelay(entry.originDeviceId, entry.originRaceLabel)
                     if (entry.lastLineNumber - effectiveRelaySince <= 0 && !relayHasPendingConfirmation) continue
                     val relayResult = runCatching {
-                        muleRepository.pullFrom(
-                            dialed,
-                            sourceRaceLabel = entry.originRaceLabel,
-                            sourceDeviceId = entry.originDeviceId,
-                            sourceDeviceName = entry.originDeviceName,
-                            sinceLineNumber = effectiveRelaySince,
-                            requestOriginDeviceId = entry.originDeviceId,
-                            requestOriginRaceLabel = entry.originRaceLabel,
-                        )
+                        pullInPages(
+                            firstSince = effectiveRelaySince,
+                            sourceLastLineNumber = entry.lastLineNumber,
+                            currentSince = { muleRepository.lastPulledLineNumber(entry.originDeviceId, entry.originRaceLabel) },
+                        ) { since, maxRecords ->
+                            muleRepository.pullFrom(
+                                dialed,
+                                sourceRaceLabel = entry.originRaceLabel,
+                                sourceDeviceId = entry.originDeviceId,
+                                sourceDeviceName = entry.originDeviceName,
+                                sinceLineNumber = since,
+                                requestOriginDeviceId = entry.originDeviceId,
+                                requestOriginRaceLabel = entry.originRaceLabel,
+                                maxRecords = maxRecords,
+                            )
+                        }
                     }.recordingAttempt(peerLabel)
                     relayResult.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
                     relayResult.onSuccess {
@@ -1546,6 +1560,49 @@ internal fun describeSubprocessFailureMessage(message: String?): String? = when 
  * under the old key, resurrecting an unresolved "Discovering…" ghost for a phone that was already
  * resolved — which the next tick then dialed again, at an address that had usually rotated away.
  */
+
+/** Records per page when a Mule pulls a source's backlog. A page of this size is ~40 notification
+ *  chunks — comfortably inside what one BLE link delivers before the pull window closes. Seen live:
+ *  with no cap, a Mule that had fallen ~1,150 lines behind asked for them all in one 294-chunk
+ *  stream, which stalled around chunk 210 and was abandoned every visit; the Mule's position never
+ *  advanced, so the backlog only grew and nothing ever reached the web app. See also
+ *  PullRequest.maxRecords's own doc. */
+internal const val MULE_PULL_PAGE_RECORDS = 150
+
+/** Pages fetched in one visit, so one source with a huge backlog can't hold the link (and the rest
+ *  of the tick) for ever — the next visit carries on from where this one stopped. */
+internal const val MULE_PULL_MAX_PAGES_PER_VISIT = 20
+
+/**
+ * Pulls a source's backlog as bounded pages over the one connection a visit already holds, rather
+ * than one unbounded transfer (see [MULE_PULL_PAGE_RECORDS] for why). [pull] fetches one page that
+ * starts after the given line number and returns how many records it stored; [currentSince] reads
+ * where the pulled data now reaches. Stops on a short page (caught up), when a page made no
+ * progress, when the source's last line has been reached, or after [maxPages]. A failure on a later
+ * page propagates, but earlier pages are already stored — the next visit resumes after them.
+ * Returns the total stored.
+ */
+internal suspend fun pullInPages(
+    firstSince: Long,
+    sourceLastLineNumber: Long,
+    currentSince: suspend () -> Long,
+    pageSize: Int = MULE_PULL_PAGE_RECORDS,
+    maxPages: Int = MULE_PULL_MAX_PAGES_PER_VISIT,
+    pull: suspend (since: Long, maxRecords: Int) -> Int,
+): Int {
+    var since = firstSince
+    var total = 0
+    repeat(maxPages) {
+        val got = pull(since, pageSize)
+        total += got
+        if (got < pageSize) return total
+        val next = currentSince()
+        if (next <= since || next >= sourceLastLineNumber) return total
+        since = next
+    }
+    return total
+}
+
 /** True when [key]'s entry is still unresolved while another entry has already resolved the phone
  *  whose short id [shortDeviceId] was decoded from it — i.e. it's a stale duplicate under another
  *  address and shouldn't be dialed. False when the phone can't be identified ([shortDeviceId] null):

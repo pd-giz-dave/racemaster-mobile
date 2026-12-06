@@ -34,56 +34,18 @@ internal class ScanSessionTracker {
 }
 
 /**
- * When [mobile.racemaster.data.peersync.PeerSyncEngine] should restart the shared BLE scan because
- * the partner it was paired with has gone unseen — a scan can go deaf for the one kind of
- * advertisement that matters while the rest of the radio looks healthy, and restarting Count Mode
- * (which restarts the scan) was observed to bring the partner straight back.
- *
- * Only ever the scan is restarted: nothing here touches the nearby-peer map, the pick or its grace
- * period, or the beacon sighting times, so a partner that really has walked away is handled exactly
- * as before — it still ages out, un-pairs and (with no beacons either) raises "Left the pen?". The
- * only cost of a restart when the partner is genuinely gone is a scan that finds nothing again.
- * Bounded by a cooldown and a per-absence cap so a long absence doesn't restart forever; a sighting
- * of the partner ends the absence and resets the cap.
- */
-internal class PartnerScanRecovery(
-    private val unseenMillis: Long = 8_000L,
-    private val cooldownMillis: Long = 60_000L,
-    private val maxRestartsPerAbsence: Int = 3,
-) {
-    private var lastRestartAtMillis: Long? = null
-    private var restartsThisAbsence = 0
-
-    /** [partnerLastSeenAtMillis] is the last advertisement seen from the partner this phone was
-     *  paired with (null if it never had one); [expectingPartner] is false when this phone isn't
-     *  actively looking for one (no mode screen up). True means "restart the scan now" — and counts
-     *  it as done. */
-    @Synchronized
-    fun shouldRestart(nowMillis: Long, partnerLastSeenAtMillis: Long?, expectingPartner: Boolean): Boolean {
-        if (!expectingPartner || partnerLastSeenAtMillis == null) {
-            restartsThisAbsence = 0
-            return false
-        }
-        if (nowMillis - partnerLastSeenAtMillis < unseenMillis) {
-            restartsThisAbsence = 0
-            return false
-        }
-        if (restartsThisAbsence >= maxRestartsPerAbsence) return false
-        val last = lastRestartAtMillis
-        if (last != null && nowMillis - last < cooldownMillis) return false
-        lastRestartAtMillis = nowMillis
-        restartsThisAbsence++
-        return true
-    }
-}
-
-/**
- * Counts the shared scan's results over an interval, for the periodic scan-health log line — the
+ * Counts the shared scan's results over an interval, for the periodic scan-health line — the
  * evidence that was missing when two phones stopped seeing each other: whether results stopped
  * arriving altogether, or only the ones from RaceMaster phones did.
+ *
+ * `results` counts what the BLE process forwarded to this process (only our beacons and phones —
+ * see [ScanForwardFilter]); `raw` counts everything the radio delivered, reported separately by
+ * that process ([recordRaw]), so a quiet `results` next to a busy `raw` reads as "nothing of ours
+ * nearby" and not as "the scan died".
  */
 internal class ScanHealthCounter {
     private var total = 0
+    private var rawTotal = 0
     private var raceMaster = 0
     private var lastResultAtMillis: Long? = null
     private var lastRaceMasterAtMillis: Long? = null
@@ -100,16 +62,152 @@ internal class ScanHealthCounter {
         }
     }
 
+    /** Adds [rawResults] — every result the radio delivered in the BLE process, filtered or not. */
+    @Synchronized
+    fun recordRaw(rawResults: Int) {
+        rawTotal += rawResults
+    }
+
     /** One log line for the interval since the previous call, then starts a new interval. The
      *  "ago" figures span the whole run, not just the interval, so a long silence stays visible. */
     @Synchronized
     fun summarizeAndReset(nowMillis: Long): String {
         fun ago(at: Long?) = at?.let { "${(nowMillis - it) / 1000}s" } ?: "never"
-        val line = "results=$total raceMaster=$raceMaster addresses=${distinct.size} " +
+        val line = "results=$total raw=$rawTotal raceMaster=$raceMaster addresses=${distinct.size} " +
             "lastResultAgo=${ago(lastResultAtMillis)} lastRaceMasterAgo=${ago(lastRaceMasterAtMillis)}"
         total = 0
+        rawTotal = 0
         raceMaster = 0
         distinct.clear()
         return line
+    }
+}
+
+/** One finished scan silence: how long no results arrived, and whether the scan had been delivering
+ *  a dense stream just before it stopped (the signature of a stall, see [ScanStallTracker]). */
+internal data class ScanStall(val silentMillis: Long, val denseBefore: Boolean)
+
+/**
+ * Spots the shared scan abruptly going silent while it was delivering a dense stream of results.
+ * Runs in the BLE process on the RAW stream — everything the radio delivers, before [ScanForwardFilter]
+ * drops what isn't ours — because the density of that raw stream is the evidence (see below), and
+ * the main process only sees the filtered remainder.
+ *
+ * Seen live on one phone, repeatedly: the Bluetooth stack stopped delivering scan results for 10-40s
+ * (usually while a GATT link was hung or being torn down), then delivered the held-back results in
+ * one burst. The beacons and the partner both looked absent for the duration, which Count Mode read
+ * as "walked away" ("Left the pen?"). The results were late, not lost.
+ *
+ * What tells it from a phone that has really left: a stall is an ABRUPT cut from a dense stream (the
+ * pen has dozens of advertisers; the scan was delivering several results a second) to nothing at all,
+ * while moving out of range fades the stream out over several seconds, and a phone in an empty field
+ * never had a dense stream to cut. Pure, so the rule is unit-testable.
+ */
+internal class ScanStallTracker(
+    private val silentMillis: Long = 3_000L,
+    private val densityWindowMillis: Long = 5_000L,
+    private val denseResultCount: Int = 30,
+) {
+    private val recentResults = ArrayDeque<Long>()
+    private var lastResultAtMillis: Long? = null
+    private var denseAtLastResult = false
+    private var startReported = false
+
+    /** Records a scan result. Returns the silence it ended when that was at least [silentMillis]
+     *  long, else null. */
+    @Synchronized
+    fun resultReceived(nowMillis: Long): ScanStall? {
+        val previous = lastResultAtMillis
+        val wasDense = denseAtLastResult
+        recentResults.addLast(nowMillis)
+        while (recentResults.isNotEmpty() && nowMillis - recentResults.first() > densityWindowMillis) recentResults.removeFirst()
+        lastResultAtMillis = nowMillis
+        denseAtLastResult = recentResults.size >= denseResultCount
+        startReported = false
+        if (previous == null || nowMillis - previous < silentMillis) return null
+        return ScanStall(nowMillis - previous, wasDense)
+    }
+
+    /** True exactly once per stall, from the first poll that finds the scan in an abrupt silence —
+     *  dense just before, nothing for [silentMillis] since. Polled, since silence is by definition
+     *  not a result arriving. */
+    @Synchronized
+    fun stallStarted(nowMillis: Long): Boolean {
+        if (startReported) return false
+        val last = lastResultAtMillis ?: return false
+        if (!denseAtLastResult || nowMillis - last < silentMillis) return false
+        startReported = true
+        return true
+    }
+}
+
+/**
+ * The main process's view of the BLE process's stall reports (see [ScanStallTracker]): whether the
+ * scan is stalled right now, and when the last stall ended, so Count Mode can hold off "Left the pen?"
+ * while results are late and give beacons a fair chance to be heard again once they resume.
+ *
+ * Times are this process's own receipt times for the reports — the hop is a oneway Binder call, so
+ * the lag is negligible against the seconds-scale rules here. A stall that never reports its end
+ * (the BLE process died mid-stall) stops counting after [maxStallMillis]; real stalls were 10-40s.
+ * Pure, so the rule is unit-testable.
+ */
+internal class ScanStallHold(
+    private val settleMillis: Long = 3_000L,
+    private val maxStallMillis: Long = 60_000L,
+) {
+    private var stalledSinceMillis: Long? = null
+    private var stallEndedAtMillis: Long? = null
+
+    @Synchronized
+    fun stallStarted(nowMillis: Long) {
+        stalledSinceMillis = nowMillis
+    }
+
+    /** Results resumed after a silence of [silentMillis]. Only a silence that followed a dense stream
+     *  counts as a stall end (starts the settle period and the quiet clock). */
+    @Synchronized
+    fun silenceEnded(nowMillis: Long, denseBefore: Boolean) {
+        stalledSinceMillis = null
+        if (denseBefore) stallEndedAtMillis = nowMillis
+    }
+
+    /** The BLE process went away: whatever it had reported is moot. */
+    @Synchronized
+    fun reset() {
+        stalledSinceMillis = null
+    }
+
+    /** When the most recent stall ended (results resumed), or null if none has. Anything judging
+     *  "how long has X been quiet" should not count time before this: the scan wasn't listening. */
+    @Synchronized
+    fun lastStallEndedAtMillis(): Long? = stallEndedAtMillis
+
+    /** True while the scan is stalled, or only just stopped being. */
+    @Synchronized
+    fun suspected(nowMillis: Long): Boolean {
+        val since = stalledSinceMillis
+        if (since != null && nowMillis - since < maxStallMillis) return true
+        val ended = stallEndedAtMillis
+        return ended != null && nowMillis - ended < settleMillis
+    }
+}
+
+/**
+ * Which scan results are worth forwarding from the BLE process to the main one: our own beacons
+ * (named `RM.NNN±P`, see [mobile.racemaster.data.beacon.DxCp27Protocol.parseRaceDeviceName]) and
+ * RaceMaster phones (the Mule GATT service, or the Mule Mode marker service).
+ *
+ * Everything else in the room — other people's beacons, headphones, watches — is dropped before it
+ * crosses the process boundary. A room full of foreign iBeacons (30, each once a second, seen live)
+ * otherwise puts dozens of results a second through Binder and every consumer's filter for no use
+ * to anyone: every consumer of the shared scan already discards all of it. The one thing that needs
+ * unfiltered results, programming a beacon, runs its own scan (DxCp27Client) and never passes
+ * through here. Pure, so the rule is unit-testable.
+ */
+internal object ScanForwardFilter {
+    fun isOurs(name: String?, serviceUuids: Collection<java.util.UUID>): Boolean {
+        if (name != null && mobile.racemaster.data.beacon.DxCp27Protocol.parseRaceDeviceName(name) != null) return true
+        return mobile.racemaster.data.mule.MuleGattProfile.SERVICE_UUID in serviceUuids ||
+            mobile.racemaster.data.mule.MuleGattProfile.MULE_MODE_MARKER_SERVICE_UUID in serviceUuids
     }
 }

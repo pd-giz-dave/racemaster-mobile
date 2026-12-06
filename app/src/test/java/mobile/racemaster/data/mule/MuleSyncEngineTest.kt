@@ -453,3 +453,75 @@ class MuleSyncEngineTest {
         assertFalse(isSupersededByResolved(devices, "7D:02:3F:0C:32:F3", MuleGattProfile.shortDeviceId("phone-a")))
     }
 }
+
+class PullInPagesTest {
+    /** A fake source holding lines 1..[last]; [pull] returns the earliest [maxRecords] lines after `since`. */
+    private class Source(val last: Long) {
+        var stored = 0L
+        val requests = mutableListOf<Pair<Long, Int>>()
+        suspend fun pull(since: Long, maxRecords: Int): Int {
+            requests += since to maxRecords
+            val got = minOf(maxRecords.toLong(), last - since).coerceAtLeast(0).toInt()
+            stored = since + got
+            return got
+        }
+    }
+
+    @Test
+    fun `a small backlog is one short page`() = kotlinx.coroutines.runBlocking {
+        val source = Source(last = 40)
+        val total = pullInPages(0, 40, { source.stored }, pageSize = 150) { s, m -> source.pull(s, m) }
+        assertEquals(40, total)
+        assertEquals(listOf(0L to 150), source.requests)
+    }
+
+    @Test
+    fun `a large backlog is fetched page after page until caught up`() = kotlinx.coroutines.runBlocking {
+        val source = Source(last = 1_149)
+        val total = pullInPages(3_581 - 3_581, 1_149, { source.stored }, pageSize = 150) { s, m -> source.pull(s, m) }
+        assertEquals(1_149, total)
+        assertEquals(8, source.requests.size)
+        assertTrue(source.requests.all { it.second == 150 })
+        assertEquals(listOf(0L, 150L, 300L, 450L, 600L, 750L, 900L, 1_050L), source.requests.map { it.first })
+    }
+
+    @Test
+    fun `an exact multiple of the page size ends when the source's last line is reached`() = kotlinx.coroutines.runBlocking {
+        val source = Source(last = 300)
+        val total = pullInPages(0, 300, { source.stored }, pageSize = 150) { s, m -> source.pull(s, m) }
+        assertEquals(300, total)
+        assertEquals(2, source.requests.size)
+    }
+
+    @Test
+    fun `stops when a full page makes no progress, rather than looping`() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        val total = pullInPages(10, 1_000, { 10L }, pageSize = 150) { _, m -> calls++; m }
+        assertEquals(150, total)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `stops after the per-visit page cap and leaves the rest for the next visit`() = kotlinx.coroutines.runBlocking {
+        val source = Source(last = 1_000_000)
+        val total = pullInPages(0, 1_000_000, { source.stored }, pageSize = 150, maxPages = 5) { s, m -> source.pull(s, m) }
+        assertEquals(750, total)
+        assertEquals(5, source.requests.size)
+    }
+
+    @Test
+    fun `a failure on a later page propagates after the earlier pages were stored`() = kotlinx.coroutines.runBlocking {
+        val source = Source(last = 1_000)
+        var failure: Throwable? = null
+        try {
+            pullInPages(0, 1_000, { source.stored }, pageSize = 150) { s, m ->
+                if (s >= 300) throw IllegalStateException("link dropped")
+                source.pull(s, m)
+            }
+        } catch (e: IllegalStateException) {
+            failure = e
+        }
+        assertEquals("link dropped", failure?.message)
+        assertEquals(300L, source.stored)
+    }
+}

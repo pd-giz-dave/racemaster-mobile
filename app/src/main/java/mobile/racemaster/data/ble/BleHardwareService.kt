@@ -147,6 +147,23 @@ class BleHardwareService : Service() {
     private suspend fun runScanSession() = supervisorScope {
         while (isActive) {
             val lastResultAtMillis = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
+            // This session's view of the RAW stream — see ScanStallTracker and ScanForwardFilter for why
+            // both live here, ahead of the process boundary, rather than in the main process.
+            val stallTracker = ScanStallTracker()
+            val rawResults = java.util.concurrent.atomic.AtomicInteger()
+            val forwardedResults = java.util.concurrent.atomic.AtomicInteger()
+            val reporter = launch {
+                var untilStats = SCAN_STATS_INTERVAL.inWholeMilliseconds
+                while (true) {
+                    delay(SCAN_STALL_POLL_INTERVAL)
+                    if (stallTracker.stallStarted(System.currentTimeMillis())) callback?.onScanStallStarted()
+                    untilStats -= SCAN_STALL_POLL_INTERVAL.inWholeMilliseconds
+                    if (untilStats <= 0) {
+                        untilStats = SCAN_STATS_INTERVAL.inWholeMilliseconds
+                        callback?.onScanStats(rawResults.getAndSet(0), forwardedResults.getAndSet(0))
+                    }
+                }
+            }
             val collector = launch {
                 desiredLowLatencyScanning
                     .flatMapLatest { ll -> (if (ll) lowLatencyScanner else balancedScanner).advertisements }
@@ -158,7 +175,15 @@ class BleHardwareService : Service() {
                     }
                     .collect { advertisement ->
                         lastResultAtMillis.set(android.os.SystemClock.elapsedRealtime())
-                        callback?.onScanResult(advertisement.toDto())
+                        rawResults.incrementAndGet()
+                        stallTracker.resultReceived(System.currentTimeMillis())?.let { stall ->
+                            callback?.onScanSilenceEnded(stall.silentMillis, stall.denseBefore)
+                        }
+                        // Everything not ours stops here: it never crosses the process boundary.
+                        if (ScanForwardFilter.isOurs(advertisement.name, advertisement.uuids.map { it.toJavaUuid() })) {
+                            forwardedResults.incrementAndGet()
+                            callback?.onScanResult(advertisement.toDto())
+                        }
                     }
             }
             var silent = false
@@ -171,6 +196,7 @@ class BleHardwareService : Service() {
                 }
             }
             collector.join()
+            reporter.cancel()
             if (!isActive) break
             Log.w(TAG, if (silent) "shared BLE scan delivered nothing for $SCAN_SILENCE_RESTART — restarting it" else "shared BLE scan flow ended — restarting it")
             delay(SCAN_RETRY_DELAY)
@@ -1364,6 +1390,11 @@ class BleHardwareService : Service() {
         // See runScanSession.
         private val SCAN_SILENCE_RESTART = 30_000.milliseconds
         private val SCAN_SILENCE_CHECK_INTERVAL = 5_000.milliseconds
+
+        // How often a silent scan is checked for the start of a stall (it can't announce itself — silence
+        // is no result arriving), and how often the raw/forwarded counts are reported to the main process.
+        private val SCAN_STALL_POLL_INTERVAL = 1_000.milliseconds
+        private val SCAN_STATS_INTERVAL = 5_000.milliseconds
 
         // Same values/reasoning as MulePullClient's own pre-migration CONNECT_TIMEOUT/
         // CONNECT_SETTLE_DELAY/READ_TIMEOUT/ACK_WRITE_TIMEOUT/MAX_CONCURRENT_CENTRAL_CONNECTS —

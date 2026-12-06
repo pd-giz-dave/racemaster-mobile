@@ -241,7 +241,7 @@ class CountModeViewModel(
     private val peerGroupDetector: PeerGroupDetector,
     private val peerSyncRepository: PeerSyncRepository,
     private val peerSyncEngine: PeerSyncEngine,
-    bluetoothStateRepository: BluetoothStateRepository,
+    private val bluetoothStateRepository: BluetoothStateRepository,
     locationStateRepository: LocationStateRepository,
     private val serverStatusRepository: ServerStatusRepository,
     private val bleConnectionLog: BleConnectionLog,
@@ -586,11 +586,21 @@ class CountModeViewModel(
             lastDetectedAtMillis.values.maxOrNull() ?: Long.MIN_VALUE,
             restoredFloor ?: Long.MIN_VALUE,
         ).takeIf { it != Long.MIN_VALUE }
-        val beaconQuietLongEnough = lastBeaconAtMillis != null && now - lastBeaconAtMillis >= WALKED_AWAY_QUIET_MILLIS
+        // Quiet is measured from the later of the last beacon and the end of the last scan stall: the
+        // scan wasn't listening during one, so that time says nothing about the beacons, and they
+        // need a full quiet period of working scan after it before being presumed gone.
+        val quietSinceMillis = lastBeaconAtMillis?.let { maxOf(it, bluetoothStateRepository.lastScanStallEndedAtMillis() ?: Long.MIN_VALUE) }
+        val beaconQuietLongEnough = quietSinceMillis != null && now - quietSinceMillis >= WALKED_AWAY_QUIET_MILLIS
         if (!beaconQuietLongEnough) {
             walkedAwaySnoozedUntilMillis = 0L
             return
         }
+        // Beacons look quiet when the whole scan abruptly stops delivering (the Bluetooth stack
+        // holds results back for ~10-13s, then delivers them late in a burst) — that's the stack
+        // misbehaving, not the operator leaving, so don't ask while it is. Only an abrupt cut from
+        // a dense stream counts (see ScanStallTracker): a phone walking out of range fades out, and
+        // one in an empty field never had a dense stream, so both are still asked.
+        if (bluetoothStateRepository.isScanStallSuspected()) return
         if (now < walkedAwaySnoozedUntilMillis) return
         // Mid-negotiation (an operator actively being asked to pick among 3+ nearby peers) is
         // not "isolated" even though there's currently no confirmed partner either way.

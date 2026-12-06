@@ -1148,7 +1148,7 @@ class PeripheralSyncService : Service() {
                                         originDeviceId == null && request.countStatusOnly ->
                                             computeCountStatusEventsPayload(request.sinceLineNumber, request.maxRecords)
                                         originDeviceId == null -> computeRecordsPayload(request.sinceLineNumber, request.maxRecords)
-                                        else -> computeRelayedRecordsPayload(originDeviceId, request.originRaceLabel.orEmpty(), request.sinceLineNumber)
+                                        else -> computeRelayedRecordsPayload(originDeviceId, request.originRaceLabel.orEmpty(), request.sinceLineNumber, request.maxRecords)
                                     }
                                 }
                             }
@@ -1548,14 +1548,25 @@ class PeripheralSyncService : Service() {
     // line-number delta matters here, exactly like computeRecordsPayload's own behavior — a
     // record already on the server must still be offered to a neighbor mule that hasn't caught
     // up to it yet.
-    private suspend fun computeRelayedRecordsPayload(originDeviceId: String, originRaceLabel: String, sinceLineNumber: Long): String {
+    // maxRecords: same page cap as computeRecordsPayload — a Mule catching up on a large backlog of
+    // a relayed origin asks for it in bounded pages too (see PullRequest.maxRecords's own doc).
+    private suspend fun computeRelayedRecordsPayload(
+        originDeviceId: String,
+        originRaceLabel: String,
+        sinceLineNumber: Long,
+        maxRecords: Int? = null,
+    ): String {
         val tombstoned = selfTombstoneFor(originDeviceId, originRaceLabel)
         if (tombstoned != null) {
             val records = container.raceRepository.getHistorySinceLineNumber(tombstoned.id, sinceLineNumber)
+                .let { if (maxRecords != null) it.take(maxRecords) else it }
                 .map { row -> row.toSyncRecord(tombstoned.timeModeStartedAtMillis) }
             return json.encodeToString(records)
         }
-        return json.encodeToString(container.muleRepository.relayedRecordsSince(originDeviceId, originRaceLabel, sinceLineNumber))
+        return json.encodeToString(
+            container.muleRepository.relayedRecordsSince(originDeviceId, originRaceLabel, sinceLineNumber)
+                .let { if (maxRecords != null) it.take(maxRecords) else it },
+        )
     }
 
     // Answers a PullRequest.requestRelayManifest request — this device's own current relay

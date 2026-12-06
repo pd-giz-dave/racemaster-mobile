@@ -18,6 +18,14 @@ oneway interface IBleHardwareCallback {
     // --- Central: scanning ---
     void onScanResult(in AdvertisementDto advertisement);
     void onScanFailed(long requestId, String reason);
+    // About the RAW scan (everything the radio delivers, before the BLE process drops what isn't
+    // ours — see ScanForwardFilter), which the main process no longer sees directly.
+    // The scan went abruptly silent after a dense stream (see ScanStallTracker).
+    void onScanStallStarted();
+    // Results resumed after a silence of at least a few seconds.
+    void onScanSilenceEnded(long silentMillis, boolean denseBefore);
+    // Every few seconds while scanning: how many raw results arrived, and how many were forwarded.
+    void onScanStats(int rawResults, int forwardedResults);
 
     // --- Central: connect/GATT ---
     void onConnectResult(long requestId, in ConnectResultDto result);

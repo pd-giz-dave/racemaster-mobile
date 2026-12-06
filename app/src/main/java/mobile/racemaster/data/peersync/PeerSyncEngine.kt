@@ -29,7 +29,6 @@ import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import mobile.racemaster.data.db.entity.HistoryMode
-import mobile.racemaster.data.ble.PartnerScanRecovery
 import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.MuleGattProfile
@@ -353,7 +352,6 @@ class PeerSyncEngine(
         started = true
         startDiscoveryLoop()
         startDetectionLoop()
-        startScanRecoveryLoop()
         startPullLoop()
     }
 
@@ -493,27 +491,6 @@ class PeerSyncEngine(
         val ownPick: Long?,
         val active: Boolean,
     )
-
-    // Restarts the shared BLE scan when the partner this phone was paired with has gone unseen for a
-    // few seconds while a mode screen is up. Seen live: two phones stopped seeing each other for hours
-    // while everything else looked healthy, and restarting Count Mode (which restarts the scan)
-    // brought them straight back. Deliberately touches nothing but the scan — see
-    // PartnerScanRecovery for why a partner that has genuinely walked away is handled exactly as
-    // before (it still ages out of nearbyPeersFlow, un-pairs after the grace period, and with no
-    // beacons either, raises "Left the pen?").
-    private fun startScanRecoveryLoop() {
-        val recovery = PartnerScanRecovery()
-        engineScope.launch {
-            while (isActive) {
-                delay(SCAN_RECOVERY_CHECK_INTERVAL)
-                val now = System.currentTimeMillis()
-                val lastSeen = partnerLastSeenAtMillisFlow.value
-                if (recovery.shouldRestart(now, lastSeen, expectingPartner = screenActiveFlow.value)) {
-                    muleRepository.restartScan("paired partner unseen for ${lastSeen?.let { (now - it) / 1000 }}s")
-                }
-            }
-        }
-    }
 
     private fun startDetectionLoop() {
         engineScope.launch {
@@ -911,7 +888,6 @@ class PeerSyncEngine(
         // relative to Mule's own advertise interval so a single missed scan window doesn't
         // flicker a genuinely-still-nearby peer in and out.
         private val PEER_PRESENCE_TIMEOUT = 15.seconds
-        private val SCAN_RECOVERY_CHECK_INTERVAL = 2.seconds
         private val PULL_INTERVAL = 1.seconds
         // See startPullLoop's own doc. Upper bound (exclusive) for the random per-tick jitter
         // added on top of PULL_INTERVAL, in milliseconds — comparable in size to PULL_INTERVAL

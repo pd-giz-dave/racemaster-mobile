@@ -3,6 +3,7 @@ package mobile.racemaster.data.mule
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import kotlinx.coroutines.delay
+import mobile.racemaster.data.ble.ScanStallHold
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -201,11 +202,35 @@ class BluetoothStateRepository(private val context: Context) {
      *  "Registered" throughout, with zero actual scan/GATT activity for hours. */
     val lastScanResultAtMillis: StateFlow<Long?> = lastScanResultAtMillisFlow.asStateFlow()
 
-    /** Called from [MulePullClient.sharedAdvertisements]'s own `.onEach {}` on every advertisement
-     *  the shared scan delivers — see [lastScanResultAtMillis]'s own doc. */
-    fun recordScanResult() {
+    /** Called whenever the BLE process reports the radio delivered results (see
+     *  [ScanHealthEvent.Stats]) — see [lastScanResultAtMillis]'s own doc. Fed from the RAW count, not
+     *  from what the BLE process forwards: with nothing of ours nearby it forwards nothing, and
+     *  that must not read as a dead scan. */
+    fun recordScanActivity() {
         lastScanResultAtMillisFlow.value = System.currentTimeMillis()
     }
+
+    private val scanStallHold = ScanStallHold()
+
+    /** The BLE process reports the scan went abruptly silent after a dense stream — see
+     *  [ScanStallHold]. */
+    fun recordScanStallStarted() = scanStallHold.stallStarted(System.currentTimeMillis())
+
+    /** The BLE process reports results resumed after a silence. */
+    fun recordScanSilenceEnded(denseBefore: Boolean) = scanStallHold.silenceEnded(System.currentTimeMillis(), denseBefore)
+
+    /** The BLE process died and was rebound: forget any stall it had reported. */
+    fun recordScanSubprocessRestarted() = scanStallHold.reset()
+
+    /** True when the shared scan has abruptly gone silent after a dense stream (or only just
+     *  resumed) — see [ScanStallHold]. Callers judging "nothing nearby" from scan silence should
+     *  hold off while it is: the results are late, not gone. */
+    fun isScanStallSuspected(): Boolean = scanStallHold.suspected(System.currentTimeMillis())
+
+    /** When the shared scan last resumed after a stall (see [ScanStallHold]), or null. "Nothing
+     *  heard for N seconds" judgements should only count time from here: results held back during a
+     *  stall arrive late, and beacons need a fair chance to be heard again once it's over. */
+    fun lastScanStallEndedAtMillis(): Long? = scanStallHold.lastStallEndedAtMillis()
 
     private val connectWedgeStreakFlow = MutableStateFlow(0)
 

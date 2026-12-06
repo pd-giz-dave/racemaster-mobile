@@ -57,6 +57,10 @@ class BleSubprocessConnection(private val context: Context) {
     private val scanResults = MutableSharedFlow<AdvertisementDto>(extraBufferCapacity = 64)
     private val scanFailures = MutableSharedFlow<Pair<Long, String>>(extraBufferCapacity = 16)
 
+    /** What the BLE process reports about the raw scan, which this process no longer sees. A
+     *  [ScanHealthEvent.SubprocessRestarted] follows the process dying. */
+    val scanHealthEvents = MutableSharedFlow<ScanHealthEvent>(extraBufferCapacity = 64)
+
     // One entry per in-flight request-correlated call below, keyed by that call's own requestId
     // — ConcurrentHashMap since BleHardwareService's own callback Binder thread (resolving these)
     // and whichever coroutine issued the call (inserting/removing its own entry) are never
@@ -101,6 +105,15 @@ class BleSubprocessConnection(private val context: Context) {
         }
         override fun onScanFailed(requestId: Long, reason: String?) {
             scanFailures.tryEmit(requestId to (reason ?: "unknown"))
+        }
+        override fun onScanStallStarted() {
+            scanHealthEvents.tryEmit(ScanHealthEvent.StallStarted)
+        }
+        override fun onScanSilenceEnded(silentMillis: Long, denseBefore: Boolean) {
+            scanHealthEvents.tryEmit(ScanHealthEvent.SilenceEnded(silentMillis, denseBefore))
+        }
+        override fun onScanStats(rawResults: Int, forwardedResults: Int) {
+            scanHealthEvents.tryEmit(ScanHealthEvent.Stats(rawResults, forwardedResults))
         }
         override fun onConnectResult(requestId: Long, result: ConnectResultDto?) {
             pendingConnects.remove(requestId)?.complete(
@@ -194,6 +207,7 @@ class BleSubprocessConnection(private val context: Context) {
         pendingPong = null
         failAllPending()
         subprocessDeaths.tryEmit(Unit)
+        scanHealthEvents.tryEmit(ScanHealthEvent.SubprocessRestarted)
         context.unbindService(serviceConnection)
         bind()
     }
@@ -659,4 +673,20 @@ internal fun batchedForBinderSafety(chunks: List<ByteArray>): List<List<ByteArra
     }
     if (current.isNotEmpty()) batches += current
     return batches
+}
+
+/** A report from the BLE process about the raw scan — see [IBleHardwareCallback.onScanStats] and
+ *  its neighbours. */
+sealed interface ScanHealthEvent {
+    /** The scan went abruptly silent after a dense stream. */
+    data object StallStarted : ScanHealthEvent
+
+    /** Results resumed after a silence of [silentMillis]; [denseBefore] says it cut off a dense stream. */
+    data class SilenceEnded(val silentMillis: Long, val denseBefore: Boolean) : ScanHealthEvent
+
+    /** Counts for the last few seconds: everything the radio delivered, and what was forwarded. */
+    data class Stats(val rawResults: Int, val forwardedResults: Int) : ScanHealthEvent
+
+    /** The BLE process died and was rebound: anything it had reported is moot. */
+    data object SubprocessRestarted : ScanHealthEvent
 }
