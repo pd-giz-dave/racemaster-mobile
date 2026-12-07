@@ -71,6 +71,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import mobile.racemaster.data.mule.AdvertisingRefreshCoalescer
 import mobile.racemaster.data.mule.MuleGattProfile
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.toJavaUuid
 import kotlin.uuid.toKotlinUuid
@@ -137,6 +138,10 @@ class BleHardwareService : Service() {
     // subscribers (MuleSyncEngine, PeerSyncEngine, BeaconScanEngine, ...).
     private var scanJob: Job? = null
     private val scanSession = ScanSessionTracker()
+    private val scanRestartPolicy = ScanRestartPolicy(
+        maxAgeMillis = SCAN_MAX_AGE.inWholeMilliseconds,
+        maxSilenceMillis = SCAN_SILENCE_RESTART.inWholeMilliseconds,
+    )
 
     // The native scan for one session. Restarts the underlying scan when the scanner's flow ends
     // without an error (nothing retried that before — it left the scan silently dead while the main
@@ -186,11 +191,14 @@ class BleHardwareService : Service() {
                         }
                     }
             }
-            var silent = false
+            var restartReason: ScanRestartReason? = null
+            val startedAtMillis = android.os.SystemClock.elapsedRealtime()
             while (collector.isActive) {
                 delay(SCAN_SILENCE_CHECK_INTERVAL)
-                if (android.os.SystemClock.elapsedRealtime() - lastResultAtMillis.get() >= SCAN_SILENCE_RESTART.inWholeMilliseconds) {
-                    silent = true
+                restartReason = scanRestartPolicy.reasonToRestart(
+                    startedAtMillis, lastResultAtMillis.get(), android.os.SystemClock.elapsedRealtime(),
+                )
+                if (restartReason != null) {
                     collector.cancel()
                     break
                 }
@@ -198,7 +206,15 @@ class BleHardwareService : Service() {
             collector.join()
             reporter.cancel()
             if (!isActive) break
-            Log.w(TAG, if (silent) "shared BLE scan delivered nothing for $SCAN_SILENCE_RESTART — restarting it" else "shared BLE scan flow ended — restarting it")
+            when (restartReason) {
+                // A planned replacement, not a failure: straight back on the air, no retry delay.
+                ScanRestartReason.TOO_OLD -> {
+                    Log.i(TAG, "shared BLE scan is $SCAN_MAX_AGE old — replacing it before Android downgrades it")
+                    continue
+                }
+                ScanRestartReason.SILENT -> Log.w(TAG, "shared BLE scan delivered nothing for $SCAN_SILENCE_RESTART — restarting it")
+                null -> Log.w(TAG, "shared BLE scan flow ended — restarting it")
+            }
             delay(SCAN_RETRY_DELAY)
         }
     }
@@ -1390,6 +1406,12 @@ class BleHardwareService : Service() {
         // See runScanSession.
         private val SCAN_SILENCE_RESTART = 30_000.milliseconds
         private val SCAN_SILENCE_CHECK_INTERVAL = 5_000.milliseconds
+
+        // Android downgrades an unfiltered scan to opportunistic after 30 minutes (see
+        // ScanRestartPolicy); replace it well before that. Each replacement is a brief gap, so not
+        // so often that it matters, and 10 minutes also keeps one registration from living long
+        // enough to matter to the connect hangs a very long scan session was once blamed for.
+        private val SCAN_MAX_AGE = 10.minutes
 
         // How often a silent scan is checked for the start of a stall (it can't announce itself — silence
         // is no result arriving), and how often the raw/forwarded counts are reported to the main process.

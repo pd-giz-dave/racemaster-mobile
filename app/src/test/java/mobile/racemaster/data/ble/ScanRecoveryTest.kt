@@ -45,6 +45,35 @@ class ScanSessionTrackerTest {
     }
 }
 
+class ScanRestartPolicyTest {
+    private val policy = ScanRestartPolicy(maxAgeMillis = 600_000, maxSilenceMillis = 30_000)
+    private val start = 1_000_000L
+
+    @Test
+    fun `a young scan that keeps hearing things is left alone`() {
+        assertEquals(null, policy.reasonToRestart(start, start + 59_000, start + 60_000))
+    }
+
+    @Test
+    fun `a scan that reaches the maximum age is replaced, even though it is still hearing things`() {
+        // The failure this exists for: the downgraded scan kept delivering the beacons, so it never
+        // looked dead — only its age gave it away.
+        assertEquals(ScanRestartReason.TOO_OLD, policy.reasonToRestart(start, start + 599_900, start + 600_000))
+        assertEquals(null, policy.reasonToRestart(start, start + 599_000, start + 599_900))
+    }
+
+    @Test
+    fun `a scan that has heard nothing for too long is restarted`() {
+        assertEquals(ScanRestartReason.SILENT, policy.reasonToRestart(start, start, start + 30_000))
+        assertEquals(null, policy.reasonToRestart(start, start, start + 29_000))
+    }
+
+    @Test
+    fun `old and silent at once counts as old, the planned replacement`() {
+        assertEquals(ScanRestartReason.TOO_OLD, policy.reasonToRestart(start, start, start + 700_000))
+    }
+}
+
 class ScanHealthCounterTest {
     @Test
     fun `summary counts results, RaceMaster results and distinct addresses`() {

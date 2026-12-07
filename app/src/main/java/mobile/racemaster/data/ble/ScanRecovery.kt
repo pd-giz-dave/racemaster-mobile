@@ -83,6 +83,39 @@ internal class ScanHealthCounter {
     }
 }
 
+/** Why the native scan should be replaced with a fresh one — see [ScanRestartPolicy]. */
+internal enum class ScanRestartReason {
+    /** The scan has run long enough that Android is about to downgrade it. */
+    TOO_OLD,
+
+    /** Nothing at all has been delivered for too long: the scan is dead. */
+    SILENT,
+}
+
+/**
+ * When to replace the native scan with a fresh registration.
+ *
+ * Android gives an unfiltered scan 30 minutes. Past that the stack marks it "Forced" opportunistic
+ * (visible in `dumpsys bluetooth_manager` as `Forced` on the app's ongoing scan, with the scan's stop
+ * time exactly 30:00 after its start): from then on the app only receives the results other apps'
+ * scans happen to collect. Seen live overnight on both count phones: 30 minutes after the scan started
+ * they stopped hearing any RaceMaster phone at all, for 13 hours, while the beacons — which Google Play
+ * Services' own filtered scan also surfaces — kept arriving, so the scan never looked dead. On the Mule
+ * the same thing recurred every 33 minutes (30 of scanning, 3 for the watchdog to notice, then a
+ * restart), 25 times by morning. A fresh registration gets a fresh 30 minutes, so the scan is replaced
+ * well inside that, before it can degrade. Pure, so the rule is unit-testable.
+ */
+internal class ScanRestartPolicy(
+    private val maxAgeMillis: Long,
+    private val maxSilenceMillis: Long,
+) {
+    fun reasonToRestart(startedAtMillis: Long, lastResultAtMillis: Long, nowMillis: Long): ScanRestartReason? = when {
+        nowMillis - startedAtMillis >= maxAgeMillis -> ScanRestartReason.TOO_OLD
+        nowMillis - lastResultAtMillis >= maxSilenceMillis -> ScanRestartReason.SILENT
+        else -> null
+    }
+}
+
 /** One finished scan silence: how long no results arrived, and whether the scan had been delivering
  *  a dense stream just before it stopped (the signature of a stall, see [ScanStallTracker]). */
 internal data class ScanStall(val silentMillis: Long, val denseBefore: Boolean)
