@@ -138,10 +138,9 @@ class MuleRepository(
     fun decodeAdvertisedIdentity(advertisement: AdvertisementDto): MuleGattProfile.AdvertisedIdentity? =
         pullClient.decodeAdvertisedIdentity(advertisement)
 
-    // See MulePullClient.setLowLatencyScanning's own doc — the Mule Mode peer-sync feature's
-    // accelerated scan path, switched by MuleSyncEngine as a same-group peer becomes
-    // nearby/not-nearby.
-    fun setLowLatencyScanning(lowLatency: Boolean) = pullClient.setLowLatencyScanning(lowLatency)
+    // See MulePullClient.setLowLatencyScanning's own doc — each caller registers its own want under
+    // its own [owner] name, and the scan runs at full duty while any owner has one.
+    fun setLowLatencyScanning(owner: String, lowLatency: Boolean) = pullClient.setLowLatencyScanning(owner, lowLatency)
 
     // [sourceDeviceId]/[sourceRaceLabel], when this source has already been resolved at least
     // once before, let this same connection also deliver any sink confirmation already owed to

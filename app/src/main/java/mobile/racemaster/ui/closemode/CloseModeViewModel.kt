@@ -218,6 +218,10 @@ class CloseModeViewModel(
     private var closeRangeMeters: Double = DEFAULT_BEACON_IDENTIFY_DISTANCE_METERS
 
     init {
+        // Full-duty scanning while this screen is up, like every other beacon-reading mode (Count and
+        // Bibs ask via peer sync): a balanced scan listens a quarter of the time, so a beacon is far
+        // more likely to be missed. Released in onCleared.
+        muleRepository.setLowLatencyScanning(LOW_LATENCY_OWNER, true)
         viewModelScope.launch { collectAdvertisements() }
         viewModelScope.launch { recomputeLoop() }
         viewModelScope.launch { settingsRepository.beaconIdentifyDistanceMeters.collectLatest { closeRangeMeters = it } }
@@ -482,6 +486,11 @@ class CloseModeViewModel(
         }
     }
 
+    override fun onCleared() {
+        muleRepository.setLowLatencyScanning(LOW_LATENCY_OWNER, false)
+        super.onCleared()
+    }
+
     companion object {
         private val RECOMPUTE_INTERVAL = 300.milliseconds
 
@@ -503,6 +512,10 @@ class CloseModeViewModel(
         // See collectAdvertisements' own doc — same value CountModeViewModel/BeaconScanEngine's
         // own SCAN_RETRY_DELAY(_MILLIS) use.
         private const val SCAN_RETRY_DELAY_MILLIS = 5_000L
+
+        // This screen's name in MuleRepository.setLowLatencyScanning's registry of who wants the scan
+        // at full duty.
+        private const val LOW_LATENCY_OWNER = "close-mode"
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

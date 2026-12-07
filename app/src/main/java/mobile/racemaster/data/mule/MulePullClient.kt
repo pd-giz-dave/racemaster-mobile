@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.shareIn
@@ -31,6 +33,7 @@ import mobile.racemaster.data.ble.BleSubprocessConnection
 import mobile.racemaster.data.ble.ConnectResultDto
 import mobile.racemaster.data.ble.ScanHealthCounter
 import mobile.racemaster.data.ble.ScanHealthEvent
+import mobile.racemaster.data.ble.ScanModeDemand
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
@@ -57,19 +60,23 @@ class MulePullClient(
     // accepted-for-now trade-off behind going no lower than BALANCED). This file just remembers
     // the desired mode — see desiredLowLatencyScanning/setLowLatencyScanning below — and reacts
     // to whatever BleSubprocessConnection.scanEvents() delivers across the process boundary.
+    private val scanModeDemand = ScanModeDemand()
     private val desiredLowLatencyScanning = MutableStateFlow(false)
 
-    /** Switches the underlying native scan between balanced and low-latency mode — called by
-     *  [MuleSyncEngine] as [PeerGroupDetector.sameGroupPeerKeys] goes non-empty/empty. Forwarded
-     *  immediately to BleHardwareService's own `desiredLowLatencyScanning`, which live-swaps
-     *  which Scanner backs whichever scan session [scanEvents] currently has running, with no
-     *  restart needed on this side — see [BleSubprocessConnection.setLowLatencyScanning]'s own
-     *  doc. Affects every consumer of [scanForAdvertisements] too (BeaconScanEngine included) —
-     *  there is only one physical radio/one native scan session to share, so this can't be scoped
-     *  to "just the Mule-relevant part" of what's currently being scanned for. */
-    fun setLowLatencyScanning(lowLatency: Boolean) {
-        desiredLowLatencyScanning.value = lowLatency
-        bleSubprocessConnection.setLowLatencyScanning(lowLatency)
+    /** Registers [owner]'s want for the underlying native scan to run at full duty (LOW_LATENCY) or
+     *  not — it runs at full duty while any owner wants it. Forwarded immediately to
+     *  BleHardwareService's own `desiredLowLatencyScanning`, which live-swaps which Scanner backs
+     *  whichever scan session [scanEvents] currently has running, with no restart needed on this
+     *  side — see [BleSubprocessConnection.setLowLatencyScanning]'s own doc. Affects every consumer
+     *  of [scanForAdvertisements] too — there is only one physical radio/one native scan session to
+     *  share, so this can't be scoped to "just the Mule-relevant part" of what's currently being
+     *  scanned for. The want is also remembered here and handed to every fresh scan session (see
+     *  [sharedAdvertisements]), so a request made while the BLE process was away, or a scan
+     *  restarted since, still comes up in the right mode. */
+    fun setLowLatencyScanning(owner: String, lowLatency: Boolean) {
+        val wanted = scanModeDemand.set(owner, lowLatency)
+        desiredLowLatencyScanning.value = wanted
+        bleSubprocessConnection.setLowLatencyScanning(wanted)
     }
 
     // Everything this used to guard directly — the Peripheral-reuse cache, the held-connection
@@ -256,8 +263,13 @@ class MulePullClient(
     private val scanUpstreamActive = java.util.concurrent.atomic.AtomicBoolean(false)
     private val scanHealth = ScanHealthCounter()
 
+    // `flow {}` so every (re)subscription — the first, one after WhileSubscribed let the scan lapse,
+    // one after the BLE process died — starts the scan in the mode wanted at that moment. Evaluating
+    // desiredLowLatencyScanning once, here, froze it at false: every fresh scan session then reset the
+    // BLE process to balanced while this side still believed it had asked for full duty (seen live:
+    // paired count phones scanning at 25% duty).
     private val sharedAdvertisements: SharedFlow<AdvertisementDto> =
-        bleSubprocessConnection.scanEvents(desiredLowLatencyScanning.value)
+        flow { emitAll(bleSubprocessConnection.scanEvents(desiredLowLatencyScanning.value)) }
             .onEach { advertisement ->
                 scanHealth.record(
                     System.currentTimeMillis(), advertisement.address,

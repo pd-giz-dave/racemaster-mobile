@@ -95,8 +95,13 @@ object DxCp27Protocol {
     // Raised two notches from the original -7.0dBm, same 2026-11-05 finding as
     // RACEMASTER_ADV_INTERVAL_MS above — a stronger signal is more likely to still be received
     // during whatever reduced-duty-cycle window the OS's scan scheduler happens to be giving
-    // this app at any given moment.
-    const val RACEMASTER_TX_POWER_DBM = -1.0
+    // this app at any given moment — then to the maximum (+2.5dBm, +3.5dB over the -1.0 before),
+    // because race beacons are worn on a wrist or carried in a pocket in a crowd: measured, a body
+    // costs up to ~25-30dB (a beacon that reads about -6x at 1m in the open read -9x held 0.5m
+    // behind the back), and the pen entrance, finish line and checkpoints need runners detected
+    // reliably at speed. Costs battery. A beacon programmed before this change differs from the
+    // expected frame, so re-programming it (BeaconRepository.programForRace) rewrites its power.
+    const val RACEMASTER_TX_POWER_DBM = 2.5
     val RACEMASTER_TX_POWER_RAW: Int = dbmToTxPowerRaw(RACEMASTER_TX_POWER_DBM)
 
     /** This app programs slot 1 as a device-name frame (see [raceDeviceName]) and clears every

@@ -45,6 +45,33 @@ class ScanSessionTrackerTest {
     }
 }
 
+class ScanModeDemandTest {
+    @Test
+    fun `nobody wanting it leaves the scan balanced`() {
+        assertFalse(ScanModeDemand().lowLatency)
+    }
+
+    @Test
+    fun `full duty while any owner wants it, balanced once the last stops`() {
+        val demand = ScanModeDemand()
+        assertTrue(demand.set("peer-sync", true))
+        assertTrue(demand.set("close-mode", true))
+        // One owner letting go must not drop the mode while another still wants it.
+        assertTrue(demand.set("peer-sync", false))
+        assertFalse(demand.set("close-mode", false))
+        assertFalse(demand.lowLatency)
+    }
+
+    @Test
+    fun `asking twice, or releasing what was never asked for, changes nothing`() {
+        val demand = ScanModeDemand()
+        assertTrue(demand.set("a", true))
+        assertTrue(demand.set("a", true))
+        assertTrue(demand.set("b", false))
+        assertFalse(demand.set("a", false))
+    }
+}
+
 class ScanRestartPolicyTest {
     private val policy = ScanRestartPolicy(maxAgeMillis = 600_000, maxSilenceMillis = 30_000)
     private val start = 1_000_000L

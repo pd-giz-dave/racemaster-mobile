@@ -125,6 +125,9 @@ class PeerSyncEngine(
     @Volatile
     private var lowLatencyScanRequested = false
 
+    // The last "pick inputs" line logged by the detection loop — see where it's built.
+    private var lastLoggedPickInputs: String? = null
+
     // How long this device's own CURRENT pick has been completely absent from nearbyIds — null
     // whenever it isn't missing at all (seen this very tick, or there's no pick to begin with).
     // See recomputeOwnPick's own doc for why this exists: a scanner that's genuinely still
@@ -367,6 +370,7 @@ class PeerSyncEngine(
         discoveryScanJob = null
         nearbyPeersFlow.value = emptyMap()
         hasSameGroupPeerNearbyFlow.value = false
+        if (lowLatencyScanRequested) muleRepository.setLowLatencyScanning(LOW_LATENCY_OWNER, false)
         lowLatencyScanRequested = false
         pickMissingSinceMillis = null
         nearbyPeerNamesFlow.value = emptyList()
@@ -520,7 +524,7 @@ class PeerSyncEngine(
                     val wantsLowLatencyScanning = nearby || active
                     if (lowLatencyScanRequested != wantsLowLatencyScanning) {
                         lowLatencyScanRequested = wantsLowLatencyScanning
-                        muleRepository.setLowLatencyScanning(wantsLowLatencyScanning)
+                        muleRepository.setLowLatencyScanning(LOW_LATENCY_OWNER, wantsLowLatencyScanning)
                     }
                     // Part 1 — exactly one mesh-wide, mutually-agreed pair, never a per-device
                     // fan-out: one matching peer per shortDeviceId (matchingKeys can hold several
@@ -555,6 +559,18 @@ class PeerSyncEngine(
                     fun nameFor(id: Long): String {
                         val decoded = matchingPeerByShortId[id]
                         return (decoded?.let { fullNames[it.shortDeviceId] ?: it.deviceName }).takeUnless { it.isNullOrBlank() } ?: id.toString()
+                    }
+                    // What this tick is deciding from: every matching advertisement (address, id tail,
+                    // pick hint), not just the one per peer `peerPickHints` keeps. Logged only when it
+                    // changes — added chasing a phone that sat on "Nearby:" for minutes while its
+                    // partner had paired with it in seconds, with both advertising each other's pick.
+                    val pickInputs = "ownPick=$newOwnPick nearbyIds=${nearbyIds.size} matching=[" +
+                        matchingKeys.joinToString { key ->
+                            peers[key]?.decoded?.let { "${key.takeLast(5)} id=${it.shortDeviceId.toString(16).takeLast(4)} hint=${it.pickHint}" } ?: "${key.takeLast(5)} ?"
+                        } + "]"
+                    if (pickInputs != lastLoggedPickInputs) {
+                        lastLoggedPickInputs = pickInputs
+                        bleConnectionLog.log("peer-sync", "pick inputs: $pickInputs")
                     }
                     val outcome = resolvePairingOutcome(ownShortDeviceId(), newOwnPick, peerPickHints)
                     // Behind the same Setup Options "Bluetooth logging" toggle every other routine
@@ -879,6 +895,10 @@ class PeerSyncEngine(
 
     companion object {
         private const val TAG = "PeerSyncEngine"
+
+        // This engine's name in MuleRepository.setLowLatencyScanning's registry of who wants the
+        // scan at full duty.
+        private const val LOW_LATENCY_OWNER = "peer-sync"
         private val DISCOVERY_RETRY_DELAY = 10.seconds
         // Matches MuleSyncEngine's own BLUETOOTH_CHECK_INTERVAL — see startBluetoothOffGateLoop's
         // own doc for what this polls.

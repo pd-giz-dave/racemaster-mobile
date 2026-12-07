@@ -83,6 +83,31 @@ internal class ScanHealthCounter {
     }
 }
 
+/**
+ * Who wants the scan at full duty (LOW_LATENCY) right now.
+ *
+ * One physical scan serves every consumer, so its mode can't be set by whoever spoke last: peer
+ * sync, Close Mode and the rest each register their own want here, and the scan runs at full duty
+ * while anyone has one. (It used to be a single flag that peer sync alone set and cleared.)
+ * Why full duty matters: a balanced scan listens 25% of the time, and a worn beacon advertising
+ * every 200ms gives a runner at 5 m/s, inside a 3 m radius for about a second, only a packet or
+ * two to be caught by. Pure, so the rule is unit-testable.
+ */
+internal class ScanModeDemand {
+    private val owners = HashSet<String>()
+
+    /** True while any owner wants full duty. */
+    @get:Synchronized
+    val lowLatency: Boolean get() = owners.isNotEmpty()
+
+    /** Records [owner]'s current want; returns the resulting [lowLatency]. */
+    @Synchronized
+    fun set(owner: String, wanted: Boolean): Boolean {
+        if (wanted) owners.add(owner) else owners.remove(owner)
+        return owners.isNotEmpty()
+    }
+}
+
 /** Why the native scan should be replaced with a fresh one — see [ScanRestartPolicy]. */
 internal enum class ScanRestartReason {
     /** The scan has run long enough that Android is about to downgrade it. */
