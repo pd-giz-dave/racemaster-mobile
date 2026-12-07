@@ -643,12 +643,14 @@ class PeripheralSyncService : Service() {
                     // now instead, since deviceName is business state the subprocess must never
                     // have.
                     if (deviceName.isNotBlank()) {
-                        container.bleSubprocessConnection.ensureGattServerAndAdvertisingUp(
-                            freshActivation = !wasActive,
-                            lowLatency = lowLatencyAdvertising,
-                            primary = buildPrimaryAdvertiseData(),
-                            scanResponse = buildScanResponseData(),
-                        )
+                        sendAdvertisedIdentity { primary, scanResponse ->
+                            container.bleSubprocessConnection.ensureGattServerAndAdvertisingUp(
+                                freshActivation = !wasActive,
+                                lowLatency = lowLatencyAdvertising,
+                                primary = primary,
+                                scanResponse = scanResponse,
+                            )
+                        }
                     }
                 } else if (wasActive) {
                     container.bleSubprocessConnection.tearDownGattServerAndAdvertising()
@@ -666,7 +668,28 @@ class PeripheralSyncService : Service() {
     // AdvertisingRefreshCoalescer pairing did before that whole mechanism moved there with
     // gattServer/advertiser themselves.
     private fun refreshAdvertisedIdentity() {
-        container.bleSubprocessConnection.updateAdvertisedIdentity(buildPrimaryAdvertiseData(), buildScanResponseData())
+        sendAdvertisedIdentity { primary, scanResponse ->
+            container.bleSubprocessConnection.updateAdvertisedIdentity(primary, scanResponse)
+        }
+    }
+
+    // Serializes "read the current state into a payload" with "hand that payload to the BLE
+    // process". Every refresh trigger (screen active, own pick, low latency, line number, the
+    // 3s retry loop) runs on serviceScope's Dispatchers.IO threads, so without this a trigger
+    // that read the state EARLY can be delayed and reach the BLE process AFTER a trigger that read
+    // it later, leaving the older payload as the one that goes on air. Seen live (16:06:09 and
+    // 15:38:08 on mighty-bunting, 9-14 ms apart): the screen-active refresh read "no pick", the
+    // own-pick refresh built the right payload, then the screen-active one landed last — the
+    // stale "no pick" was flushed to the radio, pairing suppression engaged straight after, and
+    // the partner saw hint=0 for as long as the pair lasted. Held across both steps, the last
+    // payload sent is always the last one built, and every state change triggers its own build,
+    // so the last build always reflects the latest state.
+    private val advertisedIdentityLock = Any()
+
+    private fun sendAdvertisedIdentity(send: (primary: AdvertiseData, scanResponse: AdvertiseData?) -> Unit) {
+        synchronized(advertisedIdentityLock) {
+            send(buildPrimaryAdvertiseData(), buildScanResponseData())
+        }
     }
 
     /** Catches a failure mode [startAdvertisingRetryLoop]/[handleEnsureUp] above can't: a silent
@@ -870,12 +893,14 @@ class PeripheralSyncService : Service() {
                             advertisingAttempt < MAX_SCAN_RESPONSE_ATTEMPTS
                         ) {
                             advertisingAttempt++
-                            container.bleSubprocessConnection.ensureGattServerAndAdvertisingUp(
-                                freshActivation = false,
-                                lowLatency = lowLatencyAdvertising,
-                                primary = buildPrimaryAdvertiseData(),
-                                scanResponse = buildScanResponseData(),
-                            )
+                            sendAdvertisedIdentity { primary, scanResponse ->
+                                container.bleSubprocessConnection.ensureGattServerAndAdvertisingUp(
+                                    freshActivation = false,
+                                    lowLatency = lowLatencyAdvertising,
+                                    primary = primary,
+                                    scanResponse = scanResponse,
+                                )
+                            }
                             return@collect
                         }
                         container.bleConnectionLog.warn("advertise", "start failed: ${event.reason}")
