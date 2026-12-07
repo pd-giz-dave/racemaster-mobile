@@ -395,7 +395,11 @@ fun RaceHistoryScreen(
             confirmButton = {
                 TextButton(
                     onClick = withClickSound {
-                        viewModel.forceResetActiveModes(race.id)
+                        // Re-shows the delete confirmation once the reset has finished: the
+                        // operator tapped Delete, was told the race had to be reset first, and
+                        // now that it has been the delete is no longer blocked, so there's no
+                        // reason to make them find the dustbin and tap it all over again.
+                        viewModel.forceResetActiveModes(race.id) { pendingDelete = race }
                         pendingForceReset = null
                     },
                 ) { Text("Reset") }

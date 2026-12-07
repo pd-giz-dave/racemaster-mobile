@@ -5,6 +5,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,8 +35,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.data.mule.BtPollingStatus
-import mobile.racemaster.data.localserver.LocalServerService
-import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.data.mule.ServerStatusState
 import mobile.racemaster.data.repository.displayName
 import mobile.racemaster.data.settings.AppMode
@@ -45,6 +44,7 @@ import mobile.racemaster.ui.components.BtPollingStatusLine
 import mobile.racemaster.ui.components.RaceProgressSummary
 import mobile.racemaster.ui.components.ServerStatusLine
 import mobile.racemaster.ui.components.startButtonLabel
+import mobile.racemaster.util.exitApp
 import mobile.racemaster.util.withClickSound
 
 @Composable
@@ -180,6 +180,11 @@ fun ModePickerScreen(
         ModeButton(if (muleSyncEnabled) "Mule Mode — ON" else "Mule Mode — OFF") {
             if (muleSyncEnabled) onMuleModeSelected() else onMuleSetupNeeded()
         }
+        // Three equal buttons filling the row. Three to a row at titleMedium left "Progress" too
+        // narrow on a small screen (it wrapped onto two lines), so these use the smaller
+        // labelLarge, with tight side padding, and are kept to one line. 40.dp is Material's
+        // standard button height, which suits that smaller text better than the 56.dp the big
+        // mode buttons use.
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = withClickSound(onReviewPastRaces),
@@ -187,9 +192,10 @@ fun ModePickerScreen(
                     containerColor = MaterialTheme.colorScheme.secondary,
                     contentColor = MaterialTheme.colorScheme.onSecondary,
                 ),
-                modifier = Modifier.weight(1f).height(56.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).height(40.dp),
             ) {
-                Text("Progress", style = MaterialTheme.typography.titleMedium)
+                Text("Progress", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
             }
             Button(
                 onClick = withClickSound(onHelp),
@@ -197,9 +203,23 @@ fun ModePickerScreen(
                     containerColor = MaterialTheme.colorScheme.secondary,
                     contentColor = MaterialTheme.colorScheme.onSecondary,
                 ),
-                modifier = Modifier.weight(1f).height(56.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).height(40.dp),
             ) {
-                Text("Help", style = MaterialTheme.typography.titleMedium)
+                Text("Help", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+            }
+            // Same confirmation as pressing Back on this screen (see showExitConfirm) — Back is
+            // easy to miss as "the way out" on a phone whose gesture navigation hides it.
+            Button(
+                onClick = withClickSound { showExitConfirm = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).height(40.dp),
+            ) {
+                Text("Exit", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
             }
         }
         // Once a race exists, show feedback — the full summary block the live mode screens
@@ -264,20 +284,9 @@ fun ModePickerScreen(
             text = { Text("Are you sure you want to exit the app?") },
             confirmButton = {
                 TextButton(
-                    onClick = withClickSound {
-                        // Stop the service (and, via its onDestroy, MuleSyncEngine's scan/
-                        // advertise loops) explicitly before finishing — Activity.finish()
-                        // alone leaves both running indefinitely in the background, since
-                        // neither onTaskRemoved nor stopWithTask fires for a plain finish()
-                        // (see PeripheralSyncService.stop's own doc). Confirmed in the field
-                        // as Bluetooth staying visibly active after Exit was confirmed.
-                        activity?.let { PeripheralSyncService.stop(it) }
-                        // Same reasoning as PeripheralSyncService.stop above — a laptop control
-                        // page has no business staying reachable once the operator has
-                        // deliberately exited the whole app.
-                        activity?.let { LocalServerService.stop(it) }
-                        activity?.finish()
-                    },
+                    // See exitApp's own doc for what stopping "everything" takes — shared by
+                    // the Back-press confirmation and the Exit button, which both land here.
+                    onClick = withClickSound { activity?.exitApp() },
                 ) { Text("Exit") }
             },
             dismissButton = {

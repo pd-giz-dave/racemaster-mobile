@@ -394,8 +394,14 @@ class RaceHistoryViewModel(
     // See RaceRepository.forceResetActiveModes' own doc — un-sticks a race whose active mode(s)
     // are no longer reachable via that mode's own in-context Reset button, so it can then be
     // deleted through the normal deleteRace flow above.
-    fun forceResetActiveModes(raceId: Long) {
-        viewModelScope.launch { raceRepository.forceResetActiveModes(raceId) }
+    //
+    // [onDone] runs once the reset has actually finished, so the caller can go straight on to the
+    // delete confirmation knowing the race is no longer blocked by its active mode.
+    fun forceResetActiveModes(raceId: Long, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            raceRepository.forceResetActiveModes(raceId)
+            onDone()
+        }
     }
 
     // See MuleRepository.deleteSource's own doc for why a Mule source (a relayed copy, not the
