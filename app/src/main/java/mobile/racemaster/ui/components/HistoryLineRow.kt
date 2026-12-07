@@ -70,7 +70,7 @@ fun HistoryLineRow(
     collapsedThroughTimestampMillis: Long? = null,
 ) {
     val rowColor = rowColorFor(syncState)
-    Column(modifier = historyRowModifier(modifier, onClick)) {
+    Column(modifier = modifier.historyRowModifier(onClick)) {
         // Read via LocalConfiguration rather than Locale.getDefault() directly — the latter
         // isn't observable by Compose, so this row wouldn't recompose if the user changes their
         // system locale mid-session (same pattern as ServerStatusLine/SyncStatusLine).

@@ -38,7 +38,7 @@ fun SplitRow(
     editedFromLineNumber: Long? = null,
 ) {
     val rowColor = rowColorFor(syncState)
-    Column(modifier = historyRowModifier(modifier, onClick)) {
+    Column(modifier = modifier.historyRowModifier(onClick)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

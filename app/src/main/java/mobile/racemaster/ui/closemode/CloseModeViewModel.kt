@@ -488,7 +488,6 @@ class CloseModeViewModel(
 
     override fun onCleared() {
         muleRepository.setLowLatencyScanning(LOW_LATENCY_OWNER, false)
-        super.onCleared()
     }
 
     companion object {

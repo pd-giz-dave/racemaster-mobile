@@ -121,7 +121,7 @@ private fun ProgressEntryRow(entry: ProgressEntry) {
     val hasActivity = seenAt.isNotEmpty()
     val rowColor = if (hasActivity) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
 
-    Column(modifier = historyRowModifier(Modifier, onClick = null)) {
+    Column(modifier = Modifier.historyRowModifier(onClick = null)) {
         Text(identity, style = MaterialTheme.typography.bodySmall, color = rowColor)
         Text(
             if (hasActivity) seenAt.joinToString(" · ") else "Not yet seen",

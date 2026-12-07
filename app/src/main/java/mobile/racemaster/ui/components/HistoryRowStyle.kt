@@ -30,8 +30,8 @@ fun rowColorFor(syncState: LineSyncState): Color = when (syncState) {
  *  [onClick] is given (read-only contexts leave it null), with the same compact vertical
  *  padding every row uses to fit as many as possible on screen at once. */
 @Composable
-fun historyRowModifier(modifier: Modifier, onClick: (() -> Unit)?): Modifier =
-    modifier
+fun Modifier.historyRowModifier(onClick: (() -> Unit)?): Modifier =
+    this
         .fillMaxWidth()
         .let { if (onClick != null) it.clickable(onClick = withClickSound(onClick)) else it }
         .padding(vertical = 2.dp)
