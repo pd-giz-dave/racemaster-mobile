@@ -200,6 +200,34 @@ class MuleSyncEngineTest {
         assertNull(result.single().lastPulledAtMillis)
     }
 
+    // confirmedLineAfterFirstSighting — what a first-sighting connect (DeviceInfo only, no pull) may
+    // vouch for. The regression it fixes: vouching for the peer's whole log left records already
+    // held by a freshly-seen peer unpulled until the 60s verify backstop.
+
+    @Test
+    fun `first sighting with records outstanding vouches only for the pull cursor`() {
+        val confirmed = confirmedLineAfterFirstSighting(peerLastLine = 7242L, pulledUpTo = 7239L)
+        assertEquals(7239L, confirmed)
+        // ...so the very next tick, seeing the peer advertise its real newest line, connects to pull.
+        val d = device(confirmedLineNumber = confirmed, lastRealReadAtMillis = 1_000L)
+        assertTrue(shouldConnect(d, identity(7242L), nowMillis = 1_000L, verifyIntervalMillis = 60_000L, force = false))
+    }
+
+    @Test
+    fun `first sighting with nothing outstanding keeps the peer's full line and stays quiet`() {
+        val confirmed = confirmedLineAfterFirstSighting(peerLastLine = 7239L, pulledUpTo = 7239L)
+        assertEquals(7239L, confirmed)
+        val d = device(confirmedLineNumber = confirmed, lastRealReadAtMillis = 1_000L)
+        assertFalse(shouldConnect(d, identity(7239L), nowMillis = 2_000L, verifyIntervalMillis = 60_000L, force = false))
+    }
+
+    @Test
+    fun `first sighting of a peer whose log is behind the cursor keeps the peer's line`() {
+        // A peer that was reset (its newest line is below what we last pulled) has nothing to fetch by
+        // cursor; the existing race-reset handling owns that case, so this must not invent a pull.
+        assertEquals(5L, confirmedLineAfterFirstSighting(peerLastLine = 5L, pulledUpTo = 9L))
+    }
+
     // shouldConnect — the connect-gating decision that replaces "connect+DeviceInfo-read every
     // visible device every tick" with "only when there's actually a reason to." Every case here
     // must fail SAFE toward connecting (never silently miss real new data) — the only thing

@@ -957,7 +957,7 @@ class PeripheralSyncService : Service() {
 
     private fun buildScanResponseData(): AdvertiseData? {
         if (advertisingAttempt >= MuleTuning.MAX_SCAN_RESPONSE_ATTEMPTS) {
-            Log.i(TAG, "Scan response: attempt $advertisingAttempt >= $MuleTuning.MAX_SCAN_RESPONSE_ATTEMPTS — advertising with NO scan response (mode=$currentMode won't be visible to the web picker's filter)")
+            Log.i(TAG, "Scan response: attempt $advertisingAttempt >= ${MuleTuning.MAX_SCAN_RESPONSE_ATTEMPTS} — advertising with NO scan response (mode=$currentMode won't be visible to the web picker's filter)")
             return null
         }
         val name = if (advertisingAttempt == 0) deviceName else ""
@@ -1287,8 +1287,8 @@ class PeripheralSyncService : Service() {
                 } else {
                     val totalSoFar = buffered.sumOf { it.size } + value.size
                     if (totalSoFar > MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES) {
-                        Log.w(TAG, "progress write from $address exceeded $MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES bytes — dropping")
-                        container.bleConnectionLog.log("gatt-server", "progress write from $address exceeded $MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES bytes — dropped")
+                        Log.w(TAG, "progress write from $address exceeded ${MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES} bytes — dropping")
+                        container.bleConnectionLog.log("gatt-server", "progress write from $address exceeded ${MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES} bytes — dropped")
                         pendingProgressBytes.remove(address)
                     } else {
                         buffered.add(value)

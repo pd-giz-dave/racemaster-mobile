@@ -540,7 +540,7 @@ class MulePullClient(
                 pollMillis = MuleTuning.SPENT_ADDRESS_POLL.inWholeMilliseconds,
             )
             if (next.address != target.address) {
-                Log.w(TAG, "readDeviceInfo attempt $attempt/$MuleTuning.READ_DEVICE_INFO_ATTEMPTS: peer re-advertised, switching address ${target.address} -> ${next.address}")
+                Log.w(TAG, "readDeviceInfo attempt $attempt/${MuleTuning.READ_DEVICE_INFO_ATTEMPTS}: peer re-advertised, switching address ${target.address} -> ${next.address}")
                 bleConnectionLog.log(
                     "connect",
                     "switching to re-advertised address: ${target.address} -> ${next.address} " +
@@ -588,11 +588,11 @@ class MulePullClient(
                 // for a newer address, dropping the link.
                 bleConnectionLog.log(
                     "connect",
-                    "device info read failed: attempt=$attempt/$MuleTuning.READ_DEVICE_INFO_ATTEMPTS took=${System.currentTimeMillis() - attemptStartedAtMillis}ms " +
+                    "device info read failed: attempt=$attempt/${MuleTuning.READ_DEVICE_INFO_ATTEMPTS} took=${System.currentTimeMillis() - attemptStartedAtMillis}ms " +
                         "address=${target.address} error=$e",
                 )
                 if (attempt < MuleTuning.READ_DEVICE_INFO_ATTEMPTS) {
-                    Log.w(TAG, "readDeviceInfo attempt $attempt/$MuleTuning.READ_DEVICE_INFO_ATTEMPTS failed for address=${target.address} — retrying", e)
+                    Log.w(TAG, "readDeviceInfo attempt $attempt/${MuleTuning.READ_DEVICE_INFO_ATTEMPTS} failed for address=${target.address} — retrying", e)
                     delay(MuleTuning.READ_DEVICE_INFO_RETRY_DELAY)
                 }
             }

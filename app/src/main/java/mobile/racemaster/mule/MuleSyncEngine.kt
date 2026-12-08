@@ -804,7 +804,9 @@ class MuleSyncEngine(
         }
         Log.d(TAG, "first-sighting connect succeeded: key=$key deviceId=${info.deviceId} deviceName=${info.deviceName}")
         val since = muleRepository.lastPulledLineNumber(info.deviceId, info.raceLabel)
-        mergeDeviceInfo(key, device, info, since)
+        // A first sighting only reads DeviceInfo — it pulls nothing. So what it can vouch for is the
+        // cursor, not the peer's whole log: see confirmedLineAfterFirstSighting for why.
+        mergeDeviceInfo(key, device, info, since, confirmedLineNumber = confirmedLineAfterFirstSighting(info.lastLineNumber, since))
         deliverTargetedProgressIfPending(device.requiredAdvertisement, info.deviceId, peerLabel)
         deliverAnnouncedRacesIfAny(device.requiredAdvertisement, peerLabel)
     }
@@ -883,7 +885,13 @@ class MuleSyncEngine(
      *  to now. Also upserts [MuleRepository.knownDevices]' persisted roster entry for it —
      *  every successful resolve is exactly the moment this device's name is actually known,
      *  regardless of how long it then stays live in [discoveredFlow] for. */
-    private suspend fun mergeDeviceInfo(oldKey: String, device: DiscoveredDevice, info: DeviceInfo, lastPulledLineNumber: Long) {
+    private suspend fun mergeDeviceInfo(
+        oldKey: String,
+        device: DiscoveredDevice,
+        info: DeviceInfo,
+        lastPulledLineNumber: Long,
+        confirmedLineNumber: Long = info.lastLineNumber,
+    ) {
         val newKey = info.deviceId
         val current = discoveredFlow.value
         val base = current[newKey] ?: device
@@ -904,7 +912,7 @@ class MuleSyncEngine(
             consecutiveFailures = 0,
             unreachable = false,
             lastFailureReason = null,
-            confirmedLineNumber = info.lastLineNumber,
+            confirmedLineNumber = confirmedLineNumber,
             lastRealReadAtMillis = now,
         )
         discoveredFlow.value = (current - oldKey - newKey) + (newKey to merged)
@@ -1547,6 +1555,20 @@ internal fun withFailedVisit(
         )
     )
 }
+
+/**
+ * The [DiscoveredDevice.confirmedLineNumber] to store after a first-sighting connect, which reads a
+ * peer's DeviceInfo ([peerLastLine] is its newest line) but pulls nothing ([pulledUpTo] is this
+ * phone's pull cursor for it). [shouldConnect] connects when the peer advertises a line past
+ * `confirmedLineNumber`, so claiming the peer's whole log as confirmed here told it there was
+ * nothing left to fetch: records the peer already held when first seen then waited out
+ * [MuleTuning.VERIFY_INTERVAL] (60s) for their first pull — measured at ~57s after a fresh start.
+ * Vouching only for the cursor when records are outstanding makes the next ordinary tick (~5s)
+ * pull them. When nothing is outstanding the full value is kept, so a peer with nothing to give is
+ * still left alone until it has something new.
+ */
+internal fun confirmedLineAfterFirstSighting(peerLastLine: Long, pulledUpTo: Long): Long =
+    if (peerLastLine > pulledUpTo) pulledUpTo else peerLastLine
 
 internal fun shouldConnect(
     device: DiscoveredDevice,

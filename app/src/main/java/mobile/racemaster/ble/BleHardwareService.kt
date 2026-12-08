@@ -211,10 +211,10 @@ class BleHardwareService : Service() {
             when (restartReason) {
                 // A planned replacement, not a failure: straight back on the air, no retry delay.
                 ScanRestartReason.TOO_OLD -> {
-                    Log.i(TAG, "shared BLE scan is $BleHardwareTuning.SCAN_MAX_AGE old — replacing it before Android downgrades it")
+                    Log.i(TAG, "shared BLE scan is ${BleHardwareTuning.SCAN_MAX_AGE} old — replacing it before Android downgrades it")
                     continue
                 }
-                ScanRestartReason.SILENT -> Log.w(TAG, "shared BLE scan delivered nothing for $BleHardwareTuning.SCAN_SILENCE_RESTART — restarting it")
+                ScanRestartReason.SILENT -> Log.w(TAG, "shared BLE scan delivered nothing for ${BleHardwareTuning.SCAN_SILENCE_RESTART} — restarting it")
                 null -> Log.w(TAG, "shared BLE scan flow ended — restarting it")
             }
             delay(BleTuning.SCAN_RETRY_DELAY)
@@ -615,7 +615,7 @@ class BleHardwareService : Service() {
         pendingServiceAdded = null
         when {
             status == null -> {
-                Log.w(TAG, "addService() never confirmed via onServiceAdded within $BleHardwareTuning.SERVICE_ADD_TIMEOUT — advertising anyway")
+                Log.w(TAG, "addService() never confirmed via onServiceAdded within ${BleHardwareTuning.SERVICE_ADD_TIMEOUT} — advertising anyway")
                 callback?.onServiceAddFailedOrTimedOut(requestId, SERVICE_ADD_TIMED_OUT_STATUS)
             }
             status != BluetoothGatt.GATT_SUCCESS -> {
@@ -651,7 +651,7 @@ class BleHardwareService : Service() {
         pendingAdvertisingStart = null
         if (status == null) {
             isAdvertising = false
-            callback?.onAdvertisingFailure(requestId, "start never confirmed within $BleHardwareTuning.ADVERTISING_START_LIVENESS_TIMEOUT")
+            callback?.onAdvertisingFailure(requestId, "start never confirmed within ${BleHardwareTuning.ADVERTISING_START_LIVENESS_TIMEOUT}")
         } else if (status != AdvertisingSetCallback.ADVERTISE_SUCCESS) {
             callback?.onAdvertisingFailure(requestId, failureReasonFor(status))
         } else {
@@ -813,7 +813,7 @@ class BleHardwareService : Service() {
                 if (queuedBytes > BleHardwareTuning.MAX_PREPARED_WRITE_QUEUE_BYTES) {
                     pendingPreparedWrites.remove(device.address)
                     preparedWriteOverflowed += device.address
-                    Log.w(TAG, "prepared-write queue from ${device.address} exceeded $BleHardwareTuning.MAX_PREPARED_WRITE_QUEUE_BYTES bytes — dropping")
+                    Log.w(TAG, "prepared-write queue from ${device.address} exceeded ${BleHardwareTuning.MAX_PREPARED_WRITE_QUEUE_BYTES} bytes — dropping")
                     if (responseNeeded) {
                         runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, offset, value) }
                     }
