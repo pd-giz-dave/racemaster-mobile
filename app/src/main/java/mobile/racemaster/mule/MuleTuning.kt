@@ -200,8 +200,6 @@ internal object MuleTuning {
      *  of the tick) for ever — the next visit carries on from where this one stopped. */
     const val MULE_PULL_MAX_PAGES_PER_VISIT = 20
 
-    val BLUETOOTH_RECHECK_INTERVAL = 3_000.milliseconds
-
     // See startBleWedgeWatchdogLoop's own doc. CHECK_INTERVAL is well under THRESHOLD so the
     // warning fires reasonably promptly once the threshold is actually crossed, rather than
     // adding its own extra delay on top. THRESHOLD itself is deliberately generous (minutes,

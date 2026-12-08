@@ -37,6 +37,7 @@ import mobile.racemaster.MainActivity
 import mobile.racemaster.RacemasterApplication
 import mobile.racemaster.ble.AdvertisingEvent
 import mobile.racemaster.ble.BleSubprocessConnection
+import mobile.racemaster.ble.BleTuning
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.localserver.AnnouncementSource
@@ -661,7 +662,7 @@ class PeripheralSyncService : Service() {
                     container.bleSubprocessConnection.tearDownGattServerAndAdvertising()
                 }
                 wasActive = shouldBeActive
-                delay(MuleTuning.BLUETOOTH_RECHECK_INTERVAL)
+                delay(BleTuning.RADIO_STATE_POLL_INTERVAL)
             }
         }
     }
