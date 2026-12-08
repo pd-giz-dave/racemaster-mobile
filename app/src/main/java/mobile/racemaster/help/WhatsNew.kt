@@ -17,6 +17,35 @@ data class VersionNotes(val version: String, val highlights: List<String>)
 object WhatsNew {
     val versions: List<VersionNotes> = listOf(
         VersionNotes(
+            version = "0.0.34",
+            highlights = listOf(
+                "Count Mode is steadier over a long session: a pairing no longer gets stuck on " +
+                    "\"Nearby\" while the other phone shows \"Paired\", beacon detection now " +
+                    "recovers by itself after hours (Android was quietly deafening the scan after " +
+                    "30 minutes), and \"Left the pen?\" no longer fires from old history or after " +
+                    "the app restarts. A beacon only your partner saw can now be ejected from this " +
+                    "phone too, and an un-ejected beacon moves back to Not Seen.",
+                "Close Mode only lists beacons held close to the phone (within half a metre, like " +
+                    "Check Beacon) and no longer goes blind after a few hours. Beacons are now " +
+                    "programmed at +2.5 dBm, stronger so they carry through a wrist or a runner's " +
+                    "back — re-program existing beacons to pick it up.",
+                "Mule Mode starts pulling from nearby phones much sooner after you turn it on " +
+                    "(typically within half a minute), and connects more reliably to phones whose " +
+                    "Bluetooth address has just changed.",
+                "The web app can now reach a phone over WiFi: Setup Device has Connect to Web App " +
+                    "via WiFi, for a laptop on a dongle network with no internet. Mule Mode shows " +
+                    "when the web app was last seen that way, the Races screen lists \"Announced\" " +
+                    "races (from the server, a Mule or the web app), and Setup Race's race picker " +
+                    "can offer the web app's current race even with no server.",
+                "Setup Device and Mode Picker show battery charge, estimated health and hours " +
+                    "remaining; Setup Device also lists the race, server and login. Mode Picker " +
+                    "shows which Mule phones are visible and has an Exit button that stops the " +
+                    "app completely, and Time Mode now has Move like the other modes.",
+                "Deleting a race that is still active now brings the delete prompt straight back " +
+                    "after you Reset it, instead of dropping you back to the list.",
+            ),
+        ),
+        VersionNotes(
             version = "0.0.33",
             highlights = listOf(
                 "Count/Bibs Mode's same-race pairing now tells you plainly whether it actually " +

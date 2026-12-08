@@ -31,6 +31,12 @@ object HelpTopics {
             "Keep the screen on for the whole race.",
             "In Time Mode, an external clicker or the volume buttons can stand in for tapping " +
                 "SPLIT — see Time Mode's own help.",
+            "Mode Picker's \"I am <name>. Visible mule is …\" line shows who this phone is and " +
+                "which Mule phones it can currently see (\"none\" if no Mule is in range) — a " +
+                "quick check before relying on one.",
+            "Exit on Mode Picker (or Back there) asks first, then stops the app completely — " +
+                "Bluetooth syncing, its notification and the background Bluetooth process — " +
+                "rather than just hiding it.",
         ),
     )
 
@@ -43,6 +49,11 @@ object HelpTopics {
                 "Bluetooth. See \"Setup Server\" below for details.",
             "Options: Mule Mode on/off, Bluetooth on/off, server sync on/off, and more — see " +
                 "\"Options\" below.",
+            "Connect to Web App via WiFi: lets the Racemaster web app on a laptop reach this " +
+                "phone over WiFi — for a laptop on a dongle network with no internet. It shows " +
+                "the network name and a pairing token to enter once in the web app's Mobile " +
+                "Files page (\"Connect to Phone (WiFi)\"); Regenerate token cuts off any laptop " +
+                "already connected, and the connection can be turned off here too.",
             "Once a server's set up, every mode screen shows its own \"Server: …\" status line " +
                 "— now naming which account it's logged in as (\"Online — name\"), or \"Not " +
                 "logged in\" / \"Login expired\" if it isn't; if the last-seen time looks " +
@@ -52,6 +63,11 @@ object HelpTopics {
                 "(Mule Mode can't scan, host, or sync without it), and Notifications (API 33+ " +
                 "only — the ongoing sync notification just won't update text without it). Each " +
                 "shows Grant if missing, or Revoke to re-test the grant by hand.",
+            "Under those, plain status lines show this phone's Race, Server and login, " +
+                "Bluetooth (visible, or pulling from nearby phones), Connection health (recent " +
+                "failed connects out of attempts — if it's high, try a different Mule phone), " +
+                "Server sync, and Battery: charge, estimated health, and hours remaining at the " +
+                "current drain (\"gathering data…\" until it has enough readings).",
         ),
     )
 
@@ -102,8 +118,10 @@ object HelpTopics {
                 "any Seniors/Juniors suffix straight into the name. Bibs Mode at \"Pen\" or " +
                 "\"Close\" behaves as Count Mode/Close Mode did before — location now decides " +
                 "that, not a separate mode.",
-            "Scan Server fills in the race's exact server name so this phone's data lands in " +
-                "the right place.",
+            "Scan for a race lists recent races from the server or from nearby Mule phones " +
+                "(including one the web app has announced) — pick one to fill in its exact name " +
+                "so this phone's data lands in the right place. With no server and no Mule in " +
+                "range, just type the name.",
             "Disabled while a race is already active — Reset it first, or use Progress's own " +
                 "\"Resume\" if it was stopped by accident.",
             "Move (\"This Race\" in every mode's own top bar) edits name/location/mode " +
@@ -179,7 +197,11 @@ object HelpTopics {
                 "the server or a connected web app.",
             "\"Resume\" brings back a race that's still active but isn't this device's current " +
                 "one (e.g. after switching away without resetting first).",
-            "Deleting a race removes it everywhere — here, the server, any Mule, and the web app.",
+            "Deleting a race removes it everywhere — here, the server, any Mule, and the web " +
+                "app — but it stays listed as pending delete until the server or a Mule has " +
+                "taken the deletion. \"Delete now\" on a pending row removes it from this phone " +
+                "only. A race still active in a mode asks you to Reset it first (its history is " +
+                "kept), then offers the delete again. It cannot be undone.",
             "A same-mode peer's own activity (what Count/Bibs Mode's Bluetooth pairing has " +
                 "taught this device from another phone) lists separately, one row per peer — " +
                 "a read-only diagnostic view with its own delete, not part of any race's own " +
@@ -202,8 +224,9 @@ object HelpTopics {
             "L001 is this row's permanent line number — never reused or renumbered, the one " +
                 "true order every row is sorted by.",
             "S001 is the split number within the current segment — it restarts after every " +
-                "Reset/relocate; a row that isn't itself a split (New Race, Location, Ping, " +
-                "and the Time/Bibs start marker) shows \"S–\" instead.",
+                "Reset/relocate. The Start marker itself is S000; a row that isn't itself a " +
+                "split (New Race, Location, Ping, and Stop/Reset boundary markers) shows " +
+                "\"S–\" instead.",
             "Then the action, the bib number (\"–\" for a Time row or a boundary marker), the " +
                 "time elapsed since this segment's Start (\"–\" where that doesn't apply), and " +
                 "the wall-clock time it was recorded.",
@@ -256,7 +279,8 @@ object HelpTopics {
             "Programming rewrites the password away from the default, then writes a single " +
                 "device-name frame into slot 1 — \"RM.\" plus the Beacon Number you enter " +
                 "(0-999) plus the signed Measured power you enter or calibrate — at a 200ms " +
-                "interval, TX power -1dBm, and its trigger explicitly off so it advertises " +
+                "interval, TX power +2.5dBm (re-programming an older beacon rewrites its " +
+                "power), and its trigger explicitly off so it advertises " +
                 "continuously, not just on a button click or being picked up. Every other slot " +
                 "is cleared.",
             "Measured power is entered as a plain number (0-90) — no sign needed, it's always " +
@@ -295,9 +319,10 @@ object HelpTopics {
     val CloseMode = HelpTopic(
         title = "Close Mode",
         tips = listOf(
-            "Lists every beacon currently in range, nearest first. Tap one to connect, read its " +
-                "battery, and power it off — the result is logged here and syncs to the server " +
-                "the same way any other recorded entry does.",
+            "Lists beacons held close to the phone — within half a metre, the same range as " +
+                "Check Beacon — nearest first, so hold the beacon you're closing against the " +
+                "phone. Tap one to connect, read its battery, and power it off — the result is " +
+                "logged here and syncs to the server the same way any other recorded entry does.",
             "A beacon already closed this race still shows up if it's heard again (\"closed " +
                 "×N\") — e.g. a runner who went straight to this station without crossing the " +
                 "finish line first. Closing it again is fine; it just adds another record. " +
@@ -330,7 +355,10 @@ object HelpTopics {
             "A seen beacon can be ejected (tap it, confirm) if it shouldn't count — e.g. " +
                 "withdrawn before the gun. An ejected beacon that's still detected nearby is " +
                 "bolded as a cue it's back and ready to un-eject (tap, confirm again); either " +
-                "way it carries the same red/orange/green sync colour as the Seen list below it.",
+                "way it carries the same red/orange/green sync colour as the Seen list below it. " +
+                "Once un-ejected it moves to Not Seen until it's detected again, with a link to " +
+                "eject it once more. A beacon only the paired phone has seen can be ejected from " +
+                "this phone too.",
             "Set up as its own Setup Race mode, location fixed to \"Pen\" — lets a dedicated " +
                 "headcount phone be told apart from every other device in the web app's own " +
                 "device list, since it never logs a Bib or Time entry of its own.",
