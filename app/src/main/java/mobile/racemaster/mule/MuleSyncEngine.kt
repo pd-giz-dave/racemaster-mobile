@@ -724,6 +724,17 @@ class MuleSyncEngine(
     private val resolvingKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val firstSightingGate = kotlinx.coroutines.sync.Mutex()
 
+    // One peer's whole visit — the DeviceInfo read AND everything that follows on the link it leaves
+    // open (race/progress handoffs, the pull, the acks) — runs under this, first-sighting resolves
+    // and periodic visits alike. The connect slot is only held per connection, and this phone keeps
+    // just one idle link open: a read hands the slot back the moment it returns, so without this
+    // another peer's dial could take it in that gap, evict the link, and the first peer's follow-ups
+    // then dialed an address it had just abandoned — ~5s of "Disconnect detected" each, plus however
+    // long they queued for the slot first. Seen on a Mule start with two count phones in range:
+    // 7 such dials cost 36s of connect time in six minutes. Serialising visits costs nothing in
+    // throughput (there is one connect slot anyway); it just keeps each peer's calls together.
+    private val visitGate = kotlinx.coroutines.sync.Mutex()
+
     /** Removes [key]'s unresolved entry from the list when another entry has already resolved the
      *  same phone (see [isSupersededByResolved]). True if it was removed. */
     private fun dropIfSupersededByResolved(key: String, device: DiscoveredDevice): Boolean {
@@ -756,7 +767,7 @@ class MuleSyncEngine(
             // One first-sighting resolve at a time. There's only one connect slot anyway, so this
             // costs nothing — and it means each one re-checks, after waiting its turn, whether the
             // phone behind it has been resolved by an earlier one (see resolveFirstSighting).
-            firstSightingGate.withLock { resolveFirstSighting(key) }
+            firstSightingGate.withLock { visitGate.withLock { resolveFirstSighting(key) } }
         } finally {
             resolvingKeys.remove(key)
         }
@@ -1126,7 +1137,7 @@ class MuleSyncEngine(
             // bounded inside MulePullClient itself (see its sharedConnectSemaphore doc) — every
             // muleRepository call below routes through one of its gated primitives, so nothing
             // extra needs to be acquired at this call site.
-            run {
+            visitGate.withLock {
                 // This peer is being freshly checked this tick — drop whatever relay rows it
                 // contributed last time so they don't linger alongside (or diverge from) what it's
                 // about to report now; replaced below if it still has any to offer.
@@ -1177,7 +1188,7 @@ class MuleSyncEngine(
                 val freshInfo = periodicResult.getOrNull()
                 if (freshInfo == null) {
                     markUnreachable(key, device, periodicResult.exceptionOrNull())
-                    return@run
+                    return@withLock
                 }
                 val since = muleRepository.lastPulledLineNumber(freshInfo.deviceId, freshInfo.raceLabel)
                 // See effectiveSince's own doc for what a reset here means and why. Computed
