@@ -1,0 +1,26 @@
+# localserver
+
+The phone's own embedded HTTP server, for the web app on a laptop over WiFi (for example a dongle
+network with no internet). It is the WiFi counterpart of the BLE Mule exchange: the web app pulls this
+phone's records, pushes relays and acks, and exchanges progress.
+
+## Structure
+
+| File | Role |
+|---|---|
+| `LocalHttpServer.kt` | The Ktor server (all interfaces, port 8787) and its route table; bearer-token gated except the bridge page and ping. |
+| `LocalServerProfile.kt` | Wire shapes for the routes, and the port constant. |
+| `LocalServerAuth.kt` | The bearer-token check applied to the gated routes. |
+| `LocalServerRepository.kt` | Decides when the server should run (on WiFi) and starts/stops it. |
+| `LocalServerService.kt` | Foreground service hosting it, a sibling of the BLE peripheral service. |
+| `NsdAdvertiser.kt` | mDNS advertisement so the web app can try `<name>.local`. |
+| `AnnouncedRaceRepository.kt` | Race announcements received (from the web app or a peer). |
+| `WifiWebAppStatusRepository.kt` | When the web app was last seen over WiFi. |
+| `LocalServerSetupScreen.kt` / `LocalServerSetupViewModel.kt` | Shows the address and pairing token to type into the web app once. |
+
+## Connections
+
+Uses `serversync`, `mule`, `progress`, `race`, `settings`, `uikit`. The service is declared in the
+manifest as `.localserver.LocalServerService`. Its bridge page is in `app/src/main/assets/bridge/`.
+
+Tests: `AnnouncedRaceRepositoryTest`.
