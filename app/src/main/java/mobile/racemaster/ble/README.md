@@ -11,6 +11,7 @@ an AIDL interface.
 |---|---|
 | `BleHardwareService.kt` | The `:ble` process service: hosts all raw Bluetooth operations behind the AIDL commands interface. |
 | `BleSubprocessConnection.kt` | Main-process side: owns the one binding to the service and every typed call into it. |
+| `BleSubprocessTypes.kt` | The result and event types those calls return, and the binder-safe batching helper. |
 | `ConnectLease.kt` | One connect request's claim on the service's two connect gates. |
 | `ScanRecovery.kt` | Scan session tracking, health counting and the policy for restarting a stalled or silent scan. |
 | `AdvertisementDto.kt`, `ChunkListDto.kt`, `ConnectResultDto.kt` | Parcelables crossing the process boundary. |

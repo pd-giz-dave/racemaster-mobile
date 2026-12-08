@@ -11,14 +11,16 @@ screen it is on.
 
 | File | Role |
 |---|---|
-| `MuleGattProfile.kt` | The GATT profile both sides share: UUIDs, advertisement layout, DeviceInfo, pull/ack/relay messages, chunk framing. Wire constants, not tuning. |
+| `MuleGattProfile.kt` | The GATT profile both sides share: UUIDs, advertisement layout, chunk framing and the encode/decode helpers. Wire constants, not tuning. |
+| `MuleMessages.kt` | The message types carried over that profile: DeviceInfo, pull request, ack, relay manifest entry, peer hello/since/resend, sync record, progress payload. |
 | `SyncRecordMapping.kt` | Maps a ledger line to the wire/server record shape. |
 
 **Peripheral side (every phone)**
 
 | File | Role |
 |---|---|
-| `PeripheralSyncService.kt` | Foreground service: advertises, serves DeviceInfo/pull/ack/hello, and hosts the BLE wedge detection. Declared in the manifest as `.mule.PeripheralSyncService`. |
+| `PeripheralSyncService.kt` | Foreground service: advertises, serves DeviceInfo/pull/ack/hello, and hosts the BLE wedge detection. Inbound GATT writes go through `handleWrite`, which routes to one `handle…Write` method per characteristic. Declared in the manifest as `.mule.PeripheralSyncService`. |
+| `PeripheralSyncPolicy.kt` | Pure decisions the service makes (own-origin test, sink-confirmed origins, response cache, progress chunk reassembly, self-destruct on connect failures). |
 | `AdvertisingRefreshCoalescer.kt` | Turns bursts of "identity changed" into one advertising restart. |
 
 **Central side (the mule)**
@@ -26,7 +28,11 @@ screen it is on.
 | File | Role |
 |---|---|
 | `MulePullClient.kt` | BLE central: connect, read DeviceInfo, pull pages, ack; address-rotation and held-link handling. |
+| `MulePullPolicy.kt` | Pure helpers for it: request keys, ack batching, DeviceInfo decoding, spent-address and retry-advertisement rules, phase-timeout exceptions. |
 | `MuleSyncEngine.kt` | The engine: scan, first-sighting resolve, periodic per-peer visits (one at a time), push loop, server polling. |
+| `MuleSyncPolicy.kt` | Pure decisions for it: whether to connect to a peer, paging, relay-row filtering and dedup, confirmed-line bookkeeping. |
+| `DiscoveredDevice.kt` | One scanned peer as the engine tracks it. |
+| `MuleFailureMessages.kt` | The operator-facing text for connect, subprocess and push failures. |
 | `MuleRepository.kt` | Orchestration over the pull client, the local database and the server client. |
 | `ResilientScanCollect.kt` | Collect-with-retry helper for the shared scan. |
 
@@ -43,6 +49,6 @@ they depend on each other.
 Uses `ble` (radio), `serversync` (HTTP), `entrylog`, `progress`, `race`, `settings`, `platformstatus`,
 `uikit`. `peersync` and `beacons` reuse its scan and GATT profile.
 
-Tests: `MuleSyncEngineTest`, `MulePullClientTest`, `MuleRepositoryTest`, `MuleGattProfileTest`,
+Tests (each pure policy file is tested through its own functions): `MuleSyncEngineTest`, `MulePullClientTest`, `MuleRepositoryTest`, `MuleGattProfileTest`,
 `MuleGattProfileChunkFramingTest`, `PeripheralSyncServiceTest`, `AdvertisingRefreshCoalescerTest`,
 `SyncRecordMappingTest`; instrumented `KnownDeviceDaoTest`, `PulledRecordDaoTest`.

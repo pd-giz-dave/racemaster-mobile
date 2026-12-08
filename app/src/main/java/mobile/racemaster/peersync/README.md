@@ -13,6 +13,7 @@ interfered with it.
 | File | Role |
 |---|---|
 | `PeerSyncEngine.kt` | Discovery, pairing choice, the dialled exchange with a held partner link, and the pull loop. |
+| `PeerPairing.kt` | The pairing decision on its own: recompute this phone's pick, and resolve the mutual-pick outcome. |
 | `PeerSyncRepository.kt` | Merges a peer's records into this phone's cache. |
 | `PeerGroupDetector.kt` | "Is a same-race, same-mode, same-station peer nearby right now?" |
 | `PeerSeenRecordEntity.kt` / `PeerSeenRecordDao.kt` | Cached rows seen from peers, per origin device. |

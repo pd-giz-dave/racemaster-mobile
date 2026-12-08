@@ -9,7 +9,9 @@ race pair up over `peersync` so they share what they have seen.
 | File | Role |
 |---|---|
 | `CountModeViewModel.kt` / `CountModeScreen.kt` | The live screen, including "Left the pen?" (walked-away) detection and peer pairing/choice UI. |
-| `CountModeRepository.kt` | COUNT_SEEN / COUNT_EJECTED / COUNT_UNEJECTED rows and per-beacon status. |
+| `CountModeUi.kt` | The UI state and row types the screen renders (outstanding and seen beacons, peer activity lines, the too-crowded notice). |
+| `CountModeRepository.kt` | Recording COUNT_SEEN / COUNT_EJECTED / COUNT_UNEJECTED rows. |
+| `CountStatus.kt` | Reading those rows back: per-beacon status, merging this phone's and its peer's, what has not been re-seen, note parsing. |
 | `CountModeTuning.kt` | Pairing timeouts, visibility window, walked-away quiet and snooze times. |
 
 ## Connections

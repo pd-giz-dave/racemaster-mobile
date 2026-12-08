@@ -22,6 +22,7 @@ vendor app's own BLE traffic, and the rest of this package builds on it.
 | `DxCp27Client.kt` | BLE central for one interactive programming session, on its own cached peripheral. |
 | `BeaconRepository.kt` | Owns the unified session log and serialises every beacon operation. |
 | `BeaconProgrammerScreen.kt` / `BeaconProgrammerViewModel.kt` | List nearby beacons, connect, show and write configuration. |
+| `BeaconProgrammerUi.kt` | The screen's state and row types. |
 
 **Tools**
 

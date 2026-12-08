@@ -53,7 +53,6 @@ import mobile.racemaster.util.hasBluetoothScanPermission
 import mobile.racemaster.util.hasPostNotificationsPermission
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Runs on every device (Time, Bibs, CP and Mule) regardless of which screen is showing, so a
@@ -1138,287 +1137,20 @@ class PeripheralSyncService : Service() {
         }
     }
 
+    // Routes one inbound GATT write to the handler for its characteristic. Each handler owns its
+    // characteristic's decoding, its own logging and its GATT response (immediately, or deferred until
+    // the work it guards has finished — see the ACK and PEER_HELLO handlers).
     @SuppressLint("MissingPermission")
     private fun handleWrite(address: String, requestId: Int, characteristicUuid: UUID, responseNeeded: Boolean, value: ByteArray) {
         val bleSubprocessConnection = container.bleSubprocessConnection
         when (characteristicUuid) {
-            MuleGattProfile.CONTROL_CHARACTERISTIC_UUID -> {
-                val request = runCatching { json.decodeFromString<PullRequest>(String(value, Charsets.UTF_8)) }.getOrNull()
-                // Every CONTROL write's address/isSink/decode outcome: tells a write that never reaches
-                // here at all apart from one that reaches here but decodes wrong (first used chasing a
-                // "web app last seen" that stayed stuck while the web app was still polling).
-                container.bleConnectionLog.log("gatt-server", "CONTROL write: address=$address isSink=${request?.isSink} decodedOk=${request != null} rawLen=${value.size}")
-                // request?.isSink defaults to false on a decode failure — a no-op unless
-                // this address was already identified as the web app's own by an earlier
-                // call (see recordWebAppSeen's own doc), same as an ordinary phone-to-phone
-                // Mule's request (isSink always false) is treated.
-                container.bluetoothStateRepository.recordWebAppSeen(address, request?.isSink == true)
-                if (request != null) {
-                    val originDeviceId = request.originDeviceId
-                    serviceScope.launch {
-                        // A genuine sink's own sinceLineNumber is proof it already has
-                        // everything below it, even if this device's own ack-bookkeeping
-                        // never heard back — see backfillSinkAck's own doc. Run ahead of
-                        // the data response below (not raced against it) so a browser that
-                        // reconnected after silently missing an earlier ack gets its
-                        // "Synced to" state caught up before this same tick's new delta
-                        // arrives, not one tick later. Its own runCatching, separate from
-                        // the data-response one below — a failure here must never cost the
-                        // puller its actual data response.
-                        if (request.isSink && !request.requestRelayManifest) {
-                            runCatching { backfillSinkAck(originDeviceId, request.originRaceLabel, request.sinceLineNumber) }
-                                .onFailure { Log.e(TAG, "backfillSinkAck failed for $address", it) }
-                        }
-                        // try/catch + timeout, not a bare call — the CONTROL write's own
-                        // GATT response is sent unconditionally below regardless of what
-                        // happens here, so the puller has no idea whether a data response
-                        // is even coming; if compute() (real DB work, contended under a
-                        // busy multi-phone mesh) hangs or throws, this device just silently
-                        // never sends anything and the puller sits waiting on DATA
-                        // notifications that never start. On failure, still send a
-                        // terminating empty response rather than leaving the puller
-                        // hanging — cheap, and safe: it just sees "nothing new" and retries
-                        // on its own next cycle.
-                        runCatching {
-                            withTimeout(MuleTuning.RESPOND_WITH_CACHE_TIMEOUT) {
-                                respondWithCache(address, request.requestKey) {
-                                    when {
-                                        request.requestRelayManifest -> computeRelayManifestPayload()
-                                        originDeviceId == null && request.countStatusOnly ->
-                                            computeCountStatusEventsPayload(request.sinceLineNumber, request.maxRecords)
-                                        originDeviceId == null -> computeRecordsPayload(request.sinceLineNumber, request.maxRecords)
-                                        else -> computeRelayedRecordsPayload(originDeviceId, request.originRaceLabel.orEmpty(), request.sinceLineNumber, request.maxRecords)
-                                    }
-                                }
-                            }
-                        }.onFailure {
-                            Log.e(TAG, "respondWithCache failed/timed out for $address", it)
-                            sendChunked(address, "[]")
-                        }
-                    }
-                }
-                if (responseNeeded) {
-                    bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            }
-            MuleGattProfile.ACK_CHARACTERISTIC_UUID -> {
-                val ack = runCatching { json.decodeFromString<AckPayload>(String(value, Charsets.UTF_8)) }.getOrNull()
-                // Logs the receipt unconditionally, like the CONTROL branch above: a write that never
-                // reaches here is distinguishable from one that reaches here but decodes wrong or
-                // stalls in markSynced (added for the Sony-Mule investigation, where the central side
-                // timed out waiting for this write's response with no visibility from this side).
-                val ackReceivedAtMillis = System.currentTimeMillis()
-                container.bleConnectionLog.log(
-                    "gatt-server",
-                    "ACK write: address=$address decodedOk=${ack != null} rawLen=${value.size} " +
-                        "ackedOrigins=${ack?.ackedOrigins?.size} sinkConfirmed=${ack?.sinkConfirmedOrigins?.size} isSink=${ack?.isSink}",
-                )
-                // Recorded synchronously, ahead of markSynced's own (deferred, timeout-guarded)
-                // DB work below — an ack write reaching this far already proves this
-                // device's own data just reached a genuine sink (see AckPayload.isSink's own
-                // doc — currently only ever the racemaster web app's BLE client), regardless
-                // of whether markSynced itself later succeeds, times out, or throws.
-                if (ack != null && ack.isSink) {
-                    container.bluetoothStateRepository.recordWebAppPush(address)
-                }
-                // Deliberately waits for markSynced to actually finish before sending the
-                // GATT write-response, rather than firing the response immediately and
-                // processing in the background — the central (MulePullClient.pull) treats a
-                // successful write as license to stop re-offering this ack's
-                // sinkConfirmedOrigins (see MuleRepository.pullFrom's
-                // markConfirmationRelayed). A response sent before markSynced even started
-                // left a window where a crash/disconnect right after could silently lose a
-                // confirmation the central had already marked told — confirmed as the root
-                // cause of unreliable sink-ack delivery in the field. No thread is blocked
-                // waiting for this: the response is just sent later, once genuinely true,
-                // which is ordinary (and well within spec) for a GATT write-with-response.
-                if (ack != null) {
-                    serviceScope.launch {
-                        // try/finally, not markSynced followed by sendResponse — a puller's
-                        // ack write() blocks until this response arrives (that's the whole
-                        // point, see the doc above), so if markSynced ever throws (or, with
-                        // this timeout, simply hangs — a DB stall, say) and nothing here
-                        // still sent a response, that puller is stuck forever with no way to
-                        // recover short of the OS tearing down the connection. Confirmed in
-                        // the field: a stalled Mule-to-server-app sync that only cleared once
-                        // Bluetooth was manually toggled off and on.
-                        try {
-                            withTimeout(MuleTuning.MARK_SYNCED_TIMEOUT) { markSynced(ack) }
-                            container.bleConnectionLog.log("gatt-server", "ACK write: markSynced finished for address=$address in ${System.currentTimeMillis() - ackReceivedAtMillis}ms")
-                        } catch (e: Throwable) {
-                            // The "simply hangs" case the surrounding try/finally's own doc anticipates:
-                            // logging it turns that from a guess into a timeline entry.
-                            Log.w(TAG, "ACK write: markSynced failed/timed out for address=$address after ${System.currentTimeMillis() - ackReceivedAtMillis}ms", e)
-                            throw e
-                        } finally {
-                            if (responseNeeded) {
-                                Log.d(TAG, "ACK write: sending response for address=$address ${System.currentTimeMillis() - ackReceivedAtMillis}ms after receipt")
-                                bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                            }
-                        }
-                    }
-                } else if (responseNeeded) {
-                    bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            }
-            MuleGattProfile.ANNOUNCED_RACES_CHARACTERISTIC_UUID -> {
-                // One single write, no chunk buffering — see that characteristic's own doc
-                // in MuleGattProfile for why this payload never needs it. Replaces this
-                // device's own AnnouncedRaceRepository outright (see its own doc on why a
-                // plain overwrite, not a merge, is an accepted simplification for now) — the
-                // same leaf object LocalHttpServer's WiFi-announce route writes into, so
-                // MuleRepository.getAvailableRaces picks this up with no further plumbing,
-                // regardless of whether it arrived over WiFi or (as here) Bluetooth.
-                val races = runCatching { json.decodeFromString<List<AvailableRace>>(String(value, Charsets.UTF_8)) }.getOrNull()
-                if (races != null) {
-                    container.announcedRaceRepository.replace(races, AnnouncementSource.MULE_BLUETOOTH)
-                }
-                if (responseNeeded) {
-                    bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            }
-            MuleGattProfile.PROGRESS_CHARACTERISTIC_UUID -> {
-                val buffered = pendingProgressBytes.computeIfAbsent(address) { mutableListOf() }
-                if (isProgressTerminatorChunk(value)) {
-                    val bytes = reassembleProgressChunks(buffered)
-                    pendingProgressBytes.remove(address)
-                    container.bleConnectionLog.log("gatt-server", "progress write complete from $address: ${bytes.size} bytes in ${buffered.size} chunk(s)")
-                    serviceScope.launch { handleProgressPayload(bytes) }
-                } else {
-                    val totalSoFar = buffered.sumOf { it.size } + value.size
-                    if (totalSoFar > MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES) {
-                        Log.w(TAG, "progress write from $address exceeded ${MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES} bytes — dropping")
-                        container.bleConnectionLog.log("gatt-server", "progress write from $address exceeded ${MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES} bytes — dropped")
-                        pendingProgressBytes.remove(address)
-                    } else {
-                        buffered.add(value)
-                    }
-                }
-                if (responseNeeded) {
-                    bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            }
-            MuleGattProfile.PEER_HELLO_CHARACTERISTIC_UUID -> {
-                val helloReceivedAtMillis = System.currentTimeMillis()
-                val hello = runCatching { json.decodeFromString<PeerHello>(String(value, Charsets.UTF_8)) }.getOrNull()
-                // Persisted trail for "the dialing side timed out sending its hello": did the write
-                // ever arrive here, and how long did answering it take?
-                container.bleConnectionLog.log("peer-sync", "PEER_HELLO write received: address=$address decodedOk=${hello != null} responseNeeded=$responseNeeded rawLen=${value.size}")
-                if (hello == null) {
-                    if (responseNeeded) bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
-                    return
-                }
-                // A hello opens an exchange. The dialing side now keeps its link to this device open
-                // between exchanges (see PeerSyncEngine's PeerSyncTuning.PARTNER_LINK_REUSE_WINDOW), so none of the
-                // previous exchange's state is wiped by a disconnect any more: a leftover push chunk
-                // would make this exchange's first chunk look like a complete stream and merge a mix
-                // of the two, and a leftover resend cache would answer for chunks that were never sent
-                // in this one.
-                peerSinceByAddress.remove(address)
-                lastSentPeerPullChunks.remove(address)
-                peerPushChunksByAddress.remove(address)
-                peerPushTotalChunksByAddress.remove(address)
-                peerHelloByAddress[address] = hello
-                // See PeerSyncEngine.recordFullDeviceName's own doc — this is the peripheral
-                // side's only way to ever learn who just connected to it, so it's captured
-                // unconditionally here rather than only if mergePeerPushPayload later finds
-                // new records to merge (the common case has none).
-                container.peerSyncEngine.recordFullDeviceName(MuleGattProfile.shortDeviceId(hello.deviceId), hello.deviceName)
-                // The PEER_SINCE read that follows this write (see MulePullClient.exchangePeerData's
-                // own ordering) needs peerSinceByAddress already populated — deferring this
-                // write's own GATT response until that's done (same shape as the ACK branch's
-                // own wait-for-markSynced-before-responding above) is what guarantees that,
-                // since the dialing side's WithResponse write doesn't return until this fires.
-                serviceScope.launch {
-                    // See PeerSyncRepository.knownOriginCursors' own doc — groupKey uses the
-                    // same bucket-#2 (no-arg) mapping PeerSyncEngine.computeOwnContextFlow's
-                    // own doc explains, mode the location-aware bucket-#1 one, exactly
-                    // mirroring mergePeerPushPayload's own pair of calls below.
-                    val appMode = currentMode
-                    val mode = appMode?.toHistoryMode(servingState.location)
-                    val groupKey = appMode?.let { container.peerGroupDetector.ownGroupKey(servingState.raceLabel, servingState.location, it.toHistoryMode()) }
-                    val since = runCatching {
-                        PeerSince(
-                            sinceLineNumber = container.peerSyncRepository.lastMergedLineNumber(hello.deviceId),
-                            sinceCountStatusLineNumber = container.peerSyncRepository.lastMergedCountStatusLineNumber(hello.deviceId),
-                            sinceByOrigin = if (groupKey != null && mode != null) {
-                                container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = false)
-                            } else {
-                                emptyMap()
-                            },
-                            sinceCountStatusByOrigin = if (groupKey != null && mode != null) {
-                                container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = true)
-                            } else {
-                                emptyMap()
-                            },
-                            syncedSinceMillis = if (groupKey != null && mode != null) {
-                                container.peerSyncRepository.maxSyncedAtMillis(groupKey, mode, hello.deviceId)
-                            } else {
-                                0L
-                            },
-                        )
-                    }.getOrDefault(PeerSince(0, 0))
-                    peerSinceByAddress[address] = since
-                    if (responseNeeded) {
-                        bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                    }
-                    container.bleConnectionLog.log("peer-sync", "PEER_HELLO answered after ${System.currentTimeMillis() - helloReceivedAtMillis}ms: address=$address")
-                    // This device's own pull-direction payload for the dialing side — its own
-                    // countStatusOnly-ness picks which of hello's two cursors applies, the same
-                    // way the CONTROL branch's countStatusOnly comes from the *requester* for an
-                    // ordinary Mule pull, except here both sides are already known to share one
-                    // mode/group (see PeerHello's own doc), so this device's own currentMode is
-                    // the right source rather than anything carried on the wire.
-                    runCatching {
-                        val countStatusOnly = mode == HistoryMode.COUNT
-                        val sinceLineNumber = if (countStatusOnly) hello.sinceCountStatusLineNumber else hello.sinceLineNumber
-                        val sinceByOrigin = if (countStatusOnly) hello.sinceCountStatusByOrigin else hello.sinceByOrigin
-                        val payload = computePeerPullPayload(countStatusOnly, sinceLineNumber, groupKey, mode, hello.deviceId, sinceByOrigin, hello.syncedSinceMillis)
-                        if (payload != null) sendPeerPullData(address, payload)
-                    }.onFailure { Log.e(TAG, "peer pull-data payload computation failed for $address", it) }
-                }
-            }
-            MuleGattProfile.PEER_PUSH_DATA_CHARACTERISTIC_UUID -> {
-                val chunk = MuleGattProfile.decodePeerChunk(value)
-                if (chunk != null) {
-                    val buffer = peerPushChunksByAddress.getOrPut(address) { ConcurrentHashMap() }
-                    buffer[chunk.seq] = chunk.payload
-                    peerPushTotalChunksByAddress[address] = chunk.totalChunks
-                    if ((0 until chunk.totalChunks).all { it in buffer }) {
-                        val hello = peerHelloByAddress[address]
-                        val assembled = (0 until chunk.totalChunks).fold(ByteArray(0)) { acc, seq -> acc + (buffer[seq] ?: ByteArray(0)) }
-                        val payloadJson = String(assembled, Charsets.UTF_8)
-                        if (hello != null) {
-                            serviceScope.launch {
-                                runCatching { mergePeerPushPayload(hello, payloadJson) }
-                                    .onFailure { Log.e(TAG, "peer push-data merge failed for $address", it) }
-                            }
-                        }
-                    }
-                }
-                if (responseNeeded) {
-                    bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            }
-            MuleGattProfile.PEER_RESEND_CHARACTERISTIC_UUID -> {
-                val request = runCatching { json.decodeFromString<ResendRequest>(String(value, Charsets.UTF_8)) }.getOrNull()
-                if (request != null) {
-                    val sent = lastSentPeerPullChunks[address]
-                    if (sent != null) {
-                        val missingChunks = request.missingSeqs.mapNotNull { seq -> sent[seq] }
-                        if (missingChunks.isNotEmpty()) {
-                            serviceScope.launch {
-                                bleSubprocessConnection.sendNotifyChunksPaced(
-                                    address, ParcelUuid(MuleGattProfile.PEER_PULL_DATA_CHARACTERISTIC_UUID), missingChunks,
-                                )
-                            }
-                        }
-                    }
-                }
-                if (responseNeeded) {
-                    bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            }
+            MuleGattProfile.CONTROL_CHARACTERISTIC_UUID -> handleControlWrite(address, requestId, responseNeeded, value)
+            MuleGattProfile.ACK_CHARACTERISTIC_UUID -> handleAckWrite(address, requestId, responseNeeded, value)
+            MuleGattProfile.ANNOUNCED_RACES_CHARACTERISTIC_UUID -> handleAnnouncedRacesWrite(address, requestId, responseNeeded, value)
+            MuleGattProfile.PROGRESS_CHARACTERISTIC_UUID -> handleProgressWrite(address, requestId, responseNeeded, value)
+            MuleGattProfile.PEER_HELLO_CHARACTERISTIC_UUID -> handlePeerHelloWrite(address, requestId, responseNeeded, value)
+            MuleGattProfile.PEER_PUSH_DATA_CHARACTERISTIC_UUID -> handlePeerPushDataWrite(address, requestId, responseNeeded, value)
+            MuleGattProfile.PEER_RESEND_CHARACTERISTIC_UUID -> handlePeerResendWrite(address, requestId, responseNeeded, value)
             else -> {
                 if (responseNeeded) {
                     bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
@@ -1427,73 +1159,371 @@ class PeripheralSyncService : Service() {
         }
     }
 
-        // Decodes and stores a fully-reassembled progress delivery (see the PROGRESS_CHARACTERISTIC_UUID
-        // branch above). Only a cheap "does this device currently have ANY active race open at
-        // all" guard is applied here — deliberately NOT a race-label string comparison (this
-        // device's own buildRaceLabel()-equivalent and the web app's own deriveRaceLabel() are
-        // separate implementations that could in principle diverge) — the browser's own
-        // pre-delivery raceLabel match (mule-ble.js's pullFromConnectedPhone) is the sole
-        // authority for whether this delivery should have happened at all; this is
-        // defense-in-depth against storing progress for literally nothing, not a security
-        // boundary of its own.
-        private suspend fun handleProgressPayload(bytes: ByteArray) {
-            val payload = runCatching { json.decodeFromString<ProgressPayload>(String(bytes, Charsets.UTF_8)) }.getOrNull()
-            if (payload == null) {
-                Log.w(TAG, "progress write failed to decode (${bytes.size} bytes)")
-                container.bleConnectionLog.log("gatt-server", "progress write failed to decode (${bytes.size} bytes)")
-                return
-            }
-            // Phase 3 targeting (see ProgressPayload.targetDeviceId's own doc): non-null and not
-            // this device's own id means "forward this on, don't adopt it" — cached in the
-            // targeted-relay inbox rather than merged into this device's own race, since this
-            // device may hold no active race of its own at all (a pure-Mule intermediate hop) or
-            // may hold a completely unrelated one; either way this payload isn't for it.
-            val targetDeviceId = payload.targetDeviceId
-            if (targetDeviceId != null && targetDeviceId != deviceId) {
-                container.progressRepository.cacheTargetedProgress(targetDeviceId, payload)
-                Log.i(TAG, "progress cached for forwarding: targetDeviceId=$targetDeviceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
-                // The web app may reach this mule over Bluetooth but not the server — if this
-                // mule is logged in, it records the adoption server-side too, so the target
-                // phone (or another mule) can also pick it up over HTTP.
-                val from = payload.fromRaceLabel
-                val name = payload.targetDeviceName
-                val target = payload.targetRaceLabel
-                if (from != null && name != null && target != null) {
-                    container.muleRepository.writeAdoptionOnBehalf(from, name, target)
+    @SuppressLint("MissingPermission")
+    private fun handleControlWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
+        val bleSubprocessConnection = container.bleSubprocessConnection
+        val request = runCatching { json.decodeFromString<PullRequest>(String(value, Charsets.UTF_8)) }.getOrNull()
+        // Every CONTROL write's address/isSink/decode outcome: tells a write that never reaches
+        // here at all apart from one that reaches here but decodes wrong (first used chasing a
+        // "web app last seen" that stayed stuck while the web app was still polling).
+        container.bleConnectionLog.log("gatt-server", "CONTROL write: address=$address isSink=${request?.isSink} decodedOk=${request != null} rawLen=${value.size}")
+        // request?.isSink defaults to false on a decode failure — a no-op unless
+        // this address was already identified as the web app's own by an earlier
+        // call (see recordWebAppSeen's own doc), same as an ordinary phone-to-phone
+        // Mule's request (isSink always false) is treated.
+        container.bluetoothStateRepository.recordWebAppSeen(address, request?.isSink == true)
+        if (request != null) {
+            val originDeviceId = request.originDeviceId
+            serviceScope.launch {
+                // A genuine sink's own sinceLineNumber is proof it already has
+                // everything below it, even if this device's own ack-bookkeeping
+                // never heard back — see backfillSinkAck's own doc. Run ahead of
+                // the data response below (not raced against it) so a browser that
+                // reconnected after silently missing an earlier ack gets its
+                // "Synced to" state caught up before this same tick's new delta
+                // arrives, not one tick later. Its own runCatching, separate from
+                // the data-response one below — a failure here must never cost the
+                // puller its actual data response.
+                if (request.isSink && !request.requestRelayManifest) {
+                    runCatching { backfillSinkAck(originDeviceId, request.originRaceLabel, request.sinceLineNumber) }
+                        .onFailure { Log.e(TAG, "backfillSinkAck failed for $address", it) }
                 }
-                return
+                // try/catch + timeout, not a bare call — the CONTROL write's own
+                // GATT response is sent unconditionally below regardless of what
+                // happens here, so the puller has no idea whether a data response
+                // is even coming; if compute() (real DB work, contended under a
+                // busy multi-phone mesh) hangs or throws, this device just silently
+                // never sends anything and the puller sits waiting on DATA
+                // notifications that never start. On failure, still send a
+                // terminating empty response rather than leaving the puller
+                // hanging — cheap, and safe: it just sees "nothing new" and retries
+                // on its own next cycle.
+                runCatching {
+                    withTimeout(MuleTuning.RESPOND_WITH_CACHE_TIMEOUT) {
+                        respondWithCache(address, request.requestKey) {
+                            when {
+                                request.requestRelayManifest -> computeRelayManifestPayload()
+                                originDeviceId == null && request.countStatusOnly ->
+                                    computeCountStatusEventsPayload(request.sinceLineNumber, request.maxRecords)
+                                originDeviceId == null -> computeRecordsPayload(request.sinceLineNumber, request.maxRecords)
+                                else -> computeRelayedRecordsPayload(originDeviceId, request.originRaceLabel.orEmpty(), request.sinceLineNumber, request.maxRecords)
+                            }
+                        }
+                    }
+                }.onFailure {
+                    Log.e(TAG, "respondWithCache failed/timed out for $address", it)
+                    sendChunked(address, "[]")
+                }
             }
-            val raceId = servingState.raceId
-            if (raceId == null) {
-                container.bleConnectionLog.log("gatt-server", "progress dropped: this phone has no active race (generatedAt=${payload.generatedAt} entries=${payload.entries.size})")
-                return
-            }
-            // Targeted at this device specifically, and naming a different race than the one
-            // it's currently recording under — the adoption signal (TODO.md's phase 3: "when
-            // the app receives a progress.json file via the mule, it is a signal ... that this
-            // phone should adopt the race"). Runs before storeFromBle below so the progress this
-            // same delivery carries lands under the newly-adopted identity, not the
-            // about-to-be-superseded old one.
-            val targetRaceLabel = payload.targetRaceLabel
-            var effectiveRaceLabel = servingState.raceLabel
-            if (targetDeviceId == deviceId && targetRaceLabel != null && targetRaceLabel != servingState.raceLabel) {
-                runCatching { container.raceRepository.adoptRaceIdentity(raceId, targetRaceLabel) }
-                    .onFailure { Log.w(TAG, "adoption failed: raceId=$raceId targetRaceLabel=$targetRaceLabel", it) }
-                    // observeServingState()'s own Room Flow collection updates servingState
-                    // asynchronously — using targetRaceLabel here directly, rather than waiting
-                    // on that emission, is what lets this same delivery's own storeFromBle call
-                    // below land under the identity it was just adopted into, not the
-                    // about-to-be-superseded one still cached in servingState for a few more ms.
-                    .onSuccess { effectiveRaceLabel = targetRaceLabel; Log.i(TAG, "adopted race identity: raceId=$raceId targetRaceLabel=$targetRaceLabel") }
-            }
-            // An adoption-only payload (no progress cached for the target race yet) carries no
-            // entries and no generatedAt — storing it would leave an empty progress file behind.
-            // (An ordinary delta can legitimately have zero entries, but always has a generatedAt.)
-            if (payload.entries.isEmpty() && payload.generatedAt.isBlank()) return
-            container.progressRepository.storeFromBle(raceId, effectiveRaceLabel, payload)
-            Log.i(TAG, "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
-            container.bleConnectionLog.log("gatt-server", "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
         }
+        if (responseNeeded) {
+            bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleAckWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
+        val bleSubprocessConnection = container.bleSubprocessConnection
+        val ack = runCatching { json.decodeFromString<AckPayload>(String(value, Charsets.UTF_8)) }.getOrNull()
+        // Logs the receipt unconditionally, like the CONTROL branch above: a write that never
+        // reaches here is distinguishable from one that reaches here but decodes wrong or
+        // stalls in markSynced (added for the Sony-Mule investigation, where the central side
+        // timed out waiting for this write's response with no visibility from this side).
+        val ackReceivedAtMillis = System.currentTimeMillis()
+        container.bleConnectionLog.log(
+            "gatt-server",
+            "ACK write: address=$address decodedOk=${ack != null} rawLen=${value.size} " +
+                "ackedOrigins=${ack?.ackedOrigins?.size} sinkConfirmed=${ack?.sinkConfirmedOrigins?.size} isSink=${ack?.isSink}",
+        )
+        // Recorded synchronously, ahead of markSynced's own (deferred, timeout-guarded)
+        // DB work below — an ack write reaching this far already proves this
+        // device's own data just reached a genuine sink (see AckPayload.isSink's own
+        // doc — currently only ever the racemaster web app's BLE client), regardless
+        // of whether markSynced itself later succeeds, times out, or throws.
+        if (ack != null && ack.isSink) {
+            container.bluetoothStateRepository.recordWebAppPush(address)
+        }
+        // Deliberately waits for markSynced to actually finish before sending the
+        // GATT write-response, rather than firing the response immediately and
+        // processing in the background — the central (MulePullClient.pull) treats a
+        // successful write as license to stop re-offering this ack's
+        // sinkConfirmedOrigins (see MuleRepository.pullFrom's
+        // markConfirmationRelayed). A response sent before markSynced even started
+        // left a window where a crash/disconnect right after could silently lose a
+        // confirmation the central had already marked told — confirmed as the root
+        // cause of unreliable sink-ack delivery in the field. No thread is blocked
+        // waiting for this: the response is just sent later, once genuinely true,
+        // which is ordinary (and well within spec) for a GATT write-with-response.
+        if (ack != null) {
+            serviceScope.launch {
+                // try/finally, not markSynced followed by sendResponse — a puller's
+                // ack write() blocks until this response arrives (that's the whole
+                // point, see the doc above), so if markSynced ever throws (or, with
+                // this timeout, simply hangs — a DB stall, say) and nothing here
+                // still sent a response, that puller is stuck forever with no way to
+                // recover short of the OS tearing down the connection. Confirmed in
+                // the field: a stalled Mule-to-server-app sync that only cleared once
+                // Bluetooth was manually toggled off and on.
+                try {
+                    withTimeout(MuleTuning.MARK_SYNCED_TIMEOUT) { markSynced(ack) }
+                    container.bleConnectionLog.log("gatt-server", "ACK write: markSynced finished for address=$address in ${System.currentTimeMillis() - ackReceivedAtMillis}ms")
+                } catch (e: Throwable) {
+                    // The "simply hangs" case the surrounding try/finally's own doc anticipates:
+                    // logging it turns that from a guess into a timeline entry.
+                    Log.w(TAG, "ACK write: markSynced failed/timed out for address=$address after ${System.currentTimeMillis() - ackReceivedAtMillis}ms", e)
+                    throw e
+                } finally {
+                    if (responseNeeded) {
+                        Log.d(TAG, "ACK write: sending response for address=$address ${System.currentTimeMillis() - ackReceivedAtMillis}ms after receipt")
+                        bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    }
+                }
+            }
+        } else if (responseNeeded) {
+            bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleAnnouncedRacesWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
+        val bleSubprocessConnection = container.bleSubprocessConnection
+        // One single write, no chunk buffering — see that characteristic's own doc
+        // in MuleGattProfile for why this payload never needs it. Replaces this
+        // device's own AnnouncedRaceRepository outright (see its own doc on why a
+        // plain overwrite, not a merge, is an accepted simplification for now) — the
+        // same leaf object LocalHttpServer's WiFi-announce route writes into, so
+        // MuleRepository.getAvailableRaces picks this up with no further plumbing,
+        // regardless of whether it arrived over WiFi or (as here) Bluetooth.
+        val races = runCatching { json.decodeFromString<List<AvailableRace>>(String(value, Charsets.UTF_8)) }.getOrNull()
+        if (races != null) {
+            container.announcedRaceRepository.replace(races, AnnouncementSource.MULE_BLUETOOTH)
+        }
+        if (responseNeeded) {
+            bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleProgressWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
+        val bleSubprocessConnection = container.bleSubprocessConnection
+        val buffered = pendingProgressBytes.computeIfAbsent(address) { mutableListOf() }
+        if (isProgressTerminatorChunk(value)) {
+            val bytes = reassembleProgressChunks(buffered)
+            pendingProgressBytes.remove(address)
+            container.bleConnectionLog.log("gatt-server", "progress write complete from $address: ${bytes.size} bytes in ${buffered.size} chunk(s)")
+            serviceScope.launch { handleProgressPayload(bytes) }
+        } else {
+            val totalSoFar = buffered.sumOf { it.size } + value.size
+            if (totalSoFar > MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES) {
+                Log.w(TAG, "progress write from $address exceeded ${MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES} bytes — dropping")
+                container.bleConnectionLog.log("gatt-server", "progress write from $address exceeded ${MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES} bytes — dropped")
+                pendingProgressBytes.remove(address)
+            } else {
+                buffered.add(value)
+            }
+        }
+        if (responseNeeded) {
+            bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handlePeerHelloWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
+        val bleSubprocessConnection = container.bleSubprocessConnection
+        val helloReceivedAtMillis = System.currentTimeMillis()
+        val hello = runCatching { json.decodeFromString<PeerHello>(String(value, Charsets.UTF_8)) }.getOrNull()
+        // Persisted trail for "the dialing side timed out sending its hello": did the write
+        // ever arrive here, and how long did answering it take?
+        container.bleConnectionLog.log("peer-sync", "PEER_HELLO write received: address=$address decodedOk=${hello != null} responseNeeded=$responseNeeded rawLen=${value.size}")
+        if (hello == null) {
+            if (responseNeeded) bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+            return
+        }
+        // A hello opens an exchange. The dialing side now keeps its link to this device open
+        // between exchanges (see PeerSyncEngine's PeerSyncTuning.PARTNER_LINK_REUSE_WINDOW), so none of the
+        // previous exchange's state is wiped by a disconnect any more: a leftover push chunk
+        // would make this exchange's first chunk look like a complete stream and merge a mix
+        // of the two, and a leftover resend cache would answer for chunks that were never sent
+        // in this one.
+        peerSinceByAddress.remove(address)
+        lastSentPeerPullChunks.remove(address)
+        peerPushChunksByAddress.remove(address)
+        peerPushTotalChunksByAddress.remove(address)
+        peerHelloByAddress[address] = hello
+        // See PeerSyncEngine.recordFullDeviceName's own doc — this is the peripheral
+        // side's only way to ever learn who just connected to it, so it's captured
+        // unconditionally here rather than only if mergePeerPushPayload later finds
+        // new records to merge (the common case has none).
+        container.peerSyncEngine.recordFullDeviceName(MuleGattProfile.shortDeviceId(hello.deviceId), hello.deviceName)
+        // The PEER_SINCE read that follows this write (see MulePullClient.exchangePeerData's
+        // own ordering) needs peerSinceByAddress already populated — deferring this
+        // write's own GATT response until that's done (same shape as the ACK branch's
+        // own wait-for-markSynced-before-responding above) is what guarantees that,
+        // since the dialing side's WithResponse write doesn't return until this fires.
+        serviceScope.launch {
+            // See PeerSyncRepository.knownOriginCursors' own doc — groupKey uses the
+            // same bucket-#2 (no-arg) mapping PeerSyncEngine.computeOwnContextFlow's
+            // own doc explains, mode the location-aware bucket-#1 one, exactly
+            // mirroring mergePeerPushPayload's own pair of calls below.
+            val appMode = currentMode
+            val mode = appMode?.toHistoryMode(servingState.location)
+            val groupKey = appMode?.let { container.peerGroupDetector.ownGroupKey(servingState.raceLabel, servingState.location, it.toHistoryMode()) }
+            val since = runCatching {
+                PeerSince(
+                    sinceLineNumber = container.peerSyncRepository.lastMergedLineNumber(hello.deviceId),
+                    sinceCountStatusLineNumber = container.peerSyncRepository.lastMergedCountStatusLineNumber(hello.deviceId),
+                    sinceByOrigin = if (groupKey != null && mode != null) {
+                        container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = false)
+                    } else {
+                        emptyMap()
+                    },
+                    sinceCountStatusByOrigin = if (groupKey != null && mode != null) {
+                        container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = true)
+                    } else {
+                        emptyMap()
+                    },
+                    syncedSinceMillis = if (groupKey != null && mode != null) {
+                        container.peerSyncRepository.maxSyncedAtMillis(groupKey, mode, hello.deviceId)
+                    } else {
+                        0L
+                    },
+                )
+            }.getOrDefault(PeerSince(0, 0))
+            peerSinceByAddress[address] = since
+            if (responseNeeded) {
+                bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            }
+            container.bleConnectionLog.log("peer-sync", "PEER_HELLO answered after ${System.currentTimeMillis() - helloReceivedAtMillis}ms: address=$address")
+            // This device's own pull-direction payload for the dialing side — its own
+            // countStatusOnly-ness picks which of hello's two cursors applies, the same
+            // way the CONTROL branch's countStatusOnly comes from the *requester* for an
+            // ordinary Mule pull, except here both sides are already known to share one
+            // mode/group (see PeerHello's own doc), so this device's own currentMode is
+            // the right source rather than anything carried on the wire.
+            runCatching {
+                val countStatusOnly = mode == HistoryMode.COUNT
+                val sinceLineNumber = if (countStatusOnly) hello.sinceCountStatusLineNumber else hello.sinceLineNumber
+                val sinceByOrigin = if (countStatusOnly) hello.sinceCountStatusByOrigin else hello.sinceByOrigin
+                val payload = computePeerPullPayload(countStatusOnly, sinceLineNumber, groupKey, mode, hello.deviceId, sinceByOrigin, hello.syncedSinceMillis)
+                if (payload != null) sendPeerPullData(address, payload)
+            }.onFailure { Log.e(TAG, "peer pull-data payload computation failed for $address", it) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handlePeerPushDataWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
+        val bleSubprocessConnection = container.bleSubprocessConnection
+        val chunk = MuleGattProfile.decodePeerChunk(value)
+        if (chunk != null) {
+            val buffer = peerPushChunksByAddress.getOrPut(address) { ConcurrentHashMap() }
+            buffer[chunk.seq] = chunk.payload
+            peerPushTotalChunksByAddress[address] = chunk.totalChunks
+            if ((0 until chunk.totalChunks).all { it in buffer }) {
+                val hello = peerHelloByAddress[address]
+                val assembled = (0 until chunk.totalChunks).fold(ByteArray(0)) { acc, seq -> acc + (buffer[seq] ?: ByteArray(0)) }
+                val payloadJson = String(assembled, Charsets.UTF_8)
+                if (hello != null) {
+                    serviceScope.launch {
+                        runCatching { mergePeerPushPayload(hello, payloadJson) }
+                            .onFailure { Log.e(TAG, "peer push-data merge failed for $address", it) }
+                    }
+                }
+            }
+        }
+        if (responseNeeded) {
+            bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handlePeerResendWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
+        val bleSubprocessConnection = container.bleSubprocessConnection
+        val request = runCatching { json.decodeFromString<ResendRequest>(String(value, Charsets.UTF_8)) }.getOrNull()
+        if (request != null) {
+            val sent = lastSentPeerPullChunks[address]
+            if (sent != null) {
+                val missingChunks = request.missingSeqs.mapNotNull { seq -> sent[seq] }
+                if (missingChunks.isNotEmpty()) {
+                    serviceScope.launch {
+                        bleSubprocessConnection.sendNotifyChunksPaced(
+                            address, ParcelUuid(MuleGattProfile.PEER_PULL_DATA_CHARACTERISTIC_UUID), missingChunks,
+                        )
+                    }
+                }
+            }
+        }
+        if (responseNeeded) {
+            bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+    }
+
+    // Decodes and stores a fully-reassembled progress delivery (see the PROGRESS_CHARACTERISTIC_UUID
+    // branch above). Only a cheap "does this device currently have ANY active race open at
+    // all" guard is applied here — deliberately NOT a race-label string comparison (this
+    // device's own buildRaceLabel()-equivalent and the web app's own deriveRaceLabel() are
+    // separate implementations that could in principle diverge) — the browser's own
+    // pre-delivery raceLabel match (mule-ble.js's pullFromConnectedPhone) is the sole
+    // authority for whether this delivery should have happened at all; this is
+    // defense-in-depth against storing progress for literally nothing, not a security
+    // boundary of its own.
+    private suspend fun handleProgressPayload(bytes: ByteArray) {
+        val payload = runCatching { json.decodeFromString<ProgressPayload>(String(bytes, Charsets.UTF_8)) }.getOrNull()
+        if (payload == null) {
+            Log.w(TAG, "progress write failed to decode (${bytes.size} bytes)")
+            container.bleConnectionLog.log("gatt-server", "progress write failed to decode (${bytes.size} bytes)")
+            return
+        }
+        // Phase 3 targeting (see ProgressPayload.targetDeviceId's own doc): non-null and not
+        // this device's own id means "forward this on, don't adopt it" — cached in the
+        // targeted-relay inbox rather than merged into this device's own race, since this
+        // device may hold no active race of its own at all (a pure-Mule intermediate hop) or
+        // may hold a completely unrelated one; either way this payload isn't for it.
+        val targetDeviceId = payload.targetDeviceId
+        if (targetDeviceId != null && targetDeviceId != deviceId) {
+            container.progressRepository.cacheTargetedProgress(targetDeviceId, payload)
+            Log.i(TAG, "progress cached for forwarding: targetDeviceId=$targetDeviceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
+            // The web app may reach this mule over Bluetooth but not the server — if this
+            // mule is logged in, it records the adoption server-side too, so the target
+            // phone (or another mule) can also pick it up over HTTP.
+            val from = payload.fromRaceLabel
+            val name = payload.targetDeviceName
+            val target = payload.targetRaceLabel
+            if (from != null && name != null && target != null) {
+                container.muleRepository.writeAdoptionOnBehalf(from, name, target)
+            }
+            return
+        }
+        val raceId = servingState.raceId
+        if (raceId == null) {
+            container.bleConnectionLog.log("gatt-server", "progress dropped: this phone has no active race (generatedAt=${payload.generatedAt} entries=${payload.entries.size})")
+            return
+        }
+        // Targeted at this device specifically, and naming a different race than the one
+        // it's currently recording under — the adoption signal (TODO.md's phase 3: "when
+        // the app receives a progress.json file via the mule, it is a signal ... that this
+        // phone should adopt the race"). Runs before storeFromBle below so the progress this
+        // same delivery carries lands under the newly-adopted identity, not the
+        // about-to-be-superseded old one.
+        val targetRaceLabel = payload.targetRaceLabel
+        var effectiveRaceLabel = servingState.raceLabel
+        if (targetDeviceId == deviceId && targetRaceLabel != null && targetRaceLabel != servingState.raceLabel) {
+            runCatching { container.raceRepository.adoptRaceIdentity(raceId, targetRaceLabel) }
+                .onFailure { Log.w(TAG, "adoption failed: raceId=$raceId targetRaceLabel=$targetRaceLabel", it) }
+                // observeServingState()'s own Room Flow collection updates servingState
+                // asynchronously — using targetRaceLabel here directly, rather than waiting
+                // on that emission, is what lets this same delivery's own storeFromBle call
+                // below land under the identity it was just adopted into, not the
+                // about-to-be-superseded one still cached in servingState for a few more ms.
+                .onSuccess { effectiveRaceLabel = targetRaceLabel; Log.i(TAG, "adopted race identity: raceId=$raceId targetRaceLabel=$targetRaceLabel") }
+        }
+        // An adoption-only payload (no progress cached for the target race yet) carries no
+        // entries and no generatedAt — storing it would leave an empty progress file behind.
+        // (An ordinary delta can legitimately have zero entries, but always has a generatedAt.)
+        if (payload.entries.isEmpty() && payload.generatedAt.isBlank()) return
+        container.progressRepository.storeFromBle(raceId, effectiveRaceLabel, payload)
+        Log.i(TAG, "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
+        container.bleConnectionLog.log("gatt-server", "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
+    }
 
     // --- Streaming delta records out to a connected Mule ---------------------------------
 
@@ -1941,101 +1971,3 @@ class PeripheralSyncService : Service() {
         }
     }
 }
-
-/** Whether an ack's [originDeviceId] names this device's own recorded lines: null (the wire
- *  convention for "the peripheral's own race" — a plain pull ack, or the web app's) or this
- *  device's own id (how a Mule tags a sink confirmation it relays back to the phone that
- *  recorded the lines). Anything else is a relayed copy of some other device's data held in
- *  `pulled_records`. Pulled out as a pure function, matching [sinkConfirmedOrigins]'s precedent. */
-internal fun isOwnOrigin(originDeviceId: String?, ownDeviceId: String): Boolean =
-    originDeviceId == null || originDeviceId == ownDeviceId
-
-/**
- * Which lines an [AckPayload] confirms as fully synced (reached a genuine sink) as opposed to
- * merely relayed to a mule, grouped by origin (see [AckedOrigin]'s own doc for why a flat,
- * un-scoped list can't safely represent this once more than one origin is in play).
- * [AckPayload.ackedOrigins] (what the acker just pulled) only counts once the acker's own
- * [AckPayload.isSink] says it's a real destination; [AckPayload.sinkConfirmedOrigins] always
- * counts — those are already confirmed by definition, relayed here from further along an N-hop
- * mule chain. Origin groups present in both are merged (lineNumbers unioned, not duplicated).
- * Pulled out as a top-level pure function (matching MuleSyncEngine's own
- * `relevantRelayEntries`/`dedupRelayRows` precedent) so this decision is directly testable
- * without PeripheralSyncService's live BLE/Service dependencies.
- */
-internal fun sinkConfirmedOrigins(ack: AckPayload): List<AckedOrigin> {
-    val merged = LinkedHashMap<Pair<String?, String?>, MutableSet<Long>>()
-    fun add(origins: List<AckedOrigin>) {
-        for (origin in origins) {
-            merged.getOrPut(origin.originDeviceId to origin.originRaceLabel) { mutableSetOf() }.addAll(origin.lineNumbers)
-        }
-    }
-    if (ack.isSink) add(ack.ackedOrigins)
-    add(ack.sinkConfirmedOrigins)
-    return merged.map { (key, lineNumbers) -> AckedOrigin(key.first, key.second, lineNumbers.toList()) }
-}
-
-/** A CONTROL request's already-computed answer — see [PeripheralSyncService]'s `recentResponses`
- *  field doc for why this exists (replaying an answer to a repeated [PullRequest.requestKey]
- *  instead of recomputing/resending it) and [cacheAfterAnswering] for how it's maintained. */
-internal data class CachedResponse(val payloadJson: String, val computedAtMillis: Long)
-
-/**
- * Folds a freshly-computed [payloadJson] for [requestKey] into [cache], then applies the two
- * purely defensive backstops described on `PeripheralSyncService.recentResponses`' own doc — an
- * absolute age ceiling ([maxAgeMillis]) and a hard size cap ([maxEntries], evicting the oldest
- * entries first) — in case the real correctness mechanism (invalidating the whole cache the
- * moment the underlying data changes; see `PeripheralSyncService.observeServingState`/
- * `observeRelayManifest`) is ever missed for some reason. Pulled out as a pure top-level
- * function (matching [sinkConfirmedUuids]'s own precedent) so this policy is directly testable
- * without PeripheralSyncService's live BLE/Service dependencies.
- */
-internal fun cacheAfterAnswering(
-    cache: Map<String, CachedResponse>,
-    requestKey: String,
-    payloadJson: String,
-    nowMillis: Long,
-    maxEntries: Int,
-    maxAgeMillis: Long,
-): Map<String, CachedResponse> {
-    val withNew = cache + (requestKey to CachedResponse(payloadJson, nowMillis))
-    val notStale = withNew.filterValues { nowMillis - it.computedAtMillis < maxAgeMillis }
-    if (notStale.size <= maxEntries) return notStale
-    return notStale.entries
-        .sortedByDescending { it.value.computedAtMillis }
-        .take(maxEntries)
-        .associate { it.key to it.value }
-}
-
-/** Whether a single write to PROGRESS_CHARACTERISTIC_UUID is the end-of-stream terminator
- *  (a lone [MuleGattProfile.END_OF_STREAM_MARKER] byte) rather than another chunk of the payload
- *  itself — the same framing [MuleGattProfile]'s own class doc describes for the DATA notify
- *  stream, just applied to an inbound write instead of an outbound notify. Pulled out as a
- *  top-level pure function, matching [sinkConfirmedUuids]/[cacheAfterAnswering]'s own precedent,
- *  so this framing decision is directly testable without PeripheralSyncService's live BLE/Service
- *  dependencies. */
-internal fun isProgressTerminatorChunk(value: ByteArray): Boolean =
-    value.size == 1 && value[0] == MuleGattProfile.END_OF_STREAM_MARKER
-
-/** Concatenates [chunks] (accumulated PROGRESS_CHARACTERISTIC_UUID writes, in receive order) into
- *  the single byte array the phone then JSON-decodes as a [ProgressPayload] — pulled out as a
- *  pure function for the same reason as [isProgressTerminatorChunk] above. */
-internal fun reassembleProgressChunks(chunks: List<ByteArray>): ByteArray =
-    chunks.fold(ByteArray(0)) { acc, chunk -> acc + chunk }
-
-/**
- * Whether the BLE watchdog should kill the `:ble` subprocess for a run of failed connects.
- * [connectStreak] failed `readDeviceInfo` calls in a row with no success anywhere is a wedge on its
- * own at [MuleTuning.CONNECT_WEDGE_STREAK_THRESHOLD]; but if the scan has ALSO delivered nothing for
- * [MuleTuning.SCAN_SILENT_MILLIS], a much shorter run is enough ([MuleTuning.SCAN_SILENT_CONNECT_STREAK_THRESHOLD]).
- * Confirmed live on the "zingy-brook" Mule (2026-12-04): its scan delivered no result at all —
- * of any device — for 3.4 minutes, while the count phones changed their random address about every
- * 40s, so every dial went to an address that no longer existed ("Disconnect detected" after ~5s,
- * surfaced as IllegalStateException). Connect attempts kept the "no activity" check fresh, and the
- * plain streak needed 5 failed calls (~2 minutes) — the stall cost most of that again. A silent scan
- * plus failing connects is a different situation from failing connects with a healthy scan (a
- * genuinely unreachable peer), which is why the quiet scan is part of the condition: on its own, a
- * quiet scan in an empty room is normal. Pure so it's directly testable.
- */
-internal fun shouldSelfDestructForConnectFailures(connectStreak: Int, scanSilentMillis: Long): Boolean =
-    connectStreak >= MuleTuning.CONNECT_WEDGE_STREAK_THRESHOLD ||
-        (connectStreak >= MuleTuning.SCAN_SILENT_CONNECT_STREAK_THRESHOLD && scanSilentMillis >= MuleTuning.SCAN_SILENT_MILLIS)
