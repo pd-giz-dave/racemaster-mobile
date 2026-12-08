@@ -59,3 +59,12 @@ val MIGRATION_41_42 = object : Migration(41, 42) {
         db.execSQL("ALTER TABLE peer_seen_records ADD COLUMN syncedAtMillis INTEGER")
     }
 }
+
+/** Every explicit Migration, in one list: [mobile.racemaster.di.AppContainer] registers all of them,
+ *  and MigrationCoverageTest checks the latest exported schema version has one ending at it.
+ *
+ *  Release builds do NOT fall back to wiping the database when a migration is missing — they fail to
+ *  open it, loudly, rather than silently erasing a race's records (debug builds still wipe, which
+ *  is what makes a throwaway schema bump cheap on a test phone). So a version bump that is going
+ *  to reach a release build needs its Migration added here first. */
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_41_42)

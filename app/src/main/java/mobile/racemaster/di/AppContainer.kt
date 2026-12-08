@@ -11,7 +11,8 @@ import mobile.racemaster.data.beacon.BeaconScanEngine
 import mobile.racemaster.data.beacon.DxCp27Client
 import mobile.racemaster.data.beacon.RangeSampleLogger
 import mobile.racemaster.data.ble.BleSubprocessConnection
-import mobile.racemaster.data.db.MIGRATION_41_42
+import mobile.racemaster.BuildConfig
+import mobile.racemaster.data.db.ALL_MIGRATIONS
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.data.localserver.AnnouncedRaceRepository
 import mobile.racemaster.data.localserver.LocalServerRepository
@@ -70,8 +71,12 @@ interface AppContainer {
 class DefaultAppContainer(context: Context) : AppContainer {
     private val database: RacemasterDatabase by lazy {
         Room.databaseBuilder(context, RacemasterDatabase::class.java, "racemaster.db")
-            .addMigrations(MIGRATION_41_42)
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(*ALL_MIGRATIONS)
+            .apply {
+                // Debug builds only — see ALL_MIGRATIONS: a release build with a missing Migration
+                // must fail loudly, not quietly wipe a race.
+                if (BuildConfig.DEBUG) fallbackToDestructiveMigration(dropAllTables = true)
+            }
             .build()
     }
 
