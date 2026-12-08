@@ -5,22 +5,22 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
-import mobile.racemaster.data.db.dao.HistoryLineDao
-import mobile.racemaster.data.db.dao.KnownDeviceDao
-import mobile.racemaster.data.db.dao.LineSyncDao
-import mobile.racemaster.data.db.dao.PeerSeenRecordDao
-import mobile.racemaster.data.db.dao.ProgressDao
-import mobile.racemaster.data.db.dao.PulledRecordDao
-import mobile.racemaster.data.db.dao.RaceDao
-import mobile.racemaster.data.db.dao.TargetedProgressDao
-import mobile.racemaster.data.db.entity.HistoryLineEntity
-import mobile.racemaster.data.db.entity.KnownDeviceEntity
-import mobile.racemaster.data.db.entity.LineSyncEntity
-import mobile.racemaster.data.db.entity.PeerSeenRecordEntity
-import mobile.racemaster.data.db.entity.ProgressEntity
-import mobile.racemaster.data.db.entity.PulledRecordEntity
-import mobile.racemaster.data.db.entity.RaceEntity
-import mobile.racemaster.data.db.entity.TargetedProgressEntity
+import mobile.racemaster.entrylog.HistoryLineDao
+import mobile.racemaster.entrylog.HistoryLineEntity
+import mobile.racemaster.entrylog.LineSyncDao
+import mobile.racemaster.entrylog.LineSyncEntity
+import mobile.racemaster.mule.KnownDeviceDao
+import mobile.racemaster.mule.KnownDeviceEntity
+import mobile.racemaster.mule.PulledRecordDao
+import mobile.racemaster.mule.PulledRecordEntity
+import mobile.racemaster.peersync.PeerSeenRecordDao
+import mobile.racemaster.peersync.PeerSeenRecordEntity
+import mobile.racemaster.progress.ProgressDao
+import mobile.racemaster.progress.ProgressEntity
+import mobile.racemaster.progress.TargetedProgressDao
+import mobile.racemaster.progress.TargetedProgressEntity
+import mobile.racemaster.race.RaceDao
+import mobile.racemaster.race.RaceEntity
 
 @Database(
     entities = [

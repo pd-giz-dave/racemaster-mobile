@@ -13,17 +13,17 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import mobile.racemaster.data.localserver.LocalServerService
-import mobile.racemaster.data.mule.PeripheralSyncService
+import mobile.racemaster.battery.isIgnoringBatteryOptimizations
+import mobile.racemaster.battery.requestIgnoreBatteryOptimizations
+import mobile.racemaster.localserver.LocalServerService
+import mobile.racemaster.mule.PeripheralSyncService
 import mobile.racemaster.navigation.RacemasterNavHost
-import mobile.racemaster.ui.components.AppBanner
-import mobile.racemaster.ui.components.BleAutoRecoveryStatusLine
-import mobile.racemaster.ui.theme.RacemasterMobileTheme
+import mobile.racemaster.platformstatus.BleAutoRecoveryStatusLine
+import mobile.racemaster.serverstatus.AppBanner
+import mobile.racemaster.uikit.RacemasterMobileTheme
 import mobile.racemaster.util.bluetoothPermissions
 import mobile.racemaster.util.hasAllPermissions
-import mobile.racemaster.util.isIgnoringBatteryOptimizations
 import mobile.racemaster.util.notificationPermissions
-import mobile.racemaster.util.requestIgnoreBatteryOptimizations
 
 class MainActivity : ComponentActivity() {
 

@@ -1,0 +1,69 @@
+# Tuning constants — where they live
+
+Tuning values (timeouts, intervals, thresholds, retry counts, size caps) are kept next to the feature
+that owns them, in one `<Feature>Tuning.kt` per feature. Values that more than one feature must
+agree on live in a shared object. Each value keeps its field-evidence comment (the measurement or
+incident that set it) directly above it, so read the comment before changing the number.
+
+Nothing here is a setting: these are compile-time constants. User-visible settings live in
+`settings/SettingsRepository.kt` and are persisted in DataStore.
+
+## Shared (several features must agree)
+
+| Object | File | Holds |
+|---|---|---|
+| `BleTuning` | `ble/BleTuning.kt` | Native connect timeout (6 s), radio-state poll (3 s), scan retry delay (3 s), scan-session refresh (90 s), requested MTU (517). Used by both the main process and the `:ble` process. |
+| `DetectionTuning` | `beacons/DetectionTuning.kt` | Close-range distance gate (3.0 m), RSSI smoothing alpha (0.15), live-list recompute interval (300 ms). Used by Count Mode, Close Mode, the checkpoint engine and the fob tools. |
+
+## Per feature
+
+| Object | File | Covers |
+|---|---|---|
+| `MuleTuning` | `mule/MuleTuning.kt` | Pull client timeouts and retry counts, address-reuse windows, sync-engine intervals and drop thresholds, peripheral-service caches and wedge detection. |
+| `PeerSyncTuning` | `peersync/PeerSyncTuning.kt` | Partner link reuse window, presence timeout, pull cadence and jitter, collision backoff, pick-missing grace. |
+| `BleHardwareTuning` | `ble/BleHardwareTuning.kt` | `:ble` process: scan-silence/stall detection, connect settle delay, read/write/chunk timeouts, advertising restart and liveness. |
+| `BeaconTuning` | `beacons/BeaconTuning.kt` | Fob client timeouts and settle delays, reconnect-after-apply, fob list staleness. |
+| `CountModeTuning` | `countmode/CountModeTuning.kt` | Partner pairing, visibility window, walked-away detection and snooze. |
+| `CloseModeTuning` | `closemode/CloseModeTuning.kt` | Beacon staleness and result display. |
+| `PlatformStatusTuning` | `platformstatus/PlatformStatusTuning.kt` | Connect-health window and warning thresholds, advertising failure threshold, log size cap. |
+| `ModePickerTuning` | `modepicker/ModePickerTuning.kt` | Mule-presence recompute and staleness. |
+| `ServerStatusTuning` | `serverstatus/ServerStatusTuning.kt` | Server ping poll interval. |
+
+## Deliberately not here
+
+- **Wire and protocol constants** stay with their protocol: `mule/MuleGattProfile.kt` (UUIDs, chunk
+  sizes, advertisement layout, mode codes) and `beacons/DxCp27Protocol.kt` (fob frame layout). They
+  are not tunable; changing one breaks compatibility with other phones or the fob.
+- **Setting defaults** (`DEFAULT_*` in `settings/SettingsRepository.kt`) are tied to DataStore keys.
+- **Android identifiers and codes** (`TAG`, notification/channel IDs, status codes, `ERROR_*`).
+- **Audio** (`util/Beeper.kt`, `util/ClickSound.kt`).
+- A few UI-only values that exist once and mean nothing outside their screen. Both
+  `IdentifyFobViewModel` and `RangeCalibrationViewModel` keep their own `STALE_AFTER_MILLIS`; they
+  have the same name but are tuned separately.
+
+## Values that depend on each other
+
+These relationships are what break silently when one number changes. Where a constant has a
+dependency, its comment says so.
+
+- **Connect path (mule):** `BleTuning.NATIVE_CONNECT_TIMEOUT` bounds the native connect inside the
+  `:ble` process; `MuleTuning.CONNECT_OUTER_SLACK` is added on top of it for the main process's outer
+  bound, so the `:ble` side's clean timeout fires first and the outer one stays a backstop.
+- **Pull nesting:** one pull call is bounded by `MuleTuning.PULL_TIMEOUT` (15 s). One device's whole
+  connect + device-info retries (~30 s worst case) + pull is bounded by `PeerSyncTuning.PULL_PEER_TIMEOUT`
+  (60 s) for peer sync, and by `MuleTuning.OVERALL_TICK_TIMEOUT` (90 s) for a Mule sync tick. Both were
+  sized from the inner values, so changing an inner timeout means revisiting them.
+  `MuleTuning.OBSERVE_TIMEOUT_SLACK` keeps the main-process timeout firing before the `:ble`
+  process's own bound.
+- **Held link (mule/peersync):** `SPENT_ADDRESS_REUSE_WINDOW` (Mule) and
+  `PARTNER_LINK_REUSE_WINDOW` (peer sync) decide how long an idle link is trusted. A peer's address
+  changes after every connection it takes, so both interact with the scan's address-rotation tracking.
+- **Scan lifetime:** `BleTuning.SCAN_SESSION_REFRESH_INTERVAL` (90 s) must stay well under the point
+  where Android degrades a long scan; `BleHardwareTuning.SCAN_MAX_AGE` must stay under Android's
+  30-minute scan downgrade.
+- **Count Mode walked-away:** `WALKED_AWAY_SNOOZE_MILLIS` (how long "Stay" holds off a re-ask) is
+  deliberately longer than `WALKED_AWAY_QUIET_MILLIS` (the silence needed before asking at all).
+
+Not yet expressed in code: these relationships are documented, not enforced. Writing the dependent
+values as expressions of the values they depend on (for example the outer connect bound as
+`NATIVE_CONNECT_TIMEOUT + CONNECT_OUTER_SLACK`) is the remaining step.

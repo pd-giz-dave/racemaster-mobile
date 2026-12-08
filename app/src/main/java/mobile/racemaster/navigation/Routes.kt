@@ -1,5 +1,12 @@
 package mobile.racemaster.navigation
 
+
+
+
+
+
+
+
 object Routes {
     const val MODE_PICKER = "mode_picker"
     const val TIME_MODE = "time_mode"
@@ -92,7 +99,7 @@ object Routes {
     // raceGroupId is an opaque-but-punctuated string (see PeerSyncRepository.groupKey's own
     // doc — colons), so it needs URL-encoding like raceLabel does above; mode's own enum name
     // has no special characters and travels as-is, same as HistoryMode is passed elsewhere.
-    fun peerActivityDetail(raceGroupId: String, mode: mobile.racemaster.data.db.entity.HistoryMode, originDeviceId: String, raceLabel: String, originDeviceName: String) =
+    fun peerActivityDetail(raceGroupId: String, mode: mobile.racemaster.entrylog.HistoryMode, originDeviceId: String, raceLabel: String, originDeviceName: String) =
         "peer_activity_detail/${java.net.URLEncoder.encode(raceGroupId, "UTF-8")}/${mode.name}/" +
             "${java.net.URLEncoder.encode(originDeviceId, "UTF-8")}/${java.net.URLEncoder.encode(raceLabel, "UTF-8")}/" +
             java.net.URLEncoder.encode(originDeviceName, "UTF-8")

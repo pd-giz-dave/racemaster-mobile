@@ -8,7 +8,7 @@ import android.os.Process
 /** Schedules this app's own launch Activity to fire a moment after the process dies, then kills
  *  the process outright — the standard Android self-restart pattern, and a deliberate mirror of
  *  the one remedy confirmed in the field to actually clear a wedged BLE radio (force-stop +
- *  relaunch, not a graceful shutdown — see [mobile.racemaster.data.mule.PeripheralSyncService]'s
+ *  relaunch, not a graceful shutdown — see [mobile.racemaster.mule.PeripheralSyncService]'s
  *  own `startBleWedgeWatchdogLoop` doc). A graceful stop isn't attempted first: the whole premise
  *  is that the radio may be wedged below anything a normal service teardown could reach anyway,
  *  and risking a hang on that same wedged stack would defeat the point. */

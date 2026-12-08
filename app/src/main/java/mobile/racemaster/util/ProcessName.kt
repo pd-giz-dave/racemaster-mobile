@@ -5,7 +5,7 @@ import android.content.Context
 import android.os.Process
 
 /** `Application.onCreate()` runs once per OS process this app occupies, not once per app launch
- *  — every process (the main one, and [mobile.racemaster.data.ble.BleHardwareService]'s own
+ *  — every process (the main one, and [mobile.racemaster.ble.BleHardwareService]'s own
  *  `:ble` process) gets its own [android.app.Application] instance and calls this. Confirmed live
  *  as a real bug during the BLE-subprocess work: without this check, the `:ble` process was also
  *  constructing the full `AppContainer` (Room, DataStore, every repository) and starting
@@ -21,6 +21,6 @@ fun Context.currentProcessName(): String? {
 }
 
 /** True in the main (default) process, false in any other process this app's own components
- *  declare via `android:process` (currently just [mobile.racemaster.data.ble.BleHardwareService]'s
+ *  declare via `android:process` (currently just [mobile.racemaster.ble.BleHardwareService]'s
  *  `:ble`). The main process's name is always exactly the app's `packageName`, with no suffix. */
 fun Context.isMainProcess(): Boolean = currentProcessName() == packageName

@@ -5,14 +5,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import mobile.racemaster.data.repository.RaceRepository
-import mobile.racemaster.data.settings.SettingsRepository
-import mobile.racemaster.di.appContainer
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import mobile.racemaster.di.appContainer
+import mobile.racemaster.race.RaceRepository
+import mobile.racemaster.settings.SettingsRepository
 
 sealed interface StartDestinationState {
     data object Loading : StartDestinationState

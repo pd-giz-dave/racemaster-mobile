@@ -9,7 +9,7 @@ import java.util.Locale
 fun formatWallClock(millis: Long): String =
     SimpleDateFormat("yyyy-MM-dd:HH:mm:ss", Locale.getDefault()).format(Date(millis))
 
-/** Terse "HH:mm" used for live per-screen captions ([mobile.racemaster.ui.components.SyncStatusLine]'s
+/** Terse "HH:mm" used for live per-screen captions ([mobile.racemaster.uikit.SyncStatusLine]'s
  *  "last synced HH:mm", Mule Mode's connection-health "since HH:mm") — as opposed to
  *  [formatWallClock]'s full date+time for reviewing a past race. [locale] is a parameter
  *  (rather than [Locale.getDefault] internally, like [formatWallClock] above) specifically so a

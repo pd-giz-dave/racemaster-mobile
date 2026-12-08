@@ -3,10 +3,10 @@ package mobile.racemaster
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
-import mobile.racemaster.data.localserver.LocalServerService
-import mobile.racemaster.data.mule.PeripheralSyncService
 import mobile.racemaster.di.AppContainer
 import mobile.racemaster.di.DefaultAppContainer
+import mobile.racemaster.localserver.LocalServerService
+import mobile.racemaster.mule.PeripheralSyncService
 import mobile.racemaster.util.isMainProcess
 
 class RacemasterApplication : Application() {

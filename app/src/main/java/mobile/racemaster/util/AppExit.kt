@@ -4,8 +4,8 @@ import android.app.Activity
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
-import mobile.racemaster.data.localserver.LocalServerService
-import mobile.racemaster.data.mule.PeripheralSyncService
+import mobile.racemaster.localserver.LocalServerService
+import mobile.racemaster.mule.PeripheralSyncService
 
 /** Exits the whole app: stops every service it runs, closes the screen, then ends the process.
  *

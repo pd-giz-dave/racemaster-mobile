@@ -47,6 +47,31 @@ fun notificationPermissions(): Array<String> =
         emptyArray()
     }
 
+private fun Context.isGranted(permission: String): Boolean =
+    ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+// Each helper below spells out its own "older OS than the one that made this a runtime permission,
+// so nothing to grant" guard in the same expression as the permission constant: lint's InlinedApi
+// check only accepts the constant when it can see that guard right beside it.
+
+/** BLUETOOTH_CONNECT (a runtime permission from API 31); the single permission a GATT connect or a
+ *  GATT-server call needs. Kept as individual checks beside [bluetoothPermissions] so the BLE
+ *  background process (which must not pick up AppContainer, Room or DataStore) can use them too. */
+fun Context.hasBluetoothConnectPermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || isGranted(Manifest.permission.BLUETOOTH_CONNECT)
+
+/** BLUETOOTH_ADVERTISE (a runtime permission from API 31). */
+fun Context.hasBluetoothAdvertisePermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || isGranted(Manifest.permission.BLUETOOTH_ADVERTISE)
+
+/** BLUETOOTH_SCAN (a runtime permission from API 31). */
+fun Context.hasBluetoothScanPermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || isGranted(Manifest.permission.BLUETOOTH_SCAN)
+
+/** POST_NOTIFICATIONS (a runtime permission from API 33). */
+fun Context.hasPostNotificationsPermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || isGranted(Manifest.permission.POST_NOTIFICATIONS)
+
 fun Context.hasAllPermissions(permissions: Array<String>): Boolean =
     permissions.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
 

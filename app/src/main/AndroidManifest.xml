@@ -124,7 +124,7 @@
              case, and the corresponding FOREGROUND_SERVICE_CONNECTED_DEVICE permission above is
              the type-specific permission Android 14+ requires alongside it. -->
         <service
-            android:name=".data.mule.PeripheralSyncService"
+            android:name=".mule.PeripheralSyncService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice"
             android:stopWithTask="true" />
@@ -139,7 +139,7 @@
              BluetoothManager/BluetoothAdapter state here is entirely independent of the main
              process's. Same connectedDevice justification as PeripheralSyncService above. -->
         <service
-            android:name=".data.ble.BleHardwareService"
+            android:name=".ble.BleHardwareService"
             android:exported="false"
             android:process=":ble"
             android:foregroundServiceType="connectedDevice" />
@@ -153,7 +153,7 @@
              remote service" case, and the corresponding FOREGROUND_SERVICE_DATA_SYNC permission
              above is the type-specific permission Android 14+ requires alongside it. -->
         <service
-            android:name=".data.localserver.LocalServerService"
+            android:name=".localserver.LocalServerService"
             android:exported="false"
             android:foregroundServiceType="dataSync"
             android:stopWithTask="true" />

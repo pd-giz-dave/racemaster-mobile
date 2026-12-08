@@ -1,0 +1,95 @@
+package mobile.racemaster.race
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import mobile.racemaster.di.appContainer
+import mobile.racemaster.settings.AppMode
+import mobile.racemaster.settings.SettingsRepository
+import mobile.racemaster.uikit.deviceNameFlow
+import mobile.racemaster.uikit.locationHistoryFlow
+import mobile.racemaster.uikit.raceNameHistoryFlow
+
+/**
+ * Backs the "Relocate" screen (formerly "This Race") — name/location/mode editor for the
+ * device's already-created race (creation itself moved to Setup Race — see TODO.md's phase 1;
+ * course/bib-range fields are gone entirely, not just moved). Name stays editable only until the
+ * race has genuinely started a mode — locked read-only once [raceIsActive] is true, same as
+ * always, since a race that's already recording history needs a different name to actually be a
+ * new race instead (it's baked into the label's sync identity). Location and mode are different:
+ * both are editable even while [raceIsActive], via [save] — this is the screen's whole new
+ * purpose, see that function's own doc.
+ */
+class RaceDetailsViewModel(
+    private val existingRaceId: Long,
+    private val raceRepository: RaceRepository,
+    private val settingsRepository: SettingsRepository,
+) : ViewModel() {
+
+    val existingRace: StateFlow<RaceEntity?> = raceRepository.observeRace(existingRaceId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    // Computed reactively (not a one-shot check) so it updates live if this race's state
+    // changes while the form is open, same as NameDeviceViewModel.hasActiveRace already does.
+    val raceIsActive: StateFlow<Boolean> = existingRace.map { race ->
+        race != null && isRaceActive(race.timeModeStartedAtMillis, race.bibsModeStartedAtMillis, race.mode, race.location)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val deviceName: StateFlow<String?> = deviceNameFlow(settingsRepository)
+
+    // Every race name/location previously saved from this form (or Setup Race), so this form's
+    // own fields can offer the same history dropdown.
+    val raceNameHistory: StateFlow<List<String>> = raceNameHistoryFlow(settingsRepository)
+
+    val locationHistory: StateFlow<List<String>> = locationHistoryFlow(settingsRepository)
+
+    // One save path now covers both the pre-race case (nothing recorded yet — name, location and
+    // mode are all still a plain field overwrite) and the mid-race "Relocate" case (name is
+    // locked, see RaceDetailsScreen's own nameFieldEnabled, but location and/or mode can still
+    // move). A location/mode change writes a real LOCATION+MODE_START pair
+    // (RaceRepository.recordModeStart) rather than a plain field overwrite — that's what gives
+    // the move history, per-mode segment/counter-reset behavior, and undo (see
+    // HistoryAction.LOCATION's own doc) — a bare field update would silently lose all of that.
+    // A no-op on that part if neither actually changed, so re-pressing Save on an unmodified form
+    // never writes a spurious, undo-able "relocated to the same place" event. Switching into a
+    // different mode than the one being left is always allowed now, with no "Reset the other mode
+    // first" guard — that guard used to require at least a Stop (see git history), which no longer
+    // exists, and requiring a full Reset instead would actively fight recordModeStart's own
+    // resume-on-relocate-back behavior (see its own doc): a mode left mid-recording is always
+    // safely resumable later via Relocate, exactly the same freedom a pure location-only relocate
+    // already had.
+    // Returns true once the save actually applied (or there was nothing to apply) — kept as a
+    // Boolean (rather than Unit) so a future blocking condition can still say so without changing
+    // every call site's shape again.
+    suspend fun save(name: String, location: String, mode: AppMode): Boolean {
+        val race = existingRace.value ?: return true
+        val trimmedName = name.trim()
+        val trimmedLocation = location.trim()
+        val currentMode = race.mode?.let { raw -> runCatching { AppMode.valueOf(raw) }.getOrNull() }
+        val locationOrModeChanged = trimmedLocation != race.location || mode != currentMode
+        if (!raceIsActive.value && trimmedName != race.name) {
+            settingsRepository.addRaceNameToHistory(trimmedName)
+            raceRepository.updateRaceDetails(existingRaceId, trimmedName, race.location)
+        }
+        if (locationOrModeChanged) {
+            settingsRepository.addLocationToHistory(trimmedLocation)
+            raceRepository.recordModeStart(existingRaceId, mode, trimmedLocation)
+        }
+        return true
+    }
+
+    companion object {
+        fun factory(existingRaceId: Long): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                val container = appContainer()
+                RaceDetailsViewModel(existingRaceId, container.raceRepository, container.settingsRepository)
+            }
+        }
+    }
+}

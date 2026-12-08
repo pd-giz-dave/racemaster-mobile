@@ -1,8 +1,8 @@
 package mobile.racemaster.data.db
 
 import androidx.room.TypeConverter
-import mobile.racemaster.data.db.entity.HistoryAction
-import mobile.racemaster.data.db.entity.HistoryMode
+import mobile.racemaster.entrylog.HistoryAction
+import mobile.racemaster.entrylog.HistoryMode
 
 class Converters {
     @TypeConverter
