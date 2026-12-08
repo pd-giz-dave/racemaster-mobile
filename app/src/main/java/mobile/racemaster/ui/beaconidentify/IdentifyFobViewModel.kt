@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +16,7 @@ import mobile.racemaster.data.beacon.BeaconScanDecoder
 import mobile.racemaster.data.beacon.DetectedRaceBeacon
 import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.MuleRepository
+import mobile.racemaster.data.mule.collectScanResiliently
 import mobile.racemaster.data.settings.SettingsRepository
 import mobile.racemaster.di.appContainer
 import java.util.concurrent.ConcurrentHashMap
@@ -78,44 +78,33 @@ class IdentifyFobViewModel(
     }
 
     private suspend fun collectAdvertisements() {
-        while (viewModelScope.isActive) {
-            try {
-                muleRepository.scanForAdvertisements().collect { advertisement ->
-                    val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
-                    val now = System.currentTimeMillis()
-                    trackingByAddress.compute(beacon.address) { _, existing ->
-                        if (existing == null || now - existing.lastSeenAtMillis > RESET_SMOOTHING_AFTER_GAP_MILLIS) {
-                            // First sighting ever, or reappearing after a long enough gap that the
-                            // old average is from however long ago and doesn't deserve any weight —
-                            // either way, start the EMA over at this one reading rather than slow-
-                            // blending away from stale history. This is what makes a fob that's just
-                            // been switched on (or carried back after a while) show up promptly
-                            // instead of needing several seconds to out-vote its own old baseline.
-                            // inRange carries over from the old entry (not reset to false) so a
-                            // beacon that was already displayed and just had its packets delayed
-                            // doesn't flicker out — see STALE_AFTER_MILLIS's own doc for that half.
-                            BeaconTracking(
-                                beaconNumber = beacon.beaconNumber,
-                                measuredPowerDbm = beacon.measuredPowerDbm,
-                                smoothedRssi = beacon.rssi.toDouble(),
-                                lastSeenAtMillis = now,
-                                inRange = existing?.inRange ?: false,
-                            )
-                        } else {
-                            existing.apply {
-                                smoothedRssi = RSSI_SMOOTHING_ALPHA * beacon.rssi + (1 - RSSI_SMOOTHING_ALPHA) * smoothedRssi
-                                lastSeenAtMillis = now
-                            }
-                        }
+        collectScanResiliently("beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
+            val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
+            val now = System.currentTimeMillis()
+            trackingByAddress.compute(beacon.address) { _, existing ->
+                if (existing == null || now - existing.lastSeenAtMillis > RESET_SMOOTHING_AFTER_GAP_MILLIS) {
+                    // First sighting ever, or reappearing after a long enough gap that the
+                    // old average is from however long ago and doesn't deserve any weight —
+                    // either way, start the EMA over at this one reading rather than slow-
+                    // blending away from stale history. This is what makes a fob that's just
+                    // been switched on (or carried back after a while) show up promptly
+                    // instead of needing several seconds to out-vote its own old baseline.
+                    // inRange carries over from the old entry (not reset to false) so a
+                    // beacon that was already displayed and just had its packets delayed
+                    // doesn't flicker out — see STALE_AFTER_MILLIS's own doc for that half.
+                    BeaconTracking(
+                        beaconNumber = beacon.beaconNumber,
+                        measuredPowerDbm = beacon.measuredPowerDbm,
+                        smoothedRssi = beacon.rssi.toDouble(),
+                        lastSeenAtMillis = now,
+                        inRange = existing?.inRange ?: false,
+                    )
+                } else {
+                    existing.apply {
+                        smoothedRssi = RSSI_SMOOTHING_ALPHA * beacon.rssi + (1 - RSSI_SMOOTHING_ALPHA) * smoothedRssi
+                        lastSeenAtMillis = now
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Gated behind the Bluetooth logging toggle, not .warn() — see
-                // CountModeViewModel/CloseModeViewModel/BeaconScanEngine's identical collectors.
-                bleConnectionLog.log("beacon-scan", "failed — retrying: $e")
-                delay(SCAN_RETRY_DELAY_MILLIS)
             }
         }
     }
@@ -194,10 +183,6 @@ class IdentifyFobViewModel(
         // on one bad reading) — see BeaconTracking's own doc.
         private const val ENTER_CONSECUTIVE_READINGS = 2
         private const val EXIT_CONSECUTIVE_READINGS = 6
-
-        // See collectAdvertisements' own doc — same value CountModeViewModel/CloseModeViewModel/
-        // BeaconScanEngine's own SCAN_RETRY_DELAY(_MILLIS) use.
-        private const val SCAN_RETRY_DELAY_MILLIS = 5_000L
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

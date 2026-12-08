@@ -30,12 +30,14 @@ import kotlinx.serialization.json.Json
 import mobile.racemaster.data.ble.AdvertisementDto
 import mobile.racemaster.data.ble.BLE_WRITE_TYPE_WITH_RESPONSE
 import mobile.racemaster.data.ble.BleSubprocessConnection
+import mobile.racemaster.data.ble.BleTuning
 import mobile.racemaster.data.ble.ConnectResultDto
 import mobile.racemaster.data.ble.ScanHealthCounter
 import mobile.racemaster.data.ble.ScanHealthEvent
 import mobile.racemaster.data.ble.ScanModeDemand
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
 /** BLE central: scans for [MuleGattProfile.SERVICE_UUID], connects to a nearby Time/Bibs/Mule
@@ -113,7 +115,7 @@ class MulePullClient(
             if (waitedMillis >= CONNECT_QUEUE_LOG_THRESHOLD.inWholeMilliseconds) {
                 bleConnectionLog.log("connect", "waited ${waitedMillis}ms for the connect slot: address=${advertisement.address}")
             }
-            bleConnectionLog.log("connect", "attempt: address=${advertisement.address}")
+            bleConnectionLog.log("connect", "attempt: address=${advertisement.address} ${describeSighting(advertisement.address)}")
             val connectStartedAtMillis = System.currentTimeMillis()
             val result = try {
                 withTimeout(CONNECT_TIMEOUT + CONNECT_OUTER_SLACK) { bleSubprocessConnection.connect(advertisement.address) }
@@ -154,6 +156,25 @@ class MulePullClient(
     // doesn't rotate — so later calls to them skip the wait.
     private val addressesKnownStable: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    // Last advertisement heard per address (time, connectable flag, signal), only so each dial can
+    // log how fresh and how connectable its target looked — the evidence for "was this dial ever
+    // able to work". Bounded like the other per-address maps.
+    private data class Sighting(val atMillis: Long, val connectable: Boolean?, val rssi: Int)
+    private val lastSightingByAddress = ConcurrentHashMap<String, Sighting>()
+
+    private fun noteSighting(advertisement: AdvertisementDto) {
+        val now = System.currentTimeMillis()
+        lastSightingByAddress[advertisement.address] = Sighting(now, advertisement.isConnectable, advertisement.rssi)
+        if (lastSightingByAddress.size > ADDRESS_HISTORY_MAX) {
+            lastSightingByAddress.entries.removeIf { now - it.value.atMillis > ADDRESS_HISTORY_TTL_MILLIS }
+        }
+    }
+
+    private fun describeSighting(address: String): String {
+        val s = lastSightingByAddress[address] ?: return "lastHeard=never"
+        return "lastHeardAgo=${System.currentTimeMillis() - s.atMillis}ms connectable=${s.connectable} rssi=${s.rssi}"
+    }
+
     private fun noteAddressUsed(address: String) {
         val now = System.currentTimeMillis()
         addressLastUsedAtMillis[address] = now
@@ -179,10 +200,17 @@ class MulePullClient(
     private fun failedRecently(address: String): Boolean =
         addressFailedAtMillis[address]?.let { System.currentTimeMillis() - it < FAILED_ADDRESS_WINDOW.inWholeMilliseconds } == true
 
-    private fun isSpent(address: String): Boolean =
+    private fun isSpent(address: String, reuseWindow: Duration = SPENT_ADDRESS_REUSE_WINDOW): Boolean =
         address !in addressesKnownStable &&
-            (isAddressSpent(addressLastUsedAtMillis[address], System.currentTimeMillis(), SPENT_ADDRESS_REUSE_WINDOW.inWholeMilliseconds) ||
+            (isAddressSpent(addressLastUsedAtMillis[address], System.currentTimeMillis(), reuseWindow.inWholeMilliseconds) ||
                 failedRecently(address))
+
+    /** Drops the idle link kept open to [address] (see [endConnection]) — for a caller that has
+     *  held one open across calls on purpose (see readDeviceInfo's `reuseWindow`) and is done with
+     *  it. Only for a link nobody is using: it ends whatever connection exists for the address. */
+    suspend fun releaseHeldLink(address: String) {
+        bleSubprocessConnection.cancelConnection(address)
+    }
 
     /** Ends a connection opened by a prior successful [connectTo] — [succeeded] distinguishes a
      *  clean return (held open for a possible next caller to reuse, exactly like this file's
@@ -199,6 +227,36 @@ class MulePullClient(
             }
         } finally {
             connectGate.release()
+        }
+    }
+
+    /** Connects to [advertisement] (via [connect], [connectTo] by default), runs [block] on that
+     *  connection, then ends it with [endConnection] — `succeeded` only when [block] returned
+     *  normally, so any exception, cancellation included, takes the evict path. This is the one
+     *  place that pairing lives: every operation in this file used to hand-write the
+     *  connect / `var succeeded = false` / `try … succeeded = true … finally endConnection`
+     *  sequence, where forgetting the `succeeded = true` silently evicts a good connection.
+     *  Inline so [block] can `return` from its caller. */
+    private suspend inline fun <T> withConnection(
+        advertisement: AdvertisementDto,
+        block: suspend (ConnectResultDto) -> T,
+    ): T = withConnection(advertisement, { connectTo(advertisement) }, block)
+
+    /** As above, with a caller-supplied [connect] — for the one caller that tags a connect-phase
+     *  timeout differently from an operation-phase one. */
+    private suspend inline fun <T> withConnection(
+        advertisement: AdvertisementDto,
+        connect: suspend () -> ConnectResultDto,
+        block: suspend (ConnectResultDto) -> T,
+    ): T {
+        val connected = connect()
+        var succeeded = false
+        try {
+            val result = block(connected)
+            succeeded = true
+            return result
+        } finally {
+            endConnection(advertisement, succeeded)
         }
     }
 
@@ -271,10 +329,14 @@ class MulePullClient(
     private val sharedAdvertisements: SharedFlow<AdvertisementDto> =
         flow { emitAll(bleSubprocessConnection.scanEvents(desiredLowLatencyScanning.value)) }
             .onEach { advertisement ->
+                noteSighting(advertisement)
                 scanHealth.record(
                     System.currentTimeMillis(), advertisement.address,
                     ParcelUuid(MuleGattProfile.SERVICE_UUID) in advertisement.uuids,
                 )
+                // Dedupe-for-logging only, but BLE private addresses rotate, so left alone this
+                // grows for as long as the process lives; starting over just re-logs a few.
+                if (loggedRawAddresses.size > ADDRESS_SET_MAX) loggedRawAddresses.clear()
                 if (loggedRawAddresses.add(advertisement.address)) {
                     Log.d(
                         TAG,
@@ -440,10 +502,17 @@ class MulePullClient(
         // on it, so a follow-up to the original address is a fresh connect to an address the peer
         // no longer uses — ~5s "Disconnect detected" each time.
         onDialed: (AdvertisementDto) -> Unit = {},
+        // How long after its last use an address still counts as having a live link behind it (see
+        // [isAddressSpent]). The default suits a caller that dials a peer occasionally. One that
+        // exchanges with the same peer continuously (peer sync) passes a longer one so it keeps
+        // reusing the link it holds, instead of dialing the peer's newer address — and so churning
+        // that address — every time the link has sat idle for a few seconds.
+        reuseWindow: Duration = SPENT_ADDRESS_REUSE_WINDOW,
     ): DeviceInfo {
         require(sinkConfirmedOrigins.isEmpty() || pullerDeviceId != null) {
             "pullerDeviceId is required when sinkConfirmedOrigins is non-empty"
         }
+        val spent = { address: String -> isSpent(address, reuseWindow) }
         var lastError: Throwable? = null
         var target = advertisement
         for (attempt in 1..READ_DEVICE_INFO_ATTEMPTS) {
@@ -457,35 +526,51 @@ class MulePullClient(
             // link is probably still up on that address (the peer re-advertises under a new one
             // after every connection, yet the link itself survives), and reusing it costs ~3ms
             // where switching to the newer address forces a fresh ~3.4s connect.
-            val preferred = if (attempt > 1 || isSpent(target.address)) selectRetryAdvertisement(target, freshAdvertisement()) else target
+            val preferred = if (attempt > 1 || spent(target.address)) selectRetryAdvertisement(target, freshAdvertisement()) else target
             val next = awaitUnspentAdvertisement(
                 current = preferred,
                 fresh = freshAdvertisement,
-                isSpent = ::isSpent,
+                isSpent = spent,
                 graceMillis = if (attempt == 1) SPENT_ADDRESS_GRACE.inWholeMilliseconds else 0L,
                 pollMillis = SPENT_ADDRESS_POLL.inWholeMilliseconds,
             )
             if (next.address != target.address) {
                 Log.w(TAG, "readDeviceInfo attempt $attempt/$READ_DEVICE_INFO_ATTEMPTS: peer re-advertised, switching address ${target.address} -> ${next.address}")
-                bleConnectionLog.log("connect", "switching to re-advertised address: ${target.address} -> ${next.address}")
+                bleConnectionLog.log(
+                    "connect",
+                    "switching to re-advertised address: ${target.address} -> ${next.address} " +
+                        "(attempt $attempt, previous error=$lastError, old address ${describeSighting(target.address)}, " +
+                        "ageSinceLastUse=${addressLastUsedAtMillis[target.address]?.let { System.currentTimeMillis() - it }}ms)",
+                )
             }
             target = next
-            val dialedSpent = isSpent(target.address)
+            val dialedSpent = spent(target.address)
             // Only an address spent by USE is evidence of a non-rotating peer if the dial works; one
             // that merely failed recently and then connected was a transient failure, not that.
             val dialedSpentByUse = dialedSpent && !failedRecently(target.address)
             if (dialedSpent) {
                 bleConnectionLog.log("connect", "no newer address seen — dialing already-used address anyway: address=${target.address}")
             }
+            val attemptStartedAtMillis = System.currentTimeMillis()
             try {
                 return readDeviceInfoOnce(
                     target, pullerDeviceId, pullerDeviceName, sinkConfirmedOrigins,
                     progressToDeliver, progressRaceLabel, onConfirmationsRelayed, onAckFailure, onProgressDeliveryFailure,
                 ).also {
+                    val tookMillis = System.currentTimeMillis() - attemptStartedAtMillis
+                    // Only the unusual ones: a healthy read on a held link is ~100ms every few seconds.
+                    if (attempt > 1 || tookMillis >= SLOW_DEVICE_INFO_LOG_THRESHOLD.inWholeMilliseconds) {
+                        bleConnectionLog.log("connect", "device info read ok: attempt=$attempt took=${tookMillis}ms address=${target.address}")
+                    }
                     onDialed(target)
                     // It worked after all: this peer's address doesn't rotate, so don't make later
                     // calls wait for one that will never come.
-                    if (dialedSpentByUse) addressesKnownStable.add(target.address)
+                    if (dialedSpentByUse) {
+                        // Bounded like the sibling address maps: a peer dropped from here only
+                        // costs one wait the next time it's dialed, until it proves stable again.
+                        if (addressesKnownStable.size > ADDRESS_SET_MAX) addressesKnownStable.clear()
+                        addressesKnownStable.add(target.address)
+                    }
                     addressFailedAtMillis.remove(target.address)
                 }
             } catch (e: CancellationException) {
@@ -493,6 +578,14 @@ class MulePullClient(
             } catch (e: Throwable) {
                 lastError = e
                 noteAddressFailed(target.address)
+                // Which phase gave up (connecting / reading / acking …) and how long it ran — the
+                // piece missing when a read on a held link stalled for ~10s and was then abandoned
+                // for a newer address, dropping the link.
+                bleConnectionLog.log(
+                    "connect",
+                    "device info read failed: attempt=$attempt/$READ_DEVICE_INFO_ATTEMPTS took=${System.currentTimeMillis() - attemptStartedAtMillis}ms " +
+                        "address=${target.address} error=$e",
+                )
                 if (attempt < READ_DEVICE_INFO_ATTEMPTS) {
                     Log.w(TAG, "readDeviceInfo attempt $attempt/$READ_DEVICE_INFO_ATTEMPTS failed for address=${target.address} — retrying", e)
                     delay(READ_DEVICE_INFO_RETRY_DELAY)
@@ -515,13 +608,8 @@ class MulePullClient(
      *  which is best-effort/swallowed inline) — the caller (MuleSyncEngine) is what decides
      *  whether a failed handoff is fatal to anything, via its own runCatching. */
     suspend fun deliverTargetedProgress(advertisement: AdvertisementDto, payload: ProgressPayload) {
-        connectTo(advertisement)
-        var succeeded = false
-        try {
+        withConnection(advertisement) {
             withTimeout(PROGRESS_DELIVERY_TIMEOUT) { deliverProgressPayload(advertisement, payload) }
-            succeeded = true
-        } finally {
-            endConnection(advertisement, succeeded)
         }
     }
 
@@ -533,13 +621,8 @@ class MulePullClient(
      *  Throws on failure — the caller ([MuleSyncEngine]) decides whether a failed handoff
      *  matters, via its own runCatching. */
     suspend fun deliverAnnouncedRaces(advertisement: AdvertisementDto, races: List<AvailableRace>) {
-        connectTo(advertisement)
-        var succeeded = false
-        try {
+        withConnection(advertisement) {
             withTimeout(ANNOUNCED_RACES_DELIVERY_TIMEOUT) { writeAnnouncedRaces(advertisement, races) }
-            succeeded = true
-        } finally {
-            endConnection(advertisement, succeeded)
         }
     }
 
@@ -564,14 +647,17 @@ class MulePullClient(
         // longer its own separate phase here — it's folded into connectTo's own composite connect
         // (see that function's own doc), which already reports a connect-phase failure if it
         // fails internally.
-        val connectResult = try {
-            connectTo(advertisement)
-        } catch (e: TimeoutCancellationException) {
-            throw MulePhaseTimeoutException("connecting", e)
-        }
-        val negotiatedMtu = connectResult.negotiatedMtu
-        var succeeded = false
-        try {
+        return withConnection(
+            advertisement,
+            connect = {
+                try {
+                    connectTo(advertisement)
+                } catch (e: TimeoutCancellationException) {
+                    throw MulePhaseTimeoutException("connecting", e)
+                }
+            },
+        ) { connectResult ->
+            val negotiatedMtu = connectResult.negotiatedMtu
             // Read first, same order as originally — see below for why this was briefly tried in
             // the other order and reverted. The critical operation (this read drives reachability
             // and every device's own data-sync state) gets the safest slot; the non-critical,
@@ -705,10 +791,7 @@ class MulePullClient(
                     onProgressDeliveryFailure(reason)
                 }
             }
-            succeeded = true
-            return info
-        } finally {
-            endConnection(advertisement, succeeded)
+            info
         }
     }
 
@@ -766,9 +849,7 @@ class MulePullClient(
         onReceived: suspend (List<SyncRecord>) -> Unit,
         onConfirmationsRelayed: suspend (List<AckedOrigin>) -> Unit = {},
     ) {
-        connectTo(advertisement)
-        var succeeded = false
-        try {
+        withConnection(advertisement) {
             val ackUuid = ParcelUuid(MuleGattProfile.ACK_CHARACTERISTIC_UUID)
 
             val requestKey = computeRequestKey(pullerDeviceId, originDeviceId, originRaceLabel, sinceLineNumber, maxRecords, countStatusOnly)
@@ -826,9 +907,6 @@ class MulePullClient(
                     onConfirmationsRelayed(batch.sinkConfirmedOrigins)
                 }
             }
-            succeeded = true
-        } finally {
-            endConnection(advertisement, succeeded)
         }
     }
 
@@ -841,16 +919,11 @@ class MulePullClient(
      *  should only bother with this extra round trip when [DeviceInfo.relayCount] from a prior
      *  [readDeviceInfo] read was greater than 0 — see [MuleSyncEngine.pullAllVisibleDevices]. */
     suspend fun pullRelayManifest(advertisement: AdvertisementDto): List<RelayManifestEntry> {
-        connectTo(advertisement)
-        var succeeded = false
-        try {
+        return withConnection(advertisement) {
             val pullRequest = json.encodeToString(PullRequest(sinceLineNumber = 0, requestRelayManifest = true))
             val payload = collectChunkedResponse(advertisement, pullRequest)
             val result: List<RelayManifestEntry> = if (payload.isBlank()) emptyList() else json.decodeFromString(payload)
-            succeeded = true
-            return result
-        } finally {
-            endConnection(advertisement, succeeded)
+            result
         }
     }
 
@@ -907,9 +980,7 @@ class MulePullClient(
         myRecordsSince: suspend (sinceLineNumber: Long, since: PeerSince) -> List<SyncRecord>,
         onPeerRecordsReceived: suspend (List<SyncRecord>) -> Unit,
     ) {
-        connectTo(advertisement)
-        var succeeded = false
-        try {
+        withConnection(advertisement) {
             val helloUuid = ParcelUuid(MuleGattProfile.PEER_HELLO_CHARACTERISTIC_UUID)
             val sinceUuid = ParcelUuid(MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID)
             val pullDataUuid = ParcelUuid(MuleGattProfile.PEER_PULL_DATA_CHARACTERISTIC_UUID)
@@ -935,6 +1006,12 @@ class MulePullClient(
             // notification subscription (CCCD write) time to land before PEER_HELLO below.
             if (pullObserveDeferred != null) delay(300.milliseconds)
 
+            val helloIssuedAtMillis = System.currentTimeMillis()
+            val sinceConnectMillis = addressLastUsedAtMillis[advertisement.address]?.let { helloIssuedAtMillis - it }
+            bleConnectionLog.log(
+                "peer-sync",
+                "hello write issuing: address=${advertisement.address} msSinceConnect=$sinceConnectMillis subscribed=${pullObserveDeferred != null}",
+            )
             val helloWrite = try {
                 withTimeout(FIRST_OPERATION_TIMEOUT) {
                     bleSubprocessConnection.writeCharacteristic(
@@ -950,8 +1027,10 @@ class MulePullClient(
                     )
                 }
             } catch (e: TimeoutCancellationException) {
+                bleConnectionLog.log("peer-sync", "hello write timed out after ${System.currentTimeMillis() - helloIssuedAtMillis}ms: address=${advertisement.address}")
                 throw MulePhaseTimeoutException("sending peer hello", e)
             }
+            bleConnectionLog.log("peer-sync", "hello write returned after ${System.currentTimeMillis() - helloIssuedAtMillis}ms: address=${advertisement.address} success=${helloWrite.success}")
             if (!helloWrite.success) throw IllegalStateException("peer hello write failed: address=${advertisement.address} status=${helloWrite.errorStatus}")
 
             val since = try {
@@ -1053,6 +1132,11 @@ class MulePullClient(
                         json.decodeFromString<PeerPushStatus>(readResult.value.toString(Charsets.UTF_8))
                     }
                 } catch (e: Exception) {
+                    // A timeout or a failed read means "can't tell what's missing" and falls back to
+                    // assuming nothing is; a plain cancellation (the caller abandoning this pull)
+                    // must not be turned into that answer.
+                    if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                    bleConnectionLog.log("peer-resend", "push status read failed — assuming none missing: address=${advertisement.address} $e")
                     PeerPushStatus()
                 }
                 if (status.missingSeqs.isNotEmpty()) {
@@ -1072,9 +1156,6 @@ class MulePullClient(
                     }
                 }
             }
-            succeeded = true
-        } finally {
-            endConnection(advertisement, succeeded)
         }
     }
 
@@ -1176,7 +1257,7 @@ class MulePullClient(
         // handshake is allowed to take, a hardware-bound concern unrelated to how often the
         // sync loop chooses to re-poll; fixed at their original values regardless of how
         // aggressively the poll interval is tuned for latency.
-        private val CONNECT_TIMEOUT = 10_000.milliseconds
+        private val CONNECT_TIMEOUT = BleTuning.NATIVE_CONNECT_TIMEOUT
 
         // Added on top of CONNECT_TIMEOUT for connectTo's outer bound only. BleHardwareService's
         // connect bounds just the native connect at CONNECT_TIMEOUT, then adds its own settle delay
@@ -1193,6 +1274,9 @@ class MulePullClient(
         // Past it, the address counts as used up — see [isAddressSpent].
         private val SPENT_ADDRESS_REUSE_WINDOW = 10_000.milliseconds
 
+        /** [SPENT_ADDRESS_REUSE_WINDOW] for callers that need to name it (see readDeviceInfo's `reuseWindow`). */
+        internal val DEFAULT_REUSE_WINDOW: Duration = SPENT_ADDRESS_REUSE_WINDOW
+
         // How long to wait for a peer's new address before dialing a used-up one anyway. The scan
         // normally delivers the re-advertised address within ~0.2–1.7s of the connection (measured).
         private val SPENT_ADDRESS_GRACE = 4_000.milliseconds
@@ -1204,6 +1288,7 @@ class MulePullClient(
         private val SCAN_HEALTH_LOG_INTERVAL = 30_000.milliseconds
         private val CONNECT_QUEUE_LOG_THRESHOLD = 250.milliseconds
         private const val ADDRESS_HISTORY_MAX = 256
+        private const val ADDRESS_SET_MAX = 1024
         private const val ADDRESS_HISTORY_TTL_MILLIS = 10 * 60_000L
         private val PULL_TIMEOUT = 15_000.milliseconds
 
@@ -1251,6 +1336,9 @@ class MulePullClient(
         // short pause between them, not this app's much longer inter-device intervals.
         private const val READ_DEVICE_INFO_ATTEMPTS = 3
         private val READ_DEVICE_INFO_RETRY_DELAY = 1_500.milliseconds
+
+        /** A device-info read that took at least this long is logged even when it succeeded. */
+        private val SLOW_DEVICE_INFO_LOG_THRESHOLD = 1_500.milliseconds
 
         // sharedAdvertisements' own retryWhen backoff — see that flow's own doc for why this
         // exists at all. Long enough that a genuinely-off radio doesn't spin-retry pointlessly

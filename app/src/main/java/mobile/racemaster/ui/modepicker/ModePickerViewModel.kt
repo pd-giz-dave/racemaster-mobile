@@ -16,6 +16,7 @@ import mobile.racemaster.data.mule.MuleRepository
 import mobile.racemaster.data.mule.ServerStatus
 import mobile.racemaster.data.mule.ServerStatusRepository
 import mobile.racemaster.data.mule.ServerStatusState
+import mobile.racemaster.data.mule.collectScanResiliently
 import mobile.racemaster.data.repository.BibsModeRepository
 import mobile.racemaster.data.repository.CloseModeRepository
 import mobile.racemaster.data.repository.CountModeRepository
@@ -32,7 +33,6 @@ import mobile.racemaster.util.formatBibsSoFarText
 import mobile.racemaster.util.formatTimeSplitsText
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -129,19 +129,10 @@ class ModePickerViewModel(
     }
 
     private suspend fun collectMuleAdvertisements() {
-        while (viewModelScope.isActive) {
-            try {
-                muleRepository.scanForMules().collect { advertisement ->
-                    val name = muleRepository.decodeAdvertisedIdentity(advertisement)?.deviceName?.takeIf { it.isNotBlank() }
-                        ?: return@collect
-                    muleSightingsByAddress[advertisement.address] = MuleSighting(name, System.currentTimeMillis())
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                bleConnectionLog.log("mule-visible-scan", "failed — retrying: $e")
-                delay(MULE_SCAN_RETRY_DELAY_MILLIS)
-            }
+        collectScanResiliently("mule-visible-scan", bleConnectionLog, source = { muleRepository.scanForMules() }) { advertisement ->
+            val name = muleRepository.decodeAdvertisedIdentity(advertisement)?.deviceName?.takeIf { it.isNotBlank() }
+                ?: return@collectScanResiliently
+            muleSightingsByAddress[advertisement.address] = MuleSighting(name, System.currentTimeMillis())
         }
     }
 
@@ -285,6 +276,5 @@ class ModePickerViewModel(
 
         private val MULE_RECOMPUTE_INTERVAL = 2.seconds
         private const val MULE_STALE_AFTER_MILLIS = 15_000L
-        private const val MULE_SCAN_RETRY_DELAY_MILLIS = 5_000L
     }
 }

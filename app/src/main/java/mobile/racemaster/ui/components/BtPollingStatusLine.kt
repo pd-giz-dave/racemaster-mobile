@@ -9,9 +9,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
-import java.text.SimpleDateFormat
-import java.util.Date
 import mobile.racemaster.data.mule.BtPollingStatus
+import mobile.racemaster.util.formatTimeOfDay
 
 /** Shared "Last BT transaction: HH:MM" line for Time/Bibs/CP mode — any successful BT exchange,
  *  either direction (see [BluetoothStateRepository.lastPolledAtMillis]'s own doc), so it
@@ -44,7 +43,7 @@ fun BtPollingStatusLine(status: BtPollingStatus, modifier: Modifier = Modifier) 
         // See ServerStatusLine's own identical reasoning for reading locale via
         // LocalConfiguration rather than Locale.getDefault().
         val locale = LocalConfiguration.current.locales[0]
-        val lastPolledText = status.lastPolledAtMillis?.let { SimpleDateFormat("HH:mm", locale).format(Date(it)) } ?: "never"
+        val lastPolledText = status.lastPolledAtMillis?.let { formatTimeOfDay(it, locale) } ?: "never"
         if (status.bluetoothOff) {
             Text(
                 buildAnnotatedString {

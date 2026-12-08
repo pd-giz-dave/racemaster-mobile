@@ -4,10 +4,9 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 /** The three field contexts TODO.md's "Bluetooth Beacon range estimation" section asks to
  *  compare — how RSSI drops off with range differs enormously between them (a human body
@@ -96,12 +95,13 @@ internal fun appendSampleToFile(file: File, sample: RangeSample) {
 internal fun sampleCountInFile(file: File): Int =
     if (file.exists()) (file.readLines().size - 1).coerceAtLeast(0) else 0
 
-private val csvTimestampFormat: SimpleDateFormat by lazy {
-    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
-}
+// DateTimeFormatter, not SimpleDateFormat: this one instance is shared, and SimpleDateFormat is
+// not thread-safe (DateTimeFormatter is immutable).
+private val csvTimestampFormat: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC)
 
 internal fun RangeSample.toCsvRow(): String = listOf(
-    csvTimestampFormat.format(Date(timestampMillis)),
+    csvTimestampFormat.format(Instant.ofEpochMilli(timestampMillis)),
     context.name,
     distanceMeters,
     beaconNumber,

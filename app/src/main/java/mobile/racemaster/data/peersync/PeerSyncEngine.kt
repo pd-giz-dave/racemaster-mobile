@@ -2,7 +2,6 @@ package mobile.racemaster.data.peersync
 
 import android.util.Log
 import mobile.racemaster.data.ble.AdvertisementDto
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +33,7 @@ import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.MuleGattProfile
 import mobile.racemaster.data.mule.MuleRepository
 import mobile.racemaster.data.mule.SyncRecord
+import mobile.racemaster.data.mule.collectScanResiliently
 import mobile.racemaster.data.mule.toSyncRecord
 import mobile.racemaster.data.repository.CountModeRepository
 import mobile.racemaster.data.repository.RaceRepository
@@ -337,7 +337,7 @@ class PeerSyncEngine(
     // shared-medium collision (the same idea Ethernet's own CSMA/CD backoff is built on): two
     // peers that keep colliding fan their retry times apart geometrically instead of re-drawing
     // from the same fixed range every time.
-    private val peerBackoffState = mutableMapOf<Long, PeerBackoffState>()
+    private val peerBackoffState = java.util.concurrent.ConcurrentHashMap<Long, PeerBackoffState>()
 
     private data class PeerBackoffState(val backoffUntilMillis: Long, val consecutiveFailures: Int)
 
@@ -376,6 +376,14 @@ class PeerSyncEngine(
         nearbyPeerNamesFlow.value = emptyList()
         fullDeviceNamesFlow.value = emptyMap()
         peerBackoffState.clear()
+        val linksToRelease = heldLinkByPeer.values.toList()
+        heldLinkByPeer.clear()
+        if (linksToRelease.isNotEmpty()) {
+            // engineScope was just cancelled, so this runs on its own short-lived scope.
+            CoroutineScope(Dispatchers.IO + exceptionHandler).launch {
+                for (link in linksToRelease) runCatching { muleRepository.releaseHeldLink(link.advertisement.address) }
+            }
+        }
         ownPickFlow.value = null
         screenActiveFlow.value = false
         pairingOutcomeFlow.value = PairingOutcome.Undecided
@@ -397,22 +405,10 @@ class PeerSyncEngine(
     private fun startDiscoveryScan() {
         if (discoveryScanJob?.isActive == true) return
         discoveryScanJob = engineScope.launch {
-            while (isActive) {
-                try {
-                    muleRepository.scanForDevices().collect { advertisement ->
-                        val decoded = muleRepository.decodeAdvertisedIdentity(advertisement) ?: return@collect
-                        val key = advertisement.address
-                        nearbyPeersFlow.update { it + (key to NearbyPeer(advertisement, decoded, System.currentTimeMillis())) }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Gated behind the Bluetooth logging toggle, not .warn() — same reasoning as
-                    // every other "shared scan failed — retrying" catch in this codebase now
-                    // uses (see CountModeViewModel/CloseModeViewModel/BeaconScanEngine).
-                    bleConnectionLog.log("peer-discovery-scan", "failed — retrying: $e")
-                }
-                delay(DISCOVERY_RETRY_DELAY)
+            collectScanResiliently("peer-discovery-scan", bleConnectionLog, retryDelay = DISCOVERY_RETRY_DELAY, source = { muleRepository.scanForDevices() }) { advertisement ->
+                val decoded = muleRepository.decodeAdvertisedIdentity(advertisement) ?: return@collectScanResiliently
+                val key = advertisement.address
+                nearbyPeersFlow.update { it + (key to NearbyPeer(advertisement, decoded, System.currentTimeMillis())) }
             }
         }
     }
@@ -691,12 +687,29 @@ class PeerSyncEngine(
         cachedOwnShortDeviceId ?: MuleGattProfile.shortDeviceId(settingsRepository.getOrCreateDeviceId()).also { cachedOwnShortDeviceId = it }
 
     // The address each peer was last successfully connected to — see startPullLoop's peer selection.
-    private val lastDialedAddressByPeer = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    // The link this device holds open to each peer it exchanges with: the address it dialed (which
+    // the peer no longer advertises — it re-advertises under a new one as soon as the connection
+    // completes, so this is never in nearbyPeersFlow after the first few seconds) and when it was
+    // last used. See PARTNER_LINK_REUSE_WINDOW.
+    private data class HeldLink(val advertisement: AdvertisementDto, val lastUsedAtMillis: Long)
+    private val heldLinkByPeer = java.util.concurrent.ConcurrentHashMap<Long, HeldLink>()
+
+    /** Closes links that have sat unused for longer than [PARTNER_LINK_REUSE_WINDOW] (the pairing
+     *  ended, the screen was left, the partner walked off), so none outlives its usefulness. */
+    private suspend fun releaseIdleLinks() {
+        val idleBefore = System.currentTimeMillis() - PARTNER_LINK_REUSE_WINDOW.inWholeMilliseconds
+        for ((peerId, link) in heldLinkByPeer) {
+            if (link.lastUsedAtMillis < idleBefore && heldLinkByPeer.remove(peerId, link)) {
+                runCatching { muleRepository.releaseHeldLink(link.advertisement.address) }
+            }
+        }
+    }
 
     private fun startPullLoop() {
         engineScope.launch {
             while (isActive) {
                 delay(PULL_INTERVAL + Random.nextLong(PULL_JITTER_RANGE_MS).milliseconds)
+                releaseIdleLinks()
                 val context = ownContextFlow.value
                 val groupKey = context.groupKey
                 val mode = context.mode
@@ -718,8 +731,12 @@ class PeerSyncEngine(
                 // falling back to the most recently seen when there is no usable last-dialed one.
                 val candidates = nearbyPeersFlow.value.values
                     .filter { peerGroupDetector.groupKeyOf(it.decoded) == groupKey && it.decoded.shortDeviceId == partnerId }
-                val peer = lastDialedAddressByPeer[partnerId]?.let { last -> candidates.firstOrNull { it.advertisement.address == last } }
-                    ?: candidates.maxByOrNull { it.lastSeenAtMillis } ?: continue
+                // A partner that is no longer being seen at all (walked off, switched off) is not
+                // dialed, held link or not — the held link only decides WHICH address to use for a
+                // partner that is still here.
+                val newest = candidates.maxByOrNull { it.lastSeenAtMillis } ?: continue
+                val held = heldLinkByPeer[partnerId]
+                val peer = if (held != null) newest.copy(advertisement = held.advertisement) else newest
                 // Part 2: central/peripheral role negotiation — this device only ever dials its
                 // confirmed partner if it's central for it (lower shortDeviceId wins), eliminating
                 // the mutual-dial collision this engine's whole backoff mechanism below was
@@ -750,6 +767,7 @@ class PeerSyncEngine(
         val info = runCatching { muleRepository.readDeviceInfo(
             peer.advertisement,
             onDialed = { dialed = it },
+            reuseWindow = PARTNER_LINK_REUSE_WINDOW,
             // nearbyPeersFlow is keyed by BLE address, so a rotated address shows up as a second
             // entry for the same peer — a retry should dial whichever was seen most recently.
             freshAdvertisement = {
@@ -760,6 +778,8 @@ class PeerSyncEngine(
         ) }
             .onFailure { e ->
                 Log.w(TAG, "peer-sync readDeviceInfo failed", e)
+                // A failed read ends the connection (see MulePullClient.withConnection).
+                heldLinkByPeer.remove(peer.decoded.shortDeviceId)
                 // Confirmed in the field, 1:1 against real two/three-phone sessions: Android's
                 // own BLE stack logs (gatt_api.cc) show every single status=133 central-connect
                 // failure this engine saw lining up, to the millisecond, with that same remote
@@ -784,7 +804,12 @@ class PeerSyncEngine(
                 val failures = (priorFailures + 1).coerceAtMost(MAX_BACKOFF_DOUBLINGS)
                 val rangeMs = (COLLISION_BACKOFF_BASE_MS shl failures).coerceAtMost(COLLISION_BACKOFF_MAX_MS)
                 val backoffMs = Random.nextLong(rangeMs)
-                peerBackoffState[peer.decoded.shortDeviceId] = PeerBackoffState(System.currentTimeMillis() + backoffMs, failures)
+                val backoffNow = System.currentTimeMillis()
+                peerBackoffState[peer.decoded.shortDeviceId] = PeerBackoffState(backoffNow + backoffMs, failures)
+                // A peer that went away without ever succeeding again would otherwise keep its entry
+                // for the life of the engine; its cooldown is long over, so its failure count no
+                // longer says anything useful.
+                peerBackoffState.entries.removeIf { backoffNow - it.value.backoffUntilMillis > BACKOFF_STATE_TTL_MS }
                 bleConnectionLog.warn(
                     "peer-collision",
                     "readDeviceInfo failed: shortDeviceId=${peer.decoded.shortDeviceId} consecutiveFailures=$failures " +
@@ -792,7 +817,7 @@ class PeerSyncEngine(
                 )
             }
             .getOrNull() ?: return
-        lastDialedAddressByPeer[peer.decoded.shortDeviceId] = dialed.address
+        heldLinkByPeer[peer.decoded.shortDeviceId] = HeldLink(dialed, System.currentTimeMillis())
         // A successful connect resets this peer's backoff — exponential backoff only makes sense
         // relative to a *run* of consecutive failures; carrying a doubled window over into an
         // otherwise-healthy link would just add needless latency to every future pull.
@@ -889,8 +914,14 @@ class PeerSyncEngine(
                 },
             )
         }.onSuccess {
+            heldLinkByPeer[peer.decoded.shortDeviceId] = HeldLink(dialed, System.currentTimeMillis())
             bleConnectionLog.log("peer-sync", "exchange ok: shortDeviceId=${peer.decoded.shortDeviceId} pushed=$myRecordsCount pulled=$peerRecordsCount")
-        }.onFailure { Log.w(TAG, "peer-sync exchange failed: deviceId=${info.deviceId}", it) }
+        }.onFailure {
+            // A failed exchange ends the connection too, so there is no link left to reuse.
+            heldLinkByPeer.remove(peer.decoded.shortDeviceId)
+            bleConnectionLog.log("peer-sync", "exchange failed: shortDeviceId=${peer.decoded.shortDeviceId} address=${dialed.address} error=$it")
+            Log.w(TAG, "peer-sync exchange failed: deviceId=${info.deviceId}", it)
+        }
     }
 
     companion object {
@@ -907,6 +938,21 @@ class PeerSyncEngine(
         // A peer not re-sighted within this long is dropped from the nearby set — generous
         // relative to Mule's own advertise interval so a single missed scan window doesn't
         // flicker a genuinely-still-nearby peer in and out.
+        // How long after its cooldown ended a peer's failure count is kept — see peerBackoffState.
+        private const val BACKOFF_STATE_TTL_MS = 10 * 60_000L
+
+        // How long this device keeps reusing the link it holds to its partner, measured from the last
+        // time it was used. A phone's advertising address changes after every connection it takes
+        // (an Android stack behaviour: the connectable advertising set is re-enabled under a fresh
+        // private address once a connection completes), so connecting and disconnecting for every
+        // exchange changed the partner's address every exchange, ~240 times an hour — and every
+        // other phone dialing it (the Mule) was left dialing an address that no longer existed.
+        // Holding one link open and exchanging over it takes the partner's address changes down to
+        // one per (re)connection. Exchanges run every few seconds, so a link idle for this long
+        // means the partner is gone or the pairing ended: it is closed, and the next exchange
+        // dials whatever address the partner is advertising then.
+        private val PARTNER_LINK_REUSE_WINDOW = 30.seconds
+
         private val PEER_PRESENCE_TIMEOUT = 15.seconds
         private val PULL_INTERVAL = 1.seconds
         // See startPullLoop's own doc. Upper bound (exclusive) for the random per-tick jitter

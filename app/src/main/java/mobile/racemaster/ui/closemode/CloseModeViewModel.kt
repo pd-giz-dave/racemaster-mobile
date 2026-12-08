@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import mobile.racemaster.data.ble.AdvertisementDto
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,6 +35,7 @@ import mobile.racemaster.data.mule.ProgressRepository
 import mobile.racemaster.data.mule.ServerStatus
 import mobile.racemaster.data.mule.ServerStatusRepository
 import mobile.racemaster.data.mule.ServerStatusState
+import mobile.racemaster.data.mule.collectScanResiliently
 import mobile.racemaster.data.repository.CloseModeRepository
 import mobile.racemaster.data.repository.RaceRepository
 import mobile.racemaster.data.repository.parseBeaconClose
@@ -324,41 +324,26 @@ class CloseModeViewModel(
     // hours, recovering only once the operator left and re-entered the screen, which is exactly
     // what re-creating this ViewModel did for CountModeViewModel's own pre-fix bug).
     private suspend fun collectAdvertisements() {
-        while (viewModelScope.isActive) {
-            try {
-                muleRepository.scanForAdvertisements().collect { advertisement ->
-                    val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
-                    handleReopenDetection(beacon.beaconNumber)
-                    val now = System.currentTimeMillis()
-                    trackingByAddress.compute(beacon.address) { _, existing ->
-                        if (existing == null) {
-                            Tracking(
-                                beaconNumber = beacon.beaconNumber,
-                                measuredPowerDbm = beacon.measuredPowerDbm,
-                                advertisement = advertisement,
-                                smoothedRssi = beacon.rssi.toDouble(),
-                                lastSeenAtMillis = now,
-                            )
-                        } else {
-                            existing.apply {
-                                this.advertisement = advertisement
-                                smoothedRssi = RSSI_SMOOTHING_ALPHA * beacon.rssi + (1 - RSSI_SMOOTHING_ALPHA) * smoothedRssi
-                                lastSeenAtMillis = now
-                            }
-                        }
+        collectScanResiliently("beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
+            val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
+            handleReopenDetection(beacon.beaconNumber)
+            val now = System.currentTimeMillis()
+            trackingByAddress.compute(beacon.address) { _, existing ->
+                if (existing == null) {
+                    Tracking(
+                        beaconNumber = beacon.beaconNumber,
+                        measuredPowerDbm = beacon.measuredPowerDbm,
+                        advertisement = advertisement,
+                        smoothedRssi = beacon.rssi.toDouble(),
+                        lastSeenAtMillis = now,
+                    )
+                } else {
+                    existing.apply {
+                        this.advertisement = advertisement
+                        smoothedRssi = RSSI_SMOOTHING_ALPHA * beacon.rssi + (1 - RSSI_SMOOTHING_ALPHA) * smoothedRssi
+                        lastSeenAtMillis = now
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Gated behind the Bluetooth logging toggle, not .warn() — a caught exception
-                // from the shared scan, not a confirmed OS/hardware failure. See
-                // CountModeViewModel's identical call for why this is logged at all: this exact
-                // failure, in this exact collector, is what left the "nearby beacons" list dead
-                // for hours in the field with nothing left in logcat to diagnose it by the time
-                // anyone looked.
-                bleConnectionLog.log("beacon-scan", "failed — retrying: $e")
-                delay(SCAN_RETRY_DELAY_MILLIS)
             }
         }
     }
@@ -507,10 +492,6 @@ class CloseModeViewModel(
         private const val STALE_AFTER_MILLIS = 20_000L
         private const val RSSI_SMOOTHING_ALPHA = 0.15
         private const val RESULT_DISPLAY_MILLIS = 5_000L
-
-        // See collectAdvertisements' own doc — same value CountModeViewModel/BeaconScanEngine's
-        // own SCAN_RETRY_DELAY(_MILLIS) use.
-        private const val SCAN_RETRY_DELAY_MILLIS = 5_000L
 
         // This screen's name in MuleRepository.setLowLatencyScanning's registry of who wants the scan
         // at full duty.

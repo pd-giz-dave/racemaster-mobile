@@ -49,6 +49,7 @@ class BleSubprocessConnection(private val context: Context) {
 
     @Volatile
     private var commands: IBleHardwareCommands? = null
+    @Volatile
     private var pendingPong: CompletableDeferred<Unit>? = null
 
     // Fed by the callback below, consumed by scanEvents() — a scan is logically single-session

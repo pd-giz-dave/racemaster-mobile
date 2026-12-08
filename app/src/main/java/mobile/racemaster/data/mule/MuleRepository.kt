@@ -172,6 +172,8 @@ class MuleRepository(
         freshAdvertisement: suspend () -> AdvertisementDto? = { null },
         // Forwarded to MulePullClient.readDeviceInfo — see its own doc.
         onDialed: (AdvertisementDto) -> Unit = {},
+        // Forwarded to MulePullClient.readDeviceInfo — see its own doc.
+        reuseWindow: kotlin.time.Duration = MulePullClient.DEFAULT_REUSE_WINDOW,
     ): DeviceInfo {
         val sinkConfirmedOrigins = if (sourceDeviceId != null && sourceRaceLabel != null) {
             val lineNumbers = pulledRecordDao.getUnrelayedSinkConfirmedLineNumbersForSource(sourceDeviceId, sourceRaceLabel)
@@ -180,7 +182,7 @@ class MuleRepository(
             emptyList()
         }
         if (sinkConfirmedOrigins.isEmpty() && progressToDeliver == null) {
-            val info = pullClient.readDeviceInfo(advertisement, freshAdvertisement = freshAdvertisement, onDialed = onDialed)
+            val info = pullClient.readDeviceInfo(advertisement, freshAdvertisement = freshAdvertisement, onDialed = onDialed, reuseWindow = reuseWindow)
             // See BluetoothStateRepository.recordPolled's own doc — this device acting as the
             // central here is the other half of the "any successful BT transaction" signal that
             // function's one other call site (PeripheralSyncService, the peripheral/served side)
@@ -207,6 +209,7 @@ class MuleRepository(
             onProgressDeliveryFailure = onProgressDeliveryFailure,
             freshAdvertisement = freshAdvertisement,
             onDialed = onDialed,
+            reuseWindow = reuseWindow,
         )
         bluetoothStateRepository.recordPolled()
         return info
@@ -215,6 +218,9 @@ class MuleRepository(
     // See MulePullClient.pullRelayManifest's own doc — a separate, chunked fetch of a peer's
     // full relay manifest, only worth calling once readDeviceInfo has shown relayCount > 0.
     suspend fun pullRelayManifest(advertisement: AdvertisementDto): List<RelayManifestEntry> = pullClient.pullRelayManifest(advertisement)
+
+    /** See [MulePullClient.releaseHeldLink]. */
+    suspend fun releaseHeldLink(address: String) = pullClient.releaseHeldLink(address)
 
     // Phase 3: hands [payload] off to whoever's on the other end of [advertisement], tagged for
     // [targetDeviceId] — see MulePullClient.deliverTargetedProgress's own doc for the connection

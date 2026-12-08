@@ -4,8 +4,6 @@ import android.util.Log
 import mobile.racemaster.data.ble.AdvertisementDto
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +19,7 @@ import mobile.racemaster.data.mule.BleConnectionLog
 import mobile.racemaster.data.mule.BluetoothStateRepository
 import mobile.racemaster.data.mule.MuleRepository
 import mobile.racemaster.data.mule.ProgressRepository
+import mobile.racemaster.data.mule.collectScanResiliently
 import mobile.racemaster.data.repository.BibsModeRepository
 import mobile.racemaster.data.repository.RaceRepository
 import mobile.racemaster.data.repository.isValidCpLocation
@@ -179,18 +178,8 @@ class BeaconScanEngine(
     private fun startScan() {
         if (scanJob?.isActive == true) return
         scanJob = engineScope.launch {
-            while (isActive) {
-                try {
-                    muleRepository.scanForAdvertisements().collect { advertisement -> handleAdvertisement(advertisement) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Gated behind the Bluetooth logging toggle, not .warn() — see
-                    // CountModeViewModel/CloseModeViewModel's identical collectors for why this
-                    // family of failure needs a persisted trail, not just logcat.
-                    bleConnectionLog.log("beacon-scan", "failed — retrying: $e")
-                    delay(SCAN_RETRY_DELAY)
-                }
+            collectScanResiliently("beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
+                handleAdvertisement(advertisement)
             }
         }
     }
@@ -263,8 +252,6 @@ class BeaconScanEngine(
         // at checkpoints anyway (see commitDetection's isValidCpLocation gate). Promoted to a
         // per-race setting in phase 3 (beaconMaxDistanceMeters).
         private const val BEACON_MAX_DISTANCE_METERS = 3.0
-
-        private val SCAN_RETRY_DELAY = 5.seconds
 
         // Matches MuleSyncEngine's own BLUETOOTH_CHECK_INTERVAL/PeerSyncEngine's own
         // BLUETOOTH_OFF_CHECK_INTERVAL — see startBluetoothOffGateLoop's own doc for what this polls.

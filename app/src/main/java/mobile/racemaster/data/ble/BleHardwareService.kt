@@ -222,22 +222,26 @@ class BleHardwareService : Service() {
     // Everything below, through negotiatedMtus, is moved verbatim from MulePullClient (see its
     // pre-migration doc for the field evidence behind each of these) — this process is now the
     // only place a real Kable Peripheral is ever constructed for the central/connect role.
-    private val peripherals = mutableMapOf<String, Peripheral>()
-    private val peripheralMutexes = mutableMapOf<String, Mutex>()
+    //
+    // Concurrent maps, @Volatile heldConnection: these are reached both from binder threads (the
+    // oneway AIDL entry points, e.g. disconnect) and from coroutines on serviceScope, so a plain
+    // map's getOrPut/remove could interleave and corrupt it.
+    private val peripherals = java.util.concurrent.ConcurrentHashMap<String, Peripheral>()
+    private val peripheralMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val sharedConnectSemaphore = Semaphore(MAX_CONCURRENT_CENTRAL_CONNECTS)
 
     private data class HeldConnection(val address: String, val peripheral: Peripheral)
+    @Volatile
     private var heldConnection: HeldConnection? = null
 
     // Set once per address on a fresh connect's own MTU negotiation (see connect's own doc),
     // reused as-is by the held-connection-reuse fast path rather than re-negotiated — MTU is a
     // property of the physical link, which that path never tears down.
-    private val negotiatedMtus = mutableMapOf<String, Int>()
+    private val negotiatedMtus = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
-    private fun peripheralFor(address: String): Peripheral = peripherals.getOrPut(address) { Peripheral(address) }
+    private fun peripheralFor(address: String): Peripheral = peripherals.computeIfAbsent(address) { Peripheral(address) }
 
-    @Synchronized
-    private fun mutexFor(address: String): Mutex = peripheralMutexes.getOrPut(address) { Mutex() }
+    private fun mutexFor(address: String): Mutex = peripheralMutexes.computeIfAbsent(address) { Mutex() }
 
     // Every connect() request's claim on the connect gates, by its requestId — see ConnectLease's
     // doc. An entry leaves when its connect fails, is abandoned, or the main process ends it with
@@ -284,6 +288,7 @@ class BleHardwareService : Service() {
             address = identifier,
             name = name,
             rssi = rssi,
+            isConnectable = isConnectable,
             uuids = uuids.map { ParcelUuid(it.toJavaUuid()) },
             manufacturerDataByCompanyId = if (manufacturerData != null) {
                 mapOf(MuleGattProfile.ADVERTISING_MANUFACTURER_ID to manufacturerData)
@@ -360,7 +365,7 @@ class BleHardwareService : Service() {
     // with zero IPC, exactly like onDescriptorWriteRequest below — so this stays local to
     // wherever gattServer itself lives, same reasoning as every other raw-mechanics field here.
     private data class PendingWrite(val characteristicUuid: UUID, val offset: Int, val value: ByteArray)
-    private val pendingPreparedWrites = mutableMapOf<String, MutableList<PendingWrite>>()
+    private val pendingPreparedWrites = java.util.concurrent.ConcurrentHashMap<String, MutableList<PendingWrite>>()
 
     // Increment 5: real ACK writes (the only thing observed using a prepared/long write at all —
     // see PendingWrite's own doc, "~244 bytes") stay nowhere near this, but nothing before this
@@ -372,7 +377,7 @@ class BleHardwareService : Service() {
     // because this side is the one that can actually stop the oversized relay from happening at
     // all. An address in this set had its queue dropped for exceeding the cap; onExecuteWrite
     // fails that transaction outright rather than reassembling a truncated, corrupt result.
-    private val preparedWriteOverflowed = mutableSetOf<String>()
+    private val preparedWriteOverflowed: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     // Bridges BluetoothGattServerCallback.onNotificationSent (a callback, not a suspend
     // completion) into something sendNotifyChunksPaced's own paced suspend loop can await one
@@ -801,7 +806,7 @@ class BleHardwareService : Service() {
             value: ByteArray,
         ) {
             if (preparedWrite) {
-                val queued = pendingPreparedWrites.getOrPut(device.address) { mutableListOf() }
+                val queued = pendingPreparedWrites.computeIfAbsent(device.address) { mutableListOf() }
                 val queuedBytes = queued.sumOf { it.value.size } + value.size
                 if (queuedBytes > MAX_PREPARED_WRITE_QUEUE_BYTES) {
                     pendingPreparedWrites.remove(device.address)
@@ -1057,6 +1062,11 @@ class BleHardwareService : Service() {
                     val bytes = withTimeout(READ_TIMEOUT) { peripheral.read(characteristicFor(uuid)) }
                     callback?.onReadResult(requestId, bytes, 0)
                 } catch (e: Throwable) {
+                    // A plain cancellation (the service scope going away, or the caller abandoning
+                    // the request) must propagate; only this operation's own timeout or a real
+                    // failure is reported back as one.
+                    if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                    Log.w(TAG, "read $uuid from $addr failed: $e")
                     callback?.onReadResult(requestId, ByteArray(0), ERROR_OPERATION_FAILED)
                 }
             }
@@ -1082,6 +1092,11 @@ class BleHardwareService : Service() {
                     withTimeout(WRITE_TIMEOUT) { peripheral.write(characteristicFor(uuid), bytes, writeType.toKableWriteType()) }
                     callback?.onWriteResult(requestId, true, 0)
                 } catch (e: Throwable) {
+                    // A plain cancellation (the service scope going away, or the caller abandoning
+                    // the request) must propagate; only this operation's own timeout or a real
+                    // failure is reported back as one.
+                    if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                    Log.w(TAG, "write $uuid to $addr failed: $e")
                     callback?.onWriteResult(requestId, false, ERROR_OPERATION_FAILED)
                 }
             }
@@ -1116,6 +1131,11 @@ class BleHardwareService : Service() {
                     }
                     callback?.onWriteChunksPacedResult(requestId, sent, null)
                 } catch (e: Throwable) {
+                    // A plain cancellation (the service scope going away, or the caller abandoning
+                    // the request) must propagate; only this operation's own timeout or a real
+                    // failure is reported back as one.
+                    if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                    Log.w(TAG, "chunked write to $addr failed after $sent chunk(s): $e")
                     callback?.onWriteChunksPacedResult(requestId, sent, e.message ?: e.toString())
                 }
             }
@@ -1155,6 +1175,11 @@ class BleHardwareService : Service() {
                 } catch (e: TimeoutCancellationException) {
                     timedOut = true
                 } catch (e: Throwable) {
+                    // A plain cancellation (the service scope going away, or the caller abandoning
+                    // the request) must propagate; only this operation's own timeout or a real
+                    // failure is reported back as one.
+                    if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                    Log.w(TAG, "observe $uuid on $addr failed: $e")
                     timedOut = true
                 }
                 callback?.onObserveResult(requestId, ChunkListDto(chunks), timedOut)
@@ -1425,7 +1450,8 @@ class BleHardwareService : Service() {
         // each individual write inside a writeChunksPaced loop, exactly like ACK_WRITE_TIMEOUT
         // used to bound both the ack write and (via collectChunkedResponse's identical pattern)
         // the control write.
-        private val CONNECT_TIMEOUT = 10_000.milliseconds
+        // CONNECT_TIMEOUT is shared with the main process's MulePullClient — see BleTuning.
+        private val CONNECT_TIMEOUT = BleTuning.NATIVE_CONNECT_TIMEOUT
         private val CONNECT_SETTLE_DELAY = 2_000.milliseconds
         private val READ_TIMEOUT = 10_000.milliseconds
         private val WRITE_TIMEOUT = 10_000.milliseconds

@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +39,7 @@ import mobile.racemaster.data.mule.ProgressRepository
 import mobile.racemaster.data.mule.ServerStatus
 import mobile.racemaster.data.mule.ServerStatusRepository
 import mobile.racemaster.data.mule.ServerStatusState
+import mobile.racemaster.data.mule.collectScanResiliently
 import mobile.racemaster.data.mule.toHistoryAction
 import mobile.racemaster.data.peersync.PeerGroupDetector
 import mobile.racemaster.data.peersync.PeerSyncEngine
@@ -605,6 +605,18 @@ class CountModeViewModel(
         // Mid-negotiation (an operator actively being asked to pick among 3+ nearby peers) is
         // not "isolated" even though there's currently no confirmed partner either way.
         if (peerSyncEngine.peerChoices.value.isNotEmpty()) return
+        if (!_uiState.value.presumedLeftPenNotice) {
+            // Once per raising, not per tick: the one line that says when and why the operator was
+            // asked, so it can be lined up with link drops and scan stalls in the same log.
+            val partnerSeenAt = peerSyncEngine.partnerLastSeenAtMillis.value
+            bleConnectionLog.log(
+                "walked-away",
+                "asking 'Left the pen?': beaconQuiet=${now - (quietSinceMillis ?: now)}ms " +
+                    "partnerLastSeenAgo=${partnerSeenAt?.let { now - it }}ms " +
+                    "lastScanStallEndedAgo=${bluetoothStateRepository.lastScanStallEndedAtMillis()?.let { now - it }}ms " +
+                    "beaconsDetectedThisVisit=${lastDetectedAtMillis.size} restoredFloorUsed=${restoredFloor != null}",
+            )
+        }
         _uiState.update { it.copy(presumedLeftPenNotice = true) }
     }
 
@@ -613,6 +625,7 @@ class CountModeViewModel(
      *  and quiet, rather than either nagging every tick or never asking again this episode. */
     fun dismissPresumedLeftPenNotice() {
         walkedAwaySnoozedUntilMillis = System.currentTimeMillis() + WALKED_AWAY_SNOOZE_MILLIS
+        bleConnectionLog.log("walked-away", "'Left the pen?' dismissed by the operator (snoozed)")
         _uiState.update { it.copy(presumedLeftPenNotice = false) }
     }
 
@@ -824,24 +837,9 @@ class CountModeViewModel(
      *  as long as the operator stays on this screen, instead of needing to leave and re-enter it
      *  (which creates a fresh ViewModel, and so a fresh collector) to recover. */
     private suspend fun collectAdvertisements() {
-        while (viewModelScope.isActive) {
-            try {
-                muleRepository.scanForAdvertisements().collect { advertisement ->
-                    val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
-                    handleBeacon(beacon.beaconNumber, beacon.estimatedDistanceMeters)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Gated behind the Bluetooth logging toggle, not .warn() — this is a caught
-                // exception from the shared scan, not a confirmed OS/hardware failure, and the
-                // whole point is a persisted trail to look back on after the fact (confirmed
-                // missing in the field — see CloseModeViewModel's identical collector, which hit
-                // this same failure with nothing left in logcat hours later by the time anyone
-                // looked).
-                bleConnectionLog.log("beacon-scan", "failed — retrying: $e")
-                delay(SCAN_RETRY_DELAY_MILLIS)
-            }
+        collectScanResiliently("beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
+            val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
+            handleBeacon(beacon.beaconNumber, beacon.estimatedDistanceMeters)
         }
     }
 
@@ -978,8 +976,6 @@ class CountModeViewModel(
     }
 
     companion object {
-        // See collectAdvertisements' own doc — same value BeaconScanEngine.SCAN_RETRY_DELAY uses.
-        private const val SCAN_RETRY_DELAY_MILLIS = 5_000L
 
         // See startDetectionAfterCrowdCheck's own doc. SETTLE is a short, bounded grace window
         // for a scan that simply hasn't found anyone yet (a fresh app launch); PAIRING_TIMEOUT is

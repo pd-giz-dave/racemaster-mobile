@@ -19,4 +19,8 @@ data class AdvertisementDto(
     val rssi: Int,
     val uuids: List<ParcelUuid>,
     val manufacturerDataByCompanyId: Map<Int, ByteArray>,
+    /** Whether the advertisement said the sender accepts connections (null when the platform did
+     *  not say). Only used to explain failed dials in the BLE log: a dial to a phone whose last
+     *  advertisement was non-connectable cannot succeed. */
+    val isConnectable: Boolean? = null,
 ) : Parcelable

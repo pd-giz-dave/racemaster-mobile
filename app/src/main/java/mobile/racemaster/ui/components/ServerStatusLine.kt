@@ -5,10 +5,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import java.text.SimpleDateFormat
-import java.util.Date
 import mobile.racemaster.data.mule.ServerStatus
 import mobile.racemaster.data.mule.ServerStatusState
+import mobile.racemaster.util.formatTimeOfDay
 
 /** Shared "Server: Online (seen HH:MM)" line — server connectivity matters to every mode that
  *  might push its own data, not just Mule (see ServerStatusRepository's own doc: the
@@ -42,7 +41,7 @@ fun ServerStatusLine(state: ServerStatusState, modifier: Modifier = Modifier) {
     // observable by Compose, so this composable wouldn't recompose if the user changes their
     // system locale mid-session (same reasoning as SyncStatusLine's own identical pattern).
     val locale = LocalConfiguration.current.locales[0]
-    val lastSeenText = state.lastOnlineAtMillis?.let { SimpleDateFormat("HH:mm", locale).format(Date(it)) } ?: "never"
+    val lastSeenText = state.lastOnlineAtMillis?.let { formatTimeOfDay(it, locale) } ?: "never"
     Text(
         "Server: $label (seen $lastSeenText)",
         style = MaterialTheme.typography.labelMedium,

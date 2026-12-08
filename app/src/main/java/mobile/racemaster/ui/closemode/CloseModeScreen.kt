@@ -31,12 +31,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.ui.components.ModeScreenTopBar
 import mobile.racemaster.ui.components.RaceProgressSummary
 import mobile.racemaster.ui.help.HelpTopics
+import mobile.racemaster.util.formatTimeOfDay
 import mobile.racemaster.util.withClickSound
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
-private fun formatClosedAt(millis: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+private fun formatClosedAt(millis: Long): String = formatTimeOfDay(millis, Locale.getDefault())
 
 /** Post-race beacon tidy-up — see [CloseModeViewModel]'s own doc. Tap a beacon in the live
  *  list to connect, read its battery, and power it off; a beacon already closed this race is

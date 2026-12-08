@@ -166,19 +166,22 @@ class BeaconProgrammerViewModel(
     // outlives viewModelScope (already cancelled by the time onCleared runs), since the restore
     // write has to survive past it.
     private val muleOverrideScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var bluetoothWasOnBeforeSetup: Boolean? = null
 
-    init {
-        muleOverrideScope.launch {
-            val wasOff = settingsRepository.bluetoothOff.first()
-            if (!wasOff) settingsRepository.setBluetoothOff(true)
-            bluetoothWasOnBeforeSetup = !wasOff
-        }
+    // The restore in onCleared waits for this job. Leaving the screen while this was still part-way
+    // through used to run the restore first (the flag was only set after the write), leaving
+    // Bluetooth switched off for good — and that setting is persisted.
+    private val bluetoothOverrideJob = muleOverrideScope.launch {
+        val wasOff = settingsRepository.bluetoothOff.first()
+        bluetoothWasOnBeforeSetup = !wasOff
+        if (!wasOff) settingsRepository.setBluetoothOff(true)
     }
 
     override fun onCleared() {
-        if (bluetoothWasOnBeforeSetup == true) {
-            muleOverrideScope.launch { settingsRepository.setBluetoothOff(false) }
+        muleOverrideScope.launch {
+            bluetoothOverrideJob.join()
+            if (bluetoothWasOnBeforeSetup == true) settingsRepository.setBluetoothOff(false)
         }
     }
 

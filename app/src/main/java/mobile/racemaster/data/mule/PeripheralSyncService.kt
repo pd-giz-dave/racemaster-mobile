@@ -256,7 +256,10 @@ class PeripheralSyncService : Service() {
     // Negotiated ATT MTU per connected central (keyed by MAC address) — see onMtuChanged.
     // Falls back to MuleGattProfile.FALLBACK_CHUNK_SIZE_BYTES for a device that never
     // negotiates (or hasn't yet when computeRecordsPayload() runs).
-    private val deviceMtus = mutableMapOf<String, Int>()
+    //
+    // Concurrent: written by the MTU-change collector and removed by the connection-state collector,
+    // both on serviceScope's Dispatchers.IO threads, and read from the GATT write/read handlers.
+    private val deviceMtus = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     // The DeviceInfo value each central is part-way through reading, taken at its offset-0 read.
     // A value longer than one read response (negotiated MTU − 1) arrives as a sequence of
@@ -273,7 +276,11 @@ class PeripheralSyncService : Service() {
     // here) — the racemaster web app's own deliverProgress() deliberately avoids relying on that
     // instead (see its own doc: no requestMtu()-equivalent exists for page JS to size chunks
     // against reliably).
-    private val pendingProgressBytes = mutableMapOf<String, MutableList<ByteArray>>()
+    //
+    // Concurrent for the same reason as deviceMtus: the map is cleared by the connection-state
+    // collector while the write handler fills it. Each per-address list is only ever appended to by
+    // that address's own (serial) write handler.
+    private val pendingProgressBytes = java.util.concurrent.ConcurrentHashMap<String, MutableList<ByteArray>>()
 
     // The Mule Mode peer-sync feature's own per-connection state — see
     // mobile.racemaster.data.peersync.PeerSyncEngine's own doc for the central/peripheral role
@@ -946,6 +953,9 @@ class PeripheralSyncService : Service() {
     // lastLineNumber only, name dropped. attempt >= 2: no scan response at all — identical to
     // this app's advertisement before this change, guaranteeing the worst case is never worse
     // than what already shipped.
+    // Guarded by advertisedIdentityLock (buildScanResponseData only runs inside sendAdvertisedIdentity).
+    private var lastLoggedPayloadHex: String? = null
+
     private fun buildScanResponseData(): AdvertiseData? {
         if (advertisingAttempt >= MAX_SCAN_RESPONSE_ATTEMPTS) {
             Log.i(TAG, "Scan response: attempt $advertisingAttempt >= $MAX_SCAN_RESPONSE_ATTEMPTS — advertising with NO scan response (mode=$currentMode won't be visible to the web picker's filter)")
@@ -971,12 +981,19 @@ class PeripheralSyncService : Service() {
             raceLabel = raceLabel, location = location,
             ownPickedShortDeviceId = container.peerSyncEngine.ownPickedPeerId,
         )
-        // Temporary/diagnostic — added while tracking down the web app's mode-filtered picker
-        // finding nothing. Hex-dumped so it can be compared byte-for-byte against mule-ble.js's
-        // own "expected prefix" log and against chrome://bluetooth-internals' raw advertisement
-        // view, which shows what a browser actually received over the air regardless of any
-        // page-level requestDevice() filter.
-        Log.i(TAG, "Scan response payload (attempt $advertisingAttempt, mode=$currentMode, lastLineNumber=${servingState.lastLineNumber}, name=\"$name\"): ${payload.joinToString(" ") { "%02x".format(it) }}")
+        // Hex dump of what goes on air, so it can be compared byte-for-byte against mule-ble.js's
+        // own "expected prefix" log and chrome://bluetooth-internals' raw advertisement view — and,
+        // for the two bytes before the name length (the pick hint), what a partner will see. Behind
+        // the Bluetooth logging toggle like every other BLE trace.
+        // Only when it changes: the retry loop rebuilds this every few seconds.
+        val payloadHex = payload.joinToString(" ") { "%02x".format(it) }
+        if (payloadHex != lastLoggedPayloadHex) {
+            lastLoggedPayloadHex = payloadHex
+            container.bleConnectionLog.log(
+                "advertise",
+                "scan response payload (attempt $advertisingAttempt, mode=$currentMode, lastLineNumber=${servingState.lastLineNumber}, name=\"$name\"): $payloadHex",
+            )
+        }
         return AdvertiseData.Builder()
             .addManufacturerData(MuleGattProfile.ADVERTISING_MANUFACTURER_ID, payload)
             .build()
@@ -1128,12 +1145,10 @@ class PeripheralSyncService : Service() {
         when (characteristicUuid) {
             MuleGattProfile.CONTROL_CHARACTERISTIC_UUID -> {
                 val request = runCatching { json.decodeFromString<PullRequest>(String(value, Charsets.UTF_8)) }.getOrNull()
-                // Temporary/diagnostic — chasing a live report of "web app last seen" staying
-                // stuck despite the web app genuinely still polling (confirmed via a currently
-                // open GATT server connection at the OS level). Logs every CONTROL write's
-                // raw address/isSink/decode outcome so a write that never reaches here at all
-                // is distinguishable from one that reaches here but decodes wrong.
-                Log.d(TAG, "CONTROL write: address=$address isSink=${request?.isSink} decodedOk=${request != null} rawLen=${value.size}")
+                // Every CONTROL write's address/isSink/decode outcome: tells a write that never reaches
+                // here at all apart from one that reaches here but decodes wrong (first used chasing a
+                // "web app last seen" that stayed stuck while the web app was still polling).
+                container.bleConnectionLog.log("gatt-server", "CONTROL write: address=$address isSink=${request?.isSink} decodedOk=${request != null} rawLen=${value.size}")
                 // request?.isSink defaults to false on a decode failure — a no-op unless
                 // this address was already identified as the web app's own by an earlier
                 // call (see recordWebAppSeen's own doc), same as an ordinary phone-to-phone
@@ -1189,17 +1204,13 @@ class PeripheralSyncService : Service() {
             }
             MuleGattProfile.ACK_CHARACTERISTIC_UUID -> {
                 val ack = runCatching { json.decodeFromString<AckPayload>(String(value, Charsets.UTF_8)) }.getOrNull()
-                // Temporary/diagnostic — mirrors the CONTROL branch's own logging above,
-                // added for the same reason: TODO.md's Sony-Mule investigation found the
-                // central side reliably timing out waiting for this write's own response
-                // (ACK_WRITE_TIMEOUT, 10s) with zero application-level visibility from this
-                // side into whether the write even arrived, decoded, or whether markSynced
-                // below ever actually ran to completion. Logs the receipt unconditionally so
-                // a write that never reaches here at all is distinguishable from one that
-                // reaches here but decodes wrong or stalls in markSynced.
+                // Logs the receipt unconditionally, like the CONTROL branch above: a write that never
+                // reaches here is distinguishable from one that reaches here but decodes wrong or
+                // stalls in markSynced (added for the Sony-Mule investigation, where the central side
+                // timed out waiting for this write's response with no visibility from this side).
                 val ackReceivedAtMillis = System.currentTimeMillis()
-                Log.d(
-                    TAG,
+                container.bleConnectionLog.log(
+                    "gatt-server",
                     "ACK write: address=$address decodedOk=${ack != null} rawLen=${value.size} " +
                         "ackedOrigins=${ack?.ackedOrigins?.size} sinkConfirmed=${ack?.sinkConfirmedOrigins?.size} isSink=${ack?.isSink}",
                 )
@@ -1234,12 +1245,10 @@ class PeripheralSyncService : Service() {
                         // Bluetooth was manually toggled off and on.
                         try {
                             withTimeout(MARK_SYNCED_TIMEOUT) { markSynced(ack) }
-                            Log.d(TAG, "ACK write: markSynced finished for address=$address in ${System.currentTimeMillis() - ackReceivedAtMillis}ms")
+                            container.bleConnectionLog.log("gatt-server", "ACK write: markSynced finished for address=$address in ${System.currentTimeMillis() - ackReceivedAtMillis}ms")
                         } catch (e: Throwable) {
-                            // Temporary/diagnostic, same reasoning as the receipt log above —
-                            // this is exactly the "simply hangs" case the surrounding
-                            // try/finally's own doc anticipates; logging it is what turns
-                            // that from a guess into a confirmed timeline entry.
+                            // The "simply hangs" case the surrounding try/finally's own doc anticipates:
+                            // logging it turns that from a guess into a timeline entry.
                             Log.w(TAG, "ACK write: markSynced failed/timed out for address=$address after ${System.currentTimeMillis() - ackReceivedAtMillis}ms", e)
                             throw e
                         } finally {
@@ -1270,7 +1279,7 @@ class PeripheralSyncService : Service() {
                 }
             }
             MuleGattProfile.PROGRESS_CHARACTERISTIC_UUID -> {
-                val buffered = pendingProgressBytes.getOrPut(address) { mutableListOf() }
+                val buffered = pendingProgressBytes.computeIfAbsent(address) { mutableListOf() }
                 if (isProgressTerminatorChunk(value)) {
                     val bytes = reassembleProgressChunks(buffered)
                     pendingProgressBytes.remove(address)
@@ -1291,11 +1300,25 @@ class PeripheralSyncService : Service() {
                 }
             }
             MuleGattProfile.PEER_HELLO_CHARACTERISTIC_UUID -> {
+                val helloReceivedAtMillis = System.currentTimeMillis()
                 val hello = runCatching { json.decodeFromString<PeerHello>(String(value, Charsets.UTF_8)) }.getOrNull()
+                // Persisted trail for "the dialing side timed out sending its hello": did the write
+                // ever arrive here, and how long did answering it take?
+                container.bleConnectionLog.log("peer-sync", "PEER_HELLO write received: address=$address decodedOk=${hello != null} responseNeeded=$responseNeeded rawLen=${value.size}")
                 if (hello == null) {
                     if (responseNeeded) bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
                     return
                 }
+                // A hello opens an exchange. The dialing side now keeps its link to this device open
+                // between exchanges (see PeerSyncEngine's PARTNER_LINK_REUSE_WINDOW), so none of the
+                // previous exchange's state is wiped by a disconnect any more: a leftover push chunk
+                // would make this exchange's first chunk look like a complete stream and merge a mix
+                // of the two, and a leftover resend cache would answer for chunks that were never sent
+                // in this one.
+                peerSinceByAddress.remove(address)
+                lastSentPeerPullChunks.remove(address)
+                peerPushChunksByAddress.remove(address)
+                peerPushTotalChunksByAddress.remove(address)
                 peerHelloByAddress[address] = hello
                 // See PeerSyncEngine.recordFullDeviceName's own doc — this is the peripheral
                 // side's only way to ever learn who just connected to it, so it's captured
@@ -1340,6 +1363,7 @@ class PeripheralSyncService : Service() {
                     if (responseNeeded) {
                         bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
                     }
+                    container.bleConnectionLog.log("peer-sync", "PEER_HELLO answered after ${System.currentTimeMillis() - helloReceivedAtMillis}ms: address=$address")
                     // This device's own pull-direction payload for the dialing side — its own
                     // countStatusOnly-ness picks which of hello's two cursors applies, the same
                     // way the CONTROL branch's countStatusOnly comes from the *requester* for an

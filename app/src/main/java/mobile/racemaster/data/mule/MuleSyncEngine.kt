@@ -246,6 +246,7 @@ class MuleSyncEngine(
     // separate from pushBusyFlow below (see its own doc for why) now that pulling and pushing
     // run as two independent loops rather than one always waiting for the other.
     private val busyFlow = MutableStateFlow(false)
+    @Volatile
     private var scanJob: Job? = null
     // When the currently-running scanJob actually started — see startBluetoothStateLoop's own
     // doc for why this exists: one continuous Kable scan session is left running unbounded for
@@ -257,6 +258,7 @@ class MuleSyncEngine(
     // why it can't be filtered there instead). That timeline lines up with repeated
     // discoverServices() hangs (10s+ with zero callback) logged over the same window. 0L (never
     // started) until the first startScan() actually launches one.
+    @Volatile
     private var scanStartedAtMillis: Long = 0L
 
     // GATT connects (first-sighting resolves and pullAllVisibleDevices' own periodic

@@ -1,6 +1,7 @@
 package mobile.racemaster.data.beacon
 
 import android.bluetooth.le.ScanSettings
+import android.util.Log
 import com.juul.kable.Advertisement
 import com.juul.kable.AndroidPeripheral
 import com.juul.kable.ObsoleteKableApi
@@ -8,6 +9,7 @@ import com.juul.kable.Peripheral
 import com.juul.kable.Scanner
 import com.juul.kable.WriteType
 import com.juul.kable.characteristicOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -164,7 +166,17 @@ class DxCp27Client {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         connectionScope = scope
         replyChannel = channel
-        scope.launch { runCatching { fresh.observe(notifyCharacteristic).collect { bytes -> channel.trySend(bytes) } } }
+        scope.launch {
+            try {
+                fresh.observe(notifyCharacteristic).collect { bytes -> channel.trySend(bytes) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Was runCatching: a notification stream that died looked, from the caller's side,
+                // exactly like a beacon that never replied.
+                Log.w(TAG, "notification observe ended: $e")
+            }
+        }
         // The actual bug, per the field evidence (the *first* authenticate attempt on a fresh
         // connection reliably timing out, as if the beacon's reply never arrived at all): nothing
         // here waited for that collect() above to actually land its CCCD subscription write
@@ -347,6 +359,8 @@ class DxCp27Client {
         reply.size == 6 && reply[0] == 0x4E.toByte() && reply[1] == 0x4F.toByte()
 
     companion object {
+        private const val TAG = "DxCp27Client"
+
         private val CONNECT_TIMEOUT = 10_000.milliseconds
         private val OPERATION_TIMEOUT = 5_000.milliseconds
 
