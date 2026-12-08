@@ -285,27 +285,11 @@ class MulePullClient(
     // scan torn down whenever nothing downstream is collecting, same lifecycle scanner.advertisements
     // itself would have had with a single direct collector; replay=0 means a brand-new collector
     // only ever sees adverts from the moment it starts collecting, not ones from before.
-    // Confirmed in the field as a real, app-crashing gap: Kable's own advertisements flow throws
-    // UnmetRequirementException if the OS Bluetooth radio is off — not only on first subscription
-    // (a fresh phone whose Bluetooth was never turned on), but also mid-stream, the moment the
-    // radio goes off while this flow is already collecting — and that throw happens inside
-    // shareIn's own upstream collector, which runs in *this* scope, not in whichever downstream
-    // caller's scope/try-catch subscribed to sharedAdvertisements.
-    //
-    // retryWhen below is what actually recovers from this now — confirmed in the field as the
-    // missing piece: every current caller (MuleSyncEngine/PeerSyncEngine/BeaconScanEngine) checks
-    // BluetoothStateRepository.isEnabled() before ever subscribing, which prevents the *initial*
-    // crash, but does nothing for the OS radio going off mid-scan, after those checks already
-    // passed. Without retryWhen, that throw completes shareIn's upstream collecting coroutine
-    // *permanently* — shareIn only relaunches it on a genuine 0-to-1 subscriber transition, which
-    // never happens again for these process-lifetime engines (their own `if already active,
-    // return` guards see their `.collect{}` call as still "running" forever, since a SharedFlow
-    // whose only writer died doesn't complete or throw downstream, it just stops emitting,
-    // silently, for good). The result isn't a crash — it's worse: every nearby beacon and peer
-    // silently stops being seen, with nothing on screen to suggest why, until the app is
-    // force-stopped and reopened. retryWhen keeps the upstream itself alive indefinitely instead,
-    // so turning Bluetooth back on recovers scanning for every subscriber automatically, with no
-    // engine-side change needed.
+    // retryWhen below keeps the upstream alive if the OS radio goes off: Kable throws
+    // UnmetRequirementException inside shareIn's own scope, which would otherwise end the upstream for good
+    // and silently stop every scan until the app was force-stopped. Callers check
+    // BluetoothStateRepository.isEnabled() before subscribing, which cannot cover the radio going off
+    // mid-scan. See docs/ble-field-lessons.md, "Scan flow dies when the radio goes off".
     private val scanExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "Uncaught exception in shared BLE scan — swallowed to avoid crashing the app", throwable)
     }
@@ -426,32 +410,17 @@ class MulePullClient(
     fun decodeAdvertisedIdentity(advertisement: AdvertisementDto): MuleGattProfile.AdvertisedIdentity? =
         MuleGattProfile.decodeAdvertisedIdentity(advertisement.manufacturerDataByCompanyId[MuleGattProfile.ADVERTISING_MANUFACTURER_ID])
 
-    // The connect phase, the read phase, and (when present) each ack-write batch each get
-    // their own independent timeout budget via connectOrEvict/MuleTuning.READ_TIMEOUT/MuleTuning.ACK_WRITE_TIMEOUT,
-    // rather than one shared BleTuning.NATIVE_CONNECT_TIMEOUT covering all of them together — confirmed in the
-    // field as a real, self-inflicted regression from an earlier version of this function that
-    // *did* share one combined budget: adding the optional ack write on top of connect+read
-    // pushed the combined total past BleTuning.NATIVE_CONNECT_TIMEOUT on a marginal link often enough that even
-    // the plain read (which used to succeed here reliably on its own, in well under
-    // BleTuning.NATIVE_CONNECT_TIMEOUT) started failing 100% of the time too, just from sharing a clock with a
-    // step that hadn't even been added yet when that budget was originally sized. Each phase
-    // failing (or not) on its own genuine merits, independently, is what a device with a
-    // basically-fine connect but an occasionally-slow read (or vice versa) actually needs.
+    // The connect phase, the read phase and (when present) each ack-write batch get independent timeout
+    // budgets (connectTo / MuleTuning.READ_TIMEOUT / MuleTuning.ACK_WRITE_TIMEOUT), not one shared clock: an
+    // earlier shared budget made even the plain read fail every time once the optional ack write was added
+    // on top. See docs/ble-field-lessons.md, "Connect budgets are per phase".
     //
-    // [sinkConfirmedOrigins] (default empty — every existing caller's own behavior is
-    // unchanged) lets a caller that's about to connect anyway for a routine DeviceInfo refresh
-    // also deliver an already-owed confirmation in that exact same connection, instead of a
-    // separate relayConfirmationOnly call reconnecting moments later. That separate-reconnect
-    // shape was tried first and confirmed in the field as a *different* 100%-reproducible
-    // failure against a real device: this same readDeviceInfo connect, immediately followed by
-    // a fresh relayConfirmationOnly connect to the identical peripheral moments later, failed at
-    // the connect step every single time (always right at BleTuning.NATIVE_CONNECT_TIMEOUT) even though this
-    // read's own connect kept succeeding fast and reliably — some BLE stacks evidently can't
-    // (or won't) accept a second incoming connection from the same central right after the
-    // previous one from it just disconnected. Doing both under the one connection this pairs
-    // into sidesteps that regardless of its exact cause. [pullerDeviceId] is required whenever
-    // [sinkConfirmedOrigins] is non-empty (asserted, not silently ignored, so a caller
-    // wiring this up wrong fails loudly rather than the confirmation silently never going out).
+    // [sinkConfirmedOrigins] (default empty) lets a caller that is connecting anyway for a routine DeviceInfo
+    // refresh also deliver an already-owed confirmation on that same connection, instead of a separate
+    // reconnect moments later, which some BLE stacks reject (see docs/ble-field-lessons.md,
+    // "A second connect right after a disconnect fails"). [pullerDeviceId] is required whenever
+    // [sinkConfirmedOrigins] is non-empty (asserted, so a caller wiring this wrong fails loudly rather than
+    // the confirmation silently never going out).
     // Retries the whole connect+read(+ack) sequence a couple of times, in-line, before this
     // call gives up — this is the read MuleSyncEngine's markUnreachable reacts to, and without
     // any retry a single transient failure (one dropped ATT response, one busy radio moment)
@@ -683,50 +652,19 @@ class MulePullClient(
             }
             if (sinkConfirmedOrigins.isNotEmpty()) {
                 val ackUuid = ParcelUuid(MuleGattProfile.ACK_CHARACTERISTIC_UUID)
-                // A settle gap between the read above and this write — TODO.md's Sony-Mule
-                // investigation went through three rounds before landing here: (1) no delay at
-                // all — write reliably timed out; (2) a general post-connect settle
-                // (CONNECT_SETTLE_DELAY) plus a per-address reconnect cooldown, mirroring the
-                // racemaster web app's own GATT_CONNECT_SETTLE_MS/RECONNECT_COOLDOWN_MS —
-                // neither budged this write, and the cooldown in particular was a real
-                // regression: this app reconnects to the *same* peer several times within one
-                // MuleSyncEngine tick (a readDeviceInfo, a pullFrom, a refresh readDeviceInfo),
-                // unlike the web app's human-paced single-connection use case, so a 10s-per
-                // -reconnect cooldown compounded across devices until whole ticks blew past
-                // MuleTuning.OVERALL_TICK_TIMEOUT and otherwise-healthy devices started reporting
-                // unreachable — reverted, along with the settle delay's own connect-timing
-                // theory, once the next experiment pointed elsewhere; (3) reordering this write
-                // ahead of the read instead of adding a delay — the write itself then reliably
-                // *succeeded*, but the read (now second) started failing instead, with
-                // GattRequestRejectedException ("device is busy — a previous request is still
-                // in-progress", per Kable's own doc), not a timeout. That result is the reason
-                // this delay exists at all: it confirms the real issue was never about elapsed
-                // time since connect or since a prior disconnect, but about issuing a *second*
-                // GATT operation on this connection too soon after the *first one's own
-                // completion*, regardless of which operation goes first or which one is a read
-                // vs a write. Kept at the same generous value as CONNECT_SETTLE_DELAY rather
-                // than re-guessing a smaller one, on the same reasoning the web app's own
-                // GATT_CONNECT_SETTLE_MS doc gives: the cost of settling longer than strictly
-                // necessary is a barely-noticeable pause, versus landing back in the failure
-                // this whole investigation is chasing.
+                // Settle gap before a second GATT operation on this connection. Issuing it right after the first one
+                // completes failed (a write timeout, or GattRequestRejectedException "device is busy") whichever
+                // operation went first, and neither a connect-time settle nor a reconnect cooldown helped. Kept at the
+                // same generous value as CONNECT_SETTLE_DELAY: a barely noticeable pause is cheaper than the failure.
+                // See docs/ble-field-lessons.md, "Settle between GATT operations".
                 delay(MuleTuning.INTER_OPERATION_SETTLE_DELAY)
-                // Best-effort, unlike every other phase here: this ack is piggybacking an
-                // already-owed sink confirmation onto a connection that's already delivered its
-                // real payload (the DeviceInfo just decoded into [info]) — see this function's
-                // caller-facing doc for why it's bundled in here at all. Since a device is never
-                // dropped from PulledRecordDao.getUnrelayedSinkConfirmedLineNumbersForSource's
-                // own owed set until its ack genuinely lands, failing to relay one here is always
-                // safely retried on a later reconnect (exactly like pull()'s own ack failure is
-                // already treated) — there's no correctness reason a stuck ack write should cost
-                // this call the read it already has in hand. Stops trying further batches the
-                // moment one fails, rather than attempting each independently: a write hanging on
-                // this connection is why the *first* one failed, so there's no reason to expect a
-                // second write on the same connection to fare any better. [onAckFailure] tells
-                // the caller what happened (not just Log.w) — swallowing a failure here must not
-                // also swallow the *fact* it happened, or a still-broken confirmation relay
-                // becomes invisible instead of merely non-fatal (confirmed live: exactly this gap
-                // is why the confirmation stopped reaching leaf devices with no visible sign once
-                // the failure here was first made best-effort).
+                // Best-effort, unlike every other phase: this ack piggybacks an already-owed sink confirmation on a
+                // connection that has already delivered its payload (the DeviceInfo in [info]). A device stays in the
+                // owed set until its ack genuinely lands, so a failure is retried on a later reconnect and must not cost
+                // the read already in hand. Stops at the first failed batch: a write that hung on this connection will
+                // hang again. [onAckFailure] reports the failure to the caller rather than only logging it, because
+                // swallowing the fact as well as the error once made a broken confirmation relay invisible
+                // (docs/mule-sync-field-lessons.md, "A best-effort failure must stay visible").
                 for (batch in ackBatches(pullerDeviceId!!, pullerDeviceName, emptyList(), sinkConfirmedOrigins) { json.encodeToString(it) }) {
                     val writeResult = try {
                         withTimeout(MuleTuning.ACK_WRITE_TIMEOUT) {
@@ -878,16 +816,11 @@ class MulePullClient(
             // be. Still phase-tagged for the same diagnostic value as everything else here.
             val ackedOrigins = if (records.isEmpty()) emptyList() else listOf(AckedOrigin(originDeviceId, originRaceLabel, records.map { it.lineNumber }))
             val ackBatchesToSend = ackBatches(pullerDeviceId, pullerDeviceName, ackedOrigins, sinkConfirmedOrigins) { json.encodeToString(it) }
-            // Same settle gap as readDeviceInfoOnce's own MuleTuning.INTER_OPERATION_SETTLE_DELAY, and
-            // for the same reason — confirmed live (TODO.md's Sony-Mule investigation) as the
-            // same underlying issue, not something specific to a read preceding a write: this
-            // ack write follows collectChunkedResponse's own control write + notification
-            // wait with no gap at all, and it started timing out ("Auto-pull failed: timed
-            // out acking") the same way readDeviceInfoOnce's ack once did, once that one was
-            // fixed and traffic moved on to exercising this one. Guarded on there actually
-            // being a batch to send — ackBatches returns empty when both ackedOrigins and
-            // sinkConfirmedOrigins are empty, in which case this loop does nothing and
-            // the delay would be pure waste.
+            // Same settle gap as readDeviceInfoOnce's, for the same reason (docs/ble-field-lessons.md,
+            // "Settle between GATT operations"): this ack write follows collectChunkedResponse's control write and
+            // notification wait with no gap, and timed out ("Auto-pull failed: timed out acking"). Guarded on there
+            // being a batch to send: ackBatches returns empty when there is nothing to ack, and the delay would then
+            // be pure waste.
             if (ackBatchesToSend.isNotEmpty()) delay(MuleTuning.INTER_OPERATION_SETTLE_DELAY)
             for (batch in ackBatchesToSend) {
                 // WithResponse means this suspends until the peripheral's GATT response

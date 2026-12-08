@@ -371,18 +371,11 @@ class MuleRepository(
                 count = storePulledRecords(sourceRaceLabel, sourceDeviceId, sourceDeviceName, records, direct = requestOriginDeviceId == null)
             },
             onConfirmationsRelayed = { relayedOrigins ->
-                // Only retire the "needs relaying" flag once this confirmation has actually
-                // reached [sourceDeviceId] itself — requestOriginDeviceId == null means the
-                // peripheral this pull just acked IS sourceDeviceId (a direct pull), not merely
-                // another intermediate mule that also happens to hold/relay the same origin's
-                // data (a relay pull). Confirmed in the field: two mules that both independently
-                // relay the same leaf's data (and also pull from each other) would otherwise
-                // mark a confirmation "relayed" the moment either told the *other* about it,
-                // never actually reaching the leaf that originally recorded the line — each
-                // mule's own bookkeeping believed it had already done its job. The
-                // sinkConfirmedOrigins are still included in a relay-pull's ack either way
-                // (so the intermediate mule also learns/can itself relay it onward) — this only
-                // gates whether *this* device stops re-offering it.
+                // Only retire the "needs relaying" flag once this confirmation has reached [sourceDeviceId] itself
+                // (requestOriginDeviceId == null: a direct pull), not merely another mule relaying the same origin. The
+                // sinkConfirmedOrigins are still included in a relay pull's ack so the intermediate mule can relay them
+                // onward; this only gates whether *this* device stops re-offering them. See
+                // docs/mule-sync-field-lessons.md, "A confirmation must reach its source".
                 if (requestOriginDeviceId == null) {
                     for (origin in relayedOrigins) {
                         if (origin.originDeviceId == null || origin.originRaceLabel == null) continue
@@ -785,35 +778,14 @@ class MuleRepository(
             } else {
                 pulledByDevice + (myDeviceName to selfRecords)
             }
-            // For this device's OWN race: a `status` HIGHER than the highest lineNumber we've
-            // produced is impossible to hold legitimately — nobody can know more of our lines
-            // than we do — so it can only be stale leftover data from a different, since-
-            // superseded race that used to share this exact label. (Not applied to relayed
-            // devices — see the loop below.) This is what
-            // recordsDueForDevices below uses to decide whether to bypass the normal delta
-            // filter for a device (see its own doc for why sending everything unfiltered in
-            // that case is what actually guarantees a fresh race's own NewRace marker reaches
-            // the server at all).
-            //
-            // Deliberately NOT keyed off whether the local NewRace row's own syncedAtMillis is
-            // still null (a real, confirmed bug in an earlier version of this fix): that would
-            // create a deadlock, not just a wrong answer — bypassing keeps `justSent` equal to
-            // this device's entire history forever, so the "only mark synced what this round's
-            // status check independently confirms, never what was merely just sent" rule further
-            // down could never fire, so syncedAtMillis could never actually be set, so the
-            // bypass could never turn itself off. This comparison has no such problem: once the
-            // server's file is wiped-and-replaced (server/routes/mobile.js, triggered by that
-            // same push), its own reported status naturally drops to (at most) our own real max,
-            // and the bypass naturally, permanently stops on its own — no confirmation-state
-            // bookkeeping needed at all.
-            //
-            // Also whenever the server holds a DIFFERENT generation of a device's history than the
-            // one about to be sent (its NewRace timestamp differs): then status's line cursor
-            // describes someone else's lines, so the delta past it would lack this generation's
-            // own NewRace and be refused (confirmed in the field: a race adopted into a label
-            // where this device had earlier deleted a race — the tombstone's line 1 made every
-            // push send lines 2+ only, refused every ~5s, forever). Sending everything lets the
-            // server see the NewRace and replace (or, for an older relayed copy, refuse) properly.
+            // For this device's OWN race, a server `status` higher than our highest lineNumber is impossible to hold
+            // legitimately (nobody knows more of our lines than we do), so it is stale data from a superseded race
+            // that shared this label. (Not applied to relayed devices; see the loop below.) recordsDueForDevices then
+            // bypasses the delta filter and sends everything, so a fresh race's NewRace marker reaches the server. The
+            // same bypass applies when the server holds a DIFFERENT generation of a device's history (its NewRace
+            // timestamp differs), since its line cursor then describes someone else's lines. Keyed off the server's
+            // reported status, never off the local NewRace row's syncedAtMillis, which deadlocks. See
+            // docs/mule-sync-field-lessons.md, "Stale server status after a race is superseded".
             val startingFreshDevices = buildSet {
                 val selfMax = selfRows.maxOfOrNull { it.lineNumber } ?: 0L
                 if ((status[myDeviceName] ?: 0L) > selfMax) add(myDeviceName)

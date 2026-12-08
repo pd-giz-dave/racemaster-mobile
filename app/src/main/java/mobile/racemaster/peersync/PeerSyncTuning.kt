@@ -55,26 +55,12 @@ internal object PeerSyncTuning {
 
     const val MAX_BACKOFF_DOUBLINGS = 6
 
-    // Confirmed in the field as a real, previously-misdiagnosed-as-hardware-flakiness bug:
-    // this used to be PULL_TICK_TIMEOUT (20s), wrapped around the *entire* for-loop over every
-    // nearby peer in one shared withTimeout — fine with exactly one nearby peer (which is all
-    // two-phone testing ever exercised), but readDeviceInfo's own documented worst case alone
-    // (MulePullClient.READ_DEVICE_INFO_ATTEMPTS=3 retries, each up to BleTuning.NATIVE_CONNECT_TIMEOUT=10s,
-    // plus its own settle delays and inter-attempt READ_DEVICE_INFO_RETRY_DELAY) already runs
-    // to ~30+ seconds for a SINGLE struggling peer — more than the old budget by itself. With
-    // a second nearby peer (this app's first real 3-phone field test), the first peer's own
-    // retries routinely ate the entire shared 20s, and whatever connect was in flight for
-    // whichever peer the clock ran out on got cancelled mid-handshake by withTimeout —
-    // confirmed directly against swift-puffin's own raw Bluetooth stack log
-    // (gatt_api.cc's GATT_CancelConnect firing within milliseconds to ~2s of a fresh
-    // GATT_Connect/allocated gatt_if, far too fast to be a real link-layer failure), which
-    // then surfaced several layers up as NotConnectedException/TimeoutCancellationException
-    // and read as BLE hardware flakiness. Sized the same generous way
-    // MuleSyncEngine.OVERALL_TICK_TIMEOUT (90s) already is for one device's own full
-    // connect+retry+pull sequence: readDeviceInfo's own ~30s worst case, plus the ordinary
-    // delta pull's or Count Mode's snapshot pull's own pull() call (MulePullClient.
-    // PULL_TIMEOUT=15s) — comfortably covers both for one peer without truncating a
-    // connection that's still making real progress.
+    // Per-peer bound on one whole pull (connect, device-info retries, the pull itself), not a shared clock over
+    // all peers: an earlier 20 s budget wrapped the loop over every nearby peer, and with two peers the first
+    // one's retries ate it and cancelled the other's handshake mid-connect, which read as hardware flakiness.
+    // Sized like MuleTuning.OVERALL_TICK_TIMEOUT: one device's connect, device-info retries and pull
+    // (MuleTuning.PULL_TIMEOUT) without truncating a link that is making progress. Checked against its inputs
+    // in TuningInvariantsTest. See docs/ble-field-lessons.md, "One shared timeout across peers".
     val PULL_PEER_TIMEOUT = 60.seconds
 
     // How long recomputeOwnPick tolerates previousPick being completely absent from nearbyIds (every

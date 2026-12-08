@@ -163,19 +163,11 @@ class PeripheralSyncService : Service() {
     @Volatile
     private var sameGroupPeerNearby: Boolean = false
 
-    // Same-mode peer-sync feature follow-up (TODO.md: a phone that exited its mode screen via
-    // Home/Back — settingsRepository.appMode/activeRaceId deliberately left untouched, so this
-    // service kept advertising the identical group identity — kept showing up as a pairing
-    // CANDIDATE in every other nearby device's own picker, confirmed live as a real bug).
-    // Mirrors PeerSyncEngine.setActive's own "is some mode screen actually driving peer sync"
-    // signal; see buildScanResponseData's own doc for how this blanks the advertised group
-    // identity, not just this device's own pick-making (which PeerSyncEngine.setActive already
-    // handled on its own). Defaults false, mirroring PeerSyncEngine.screenActive's own false
-    // default — confirmed live as a second instance of the exact same bug: a phone sitting on
-    // Mode Picker, having never opened Count/Bibs Mode this app session (so neither this nor the
-    // engine's own screenActiveFlow had ever been told otherwise), has a `true` default meant it
-    // kept broadcasting its persisted race/mode identity as a normal pairing candidate to every
-    // other nearby phone despite no mode screen ever having been open on it at all.
+    // Whether some mode screen is actually driving peer sync (mirrors PeerSyncEngine.setActive). While
+    // false, buildScanResponseData blanks the advertised group identity so other phones do not offer
+    // this one as a pairing candidate. Defaults false, like PeerSyncEngine.screenActive: a true default
+    // advertised a phone that never opened a mode screen as a normal candidate. See
+    // docs/ble-field-lessons.md, "Stale pairing candidates".
     @Volatile
     private var peerSyncScreenActive: Boolean = false
 
@@ -323,17 +315,10 @@ class PeripheralSyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // Normally unreachable — startIfPermitted's own gate gives every call site that starts
-        // this service a permission check first. But this is a START_STICKY service, and the
-        // OS restarts one itself after its process dies, calling onCreate() directly with no
-        // gate in front of it at all. Confirmed in the field: revoking the Bluetooth
-        // permissions (e.g. via system Settings) while this service is running kills the
-        // process, the OS immediately restarts the sticky service, and startForeground()'s own
-        // FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE check throws an uncaught SecurityException
-        // when none of them are held anymore — an unrecoverable crash loop until something
-        // re-grants one. Stopping cleanly here instead is the only alternative; Setup Device's
-        // own Bluetooth status row (see SetupDeviceScreen's BluetoothPermissionStatus) is what
-        // lets the operator notice and re-grant it, which restarts this normally.
+        // Normally unreachable (startIfPermitted gates every call site), but this is START_STICKY and the OS
+        // restarts it after a process death with no gate: with the permissions revoked, startForeground() throws
+        // SecurityException in a crash loop. Stop cleanly instead; Setup Device's Bluetooth status row lets the
+        // operator re-grant, which restarts it. See docs/ble-field-lessons.md, "Sticky service restarts without permission".
         if (!hasConnectPermission() || !hasAdvertisePermission() || !hasScanPermission()) {
             stopSelf()
             return
@@ -454,22 +439,10 @@ class PeripheralSyncService : Service() {
         }
     }
 
-    // Confirmed live as a real bug, twice over: suppression used to key purely off
-    // sameGroupPeerNearby, whose whole point (see AdvertisingRefreshCoalescer's own doc) is
-    // protecting a device's BLE address from churning while startPullLoop's own fast, repeated
-    // GATT connect to a CONFIRMED partner depends on reaching the same target. First bug: once
-    // this device goes inactive (Stop/Home/Back), there's no connect left to protect, and a
-    // same-group peer is almost always still nearby in the field (several phones at one pen), so
-    // the "go blank my now-stale identity" refresh observePeerSyncScreenActive asks for was
-    // getting suppressed indefinitely — a phone sitting on Mode Picker for 6+ minutes after Stop,
-    // still broadcasting its pre-stop race/location identity the whole time. Second bug (gating
-    // on peerSyncScreenActive alone didn't yet fix this one): with pickHint added to the
-    // broadcast (see its own doc — pairing-discovery no longer needs a GATT connect at all, only
-    // the post-pairing sync still does), sameGroupPeerNearby and peerSyncScreenActive are BOTH
-    // already true the instant two phones first auto-pick each other — exactly suppressing the
-    // very refresh needed to broadcast that first pick. Gating on isPaired too means suppression
-    // only ever actually kicks in once there is a real connect to protect, letting every pick
-    // change broadcast immediately during the brief Undecided negotiation.
+    // Suppress advertising refreshes only while there is a confirmed partner link to protect
+    // (sameGroupPeerNearby && peerSyncScreenActive && isPaired). Gating on less suppressed refreshes
+    // that must go out: a stale identity after Stop, and the first mutual pick during the Undecided
+    // negotiation. See docs/ble-field-lessons.md, "Advertising suppression gating".
     private fun recomputeSuppression() {
         container.bleSubprocessConnection.setAdvertisingSuppressed(sameGroupPeerNearby && peerSyncScreenActive && isPaired)
     }
@@ -480,24 +453,11 @@ class PeripheralSyncService : Service() {
     @Volatile
     private var lastSeenOwnPick: Long? = null
 
-    // Confirmed live as a real, repeatable bug: observing PeerSyncEngine.ownPick and
-    // PeerSyncEngine.confirmedPartnerId as two SEPARATE collect loops (as this used to be split)
-    // raced against each other whenever a pick is confirmed Paired — both values change in the
-    // very same PeerSyncEngine detection tick, but two independently-scheduled coroutines give no
-    // guarantee which one's own collect{} body runs first. When isPaired's own SuppressionChanged
-    // happened to land in the actor loop's queue before ownPick's own IdentityChanged for that
-    // exact same transition, the broadcast froze showing the pre-pick pickHint (0 — "no pick")
-    // forever: once suppressed, AdvertisingRefreshCoalescer.nextCheckDelayMillis never fires
-    // again regardless of how long something's been pending, and nothing else was ever going to
-    // flip isPaired back to false to release it. The OTHER side's scanner then sees this device's
-    // own broadcast perpetually reporting no pick, so it can never confirm mutual pairing either
-    // — confirmed live: one side reached Paired and stayed there, the other sat at Undecided for
-    // 18+ minutes straight despite its own scanner correctly detecting the first side the whole
-    // time (ble-connection-log.txt's own "pairing outcome changed" trace on each side, compared
-    // side by side, is what actually caught this). Combining both into ONE collector fixes it
-    // structurally rather than patching around the race: both values arrive together in the same
-    // tuple, so sending IdentityChanged (if ownPick actually changed since last time) before
-    // recomputeSuppression is now guaranteed in program order, not a race between two schedulers.
+    // ownPick and confirmedPartnerId are observed in ONE collector, not two: both change in the same
+    // PeerSyncEngine detection tick, and two collectors gave no ordering guarantee, so SuppressionChanged
+    // could land before IdentityChanged and freeze the broadcast on a stale pick hint for good. One
+    // collector sends IdentityChanged (if ownPick changed) before recomputeSuppression, in program
+    // order. See docs/ble-field-lessons.md, "Pick and pair ordering race".
     private fun observeOwnPickAndConfirmedPartner() {
         serviceScope.launch {
             container.peerSyncEngine.ownPick.combine(container.peerSyncEngine.confirmedPartnerId) { ownPick, confirmedPartnerId ->
@@ -1244,27 +1204,15 @@ class PeripheralSyncService : Service() {
         if (ack != null && ack.isSink) {
             container.bluetoothStateRepository.recordWebAppPush(address)
         }
-        // Deliberately waits for markSynced to actually finish before sending the
-        // GATT write-response, rather than firing the response immediately and
-        // processing in the background — the central (MulePullClient.pull) treats a
-        // successful write as license to stop re-offering this ack's
-        // sinkConfirmedOrigins (see MuleRepository.pullFrom's
-        // markConfirmationRelayed). A response sent before markSynced even started
-        // left a window where a crash/disconnect right after could silently lose a
-        // confirmation the central had already marked told — confirmed as the root
-        // cause of unreliable sink-ack delivery in the field. No thread is blocked
-        // waiting for this: the response is just sent later, once genuinely true,
-        // which is ordinary (and well within spec) for a GATT write-with-response.
+        // Waits for markSynced to finish before sending the GATT write-response: the central treats a successful
+        // write as licence to stop re-offering this ack's sinkConfirmedOrigins, so responding first could lose a
+        // confirmation on a crash or disconnect. Nothing blocks; the response is simply sent later, which is
+        // ordinary for a write-with-response. See docs/ble-field-lessons.md, "The ack response follows the work".
         if (ack != null) {
             serviceScope.launch {
-                // try/finally, not markSynced followed by sendResponse — a puller's
-                // ack write() blocks until this response arrives (that's the whole
-                // point, see the doc above), so if markSynced ever throws (or, with
-                // this timeout, simply hangs — a DB stall, say) and nothing here
-                // still sent a response, that puller is stuck forever with no way to
-                // recover short of the OS tearing down the connection. Confirmed in
-                // the field: a stalled Mule-to-server-app sync that only cleared once
-                // Bluetooth was manually toggled off and on.
+                // try/finally, not markSynced then sendResponse: the puller's ack write() blocks until this response
+                // arrives, so a markSynced that throws or hangs (a DB stall) must still send one, or the puller is stuck
+                // until the OS tears the connection down. See the same doc entry.
                 try {
                     withTimeout(MuleTuning.MARK_SYNCED_TIMEOUT) { markSynced(ack) }
                     container.bleConnectionLog.log("gatt-server", "ACK write: markSynced finished for address=$address in ${System.currentTimeMillis() - ackReceivedAtMillis}ms")
@@ -1712,19 +1660,10 @@ class PeripheralSyncService : Service() {
         }
     }
 
-    // ATT header is 3 bytes, so the usable notification payload is (MTU - 3). Sizing to
-    // whatever actually got negotiated (see mtuChangeEvents) is what fixed real truncation
-    // corruption in the field: a fixed chunk size larger than the un-negotiated default
-    // MTU (23 bytes) gets silently cut off in transit by the BLE stack. The negotiated
-    // MTU is *not* a reliable upper bound on its own though — Android doesn't guarantee
-    // it matches what was requested, and a large enough negotiated value here produced a
-    // chunk over the platform's hard 512-byte GATT attribute limit, which crashed the
-    // whole app (notifyCharacteristicChanged throws, uncaught) rather than just failing
-    // the one transfer — so this is always capped to a safe max too. Shared by every
-    // respondWithCache call site so this already field-tested sizing logic never has to be
-    // reimplemented (or drift) a second time — encoding stays at each computeXPayload
-    // function (kotlinx.serialization's encodeToString needs the payload's own static
-    // type), only the resulting bytes are generic here.
+    // ATT header is 3 bytes, so the usable notification payload is (MTU - 3): sized to whatever MTU actually
+    // negotiated and always capped to a safe maximum. Shared by every respondWithCache call site so the sizing
+    // never drifts; encoding stays in each computeXPayload (kotlinx.serialization needs the static type), only
+    // the bytes are generic here. See docs/ble-field-lessons.md, "Chunk size follows the negotiated MTU, capped".
     private suspend fun sendChunked(address: String, payloadJson: String) {
         val negotiatedMtu = deviceMtus[address]
         val chunkSize = (negotiatedMtu?.let { (it - 3).coerceAtLeast(1) } ?: MuleGattProfile.FALLBACK_CHUNK_SIZE_BYTES)

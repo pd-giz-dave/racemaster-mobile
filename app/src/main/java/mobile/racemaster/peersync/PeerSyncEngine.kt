@@ -427,32 +427,13 @@ class PeerSyncEngine(
         }
     }
 
-    // SettingsRepository.bluetoothOff's own doc already states its intended contract: "no
-    // scanning, no advertising, not answerable by any other Mule over BLE" — e.g. so
-    // BeaconProgrammerViewModel can set this true while programming a beacon and have every
-    // other BLE actor in the app genuinely go quiet while it does. PeripheralSyncService and
-    // MuleSyncEngine already honored it; this engine didn't check it at all until now, so
-    // setting it true only ever stopped two of the app's three/four BLE actors — this closes
-    // that gap by gating this engine's own discovery scan subscription on the exact same flag,
-    // rather than introducing a second, parallel kill switch. Stopping the scan subscription
-    // (not just discarding its results) is what actually lets MulePullClient's shared
-    // sharedAdvertisements flow tear down the real native scan session once nothing is left
-    // subscribed to it (see that flow's own WhileSubscribed doc) — simply clearing
-    // nearbyPeersFlow without unsubscribing would leave the radio listening regardless.
-    // startPullLoop needs no separate change for this: once nearbyPeersFlow is cleared below,
-    // its own existing `if (peers.isEmpty()) continue` already guarantees zero connects.
-    //
-    // Also gates on bluetoothStateRepository.isEnabled() (the OS radio itself, not this app's
-    // own bluetoothOff toggle) — confirmed in the field as a real crash, not just a missed
-    // scan: MulePullClient.scanForDevices' underlying Kable scan throws
-    // UnmetRequirementException synchronously on first subscription if the OS radio is off
-    // (e.g. a fresh phone whose Bluetooth has never been turned on), and that throw happens
-    // inside MulePullClient's own scanScope — a different coroutine scope than this engine's,
-    // so neither this loop's surrounding try/catch nor engineScope's own exceptionHandler ever
-    // sees it; it reaches scanScope with no handler installed and takes the whole process down.
-    // MuleSyncEngine.startScan already guarded its own subscription the same way for the same
-    // reason — this engine and BeaconScanEngine were the two gaps that let a first-ever
-    // subscription happen while the radio was genuinely off.
+    // Gates the discovery scan subscription on SettingsRepository.bluetoothOff (its contract: "no scanning, no
+    // advertising, not answerable by any other Mule over BLE"), as PeripheralSyncService and MuleSyncEngine
+    // already do, rather than adding a second kill switch. Stopping the subscription, not just discarding
+    // results, lets the shared scan tear down the native session; clearing nearbyPeersFlow also means
+    // startPullLoop's `if (peers.isEmpty()) continue` makes zero connects. Also gates on
+    // bluetoothStateRepository.isEnabled() (the OS radio): a first subscription with the radio off crashes the
+    // process. See docs/ble-field-lessons.md, "Scan flow dies when the radio goes off".
     private fun startBluetoothOffGateLoop() {
         engineScope.launch {
             while (isActive) {
@@ -770,26 +751,10 @@ class PeerSyncEngine(
                 Log.w(TAG, "peer-sync readDeviceInfo failed", e)
                 // A failed read ends the connection (see MulePullClient.withConnection).
                 heldLinkByPeer.remove(peer.decoded.shortDeviceId)
-                // Confirmed in the field, 1:1 against real two/three-phone sessions: Android's
-                // own BLE stack logs (gatt_api.cc) show every single status=133 central-connect
-                // failure this engine saw lining up, to the millisecond, with that same remote
-                // address simultaneously landing on THIS device's own GATT server
-                // (onServerConnectionState status=0) — i.e. that peer's own pull loop was
-                // connecting to us at the exact same instant we were connecting to it. A
-                // controller can't establish both directions of a link between the same two
-                // devices at once; one side wins, the other gets this failure. With every
-                // engine's own pull loop running on an uncoordinated ~1s+jitter cadence and no
-                // visibility into the other device's schedule, two phones polling each other
-                // this fast collide often — more so with a third phone in the mesh, since there
-                // are now three such pairs instead of one. A randomized cooldown, applied
-                // independently by each side of a colliding pair, is what actually breaks the
-                // lockstep: it doesn't need clock sync between phones (a same-instant slot
-                // assignment would), just makes it unlikely both sides retry at a close enough
-                // time to collide again right away. Doubles with each consecutive failure against
-                // this same peer (see PeerBackoffState's own doc) rather than re-drawing from the
-                // same fixed window every time, so a pair that's unlucky enough to collide more
-                // than once fans its retries apart geometrically instead of staying just as likely
-                // to collide a third time as it was to collide a second.
+                // Failed central connects here (status 133) were two phones dialling each other at the same instant,
+                // which a controller cannot do in both directions at once. A randomised cooldown, applied independently
+                // by each side, breaks the lockstep without clock sync; it doubles per consecutive failure against the
+                // same peer (see PeerBackoffState). See docs/ble-field-lessons.md, "Two phones dialling each other collide".
                 val priorFailures = peerBackoffState[peer.decoded.shortDeviceId]?.consecutiveFailures ?: 0
                 val failures = (priorFailures + 1).coerceAtMost(PeerSyncTuning.MAX_BACKOFF_DOUBLINGS)
                 val rangeMs = (PeerSyncTuning.COLLISION_BACKOFF_BASE_MS shl failures).coerceAtMost(PeerSyncTuning.COLLISION_BACKOFF_MAX_MS)

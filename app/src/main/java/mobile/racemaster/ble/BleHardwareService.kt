@@ -1343,28 +1343,12 @@ class BleHardwareService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // Kable's own Context access (com.juul.kable.applicationContext, read by every Scanner/
-        // Peripheral call) is normally populated by its androidx.startup Initializer
-        // (KableInitializer), a <provider> that — like any manifest component with no explicit
-        // android:process — only ever gets instantiated in the app's *default* process. Confirmed
-        // live as a real crash otherwise: scanStart in this, non-default (":ble"), process threw
-        // UninitializedPropertyAccessException from deep inside Kable on its very first call,
-        // with no automatic initializer ever having run here. Calling the same public
-        // Initializer.create() androidx.startup would have called, by hand, backfills exactly
-        // what that automatic path would have set up in the default process.
+        // Kable and tuulbox take their Context from androidx.startup Initializers, which only run in the app's
+        // default process, so in this ":ble" process they must be called by hand or the first scan throws
+        // UninitializedPropertyAccessException. See docs/ble-field-lessons.md,
+        // "Library initialisers do not run in the :ble process".
         KableInitializer().create(applicationContext)
-        // Same bug, same fix, a second time: Kable depends internally on com.juul.tuulbox's own
-        // coroutines library (its broadcastReceiverFlow watches Bluetooth-adapter-state
-        // broadcasts — used by Kable's connect()/requirement-checking), which has its own,
-        // independent androidx.startup Initializer with the identical "only ever runs in the
-        // default process" gap. Confirmed live as a second real crash in this increment's own
-        // field test: this process crashed and restarted repeatedly (visible as a tight
-        // subprocess-disconnected/rebind loop from the main process's side) with
-        // UninitializedPropertyAccessException from
-        // com.juul.tuulbox.coroutines.TuulboxCoroutinesInitializerKt.getApplicationContext, every
-        // time something first touched that flow after a cold start — not caught by the
-        // KableInitializer fix above since it's a wholly separate lateinit property in a
-        // different library.
+        // tuulbox (a Kable dependency) has its own initializer with the same default-process-only gap.
         TuulboxCoroutinesInitializer().create(applicationContext)
         startForegroundWithNotification()
         startPeripheralActorLoop()

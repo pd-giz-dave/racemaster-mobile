@@ -444,19 +444,10 @@ class MuleSyncEngine(
         return existingDecoded?.shortDeviceId == shortDeviceId
     }
 
-    // Every phone running Mule Mode runs its own independent instance of this loop, all sharing
-    // the identical, unjittered AUTO_SYNC_INTERVAL — confirmed in the field as a real risk: if
-    // several operators start Mule Mode within moments of each other (a common real case right
-    // before a race), their loops settle into whatever relative phase they happened to start at
-    // and never drift apart on their own, since nothing here ever re-randomizes a fixed, repeated
-    // delay. That means their scan/advertise/GATT radio activity can keep landing on the same
-    // instant, tick after tick, rather than just occasionally — a standing, avoidable source of
-    // contention on top of whatever MulePullClient's own sharedConnectSemaphore is already
-    // managing for this phone's own connects. Re-randomizing the delay on every single iteration (not just once at
-    // startup) is what actually breaks that lock: two loops that started in phase would still be
-    // in phase after only one jittered wait, so this has to be recomputed every time around, same
-    // reasoning MuleTuning.FIRST_SIGHTING_JITTER already applies to a newly-discovered device's own first
-    // connect, just applied continuously here instead of once.
+    // Every phone running Mule Mode runs its own instance of this loop on the same AUTO_SYNC_INTERVAL. The
+    // delay is re-randomised on every iteration, not once at startup: loops that start together (common
+    // right before a race) would otherwise stay in phase for ever and keep landing their scan, advertise and
+    // GATT activity on the same instant. See docs/mule-sync-field-lessons.md, "Loops that start together stay in step".
     private fun startAutoSyncLoop() {
         engineScope.launch {
             while (isActive) {
@@ -467,23 +458,11 @@ class MuleSyncEngine(
         }
     }
 
-    // This device's own push to the server, on its own independent loop — deliberately NOT
-    // chained after the pull loop's own autoPullIfArmed() any more (see git history: it used to
-    // be the last step of that same function, called from startAutoSyncLoop). Confirmed in the
-    // field: with several BLE peers visible, pullAllVisibleDevices can legitimately run for tens
-    // of seconds (MulePullClient.MAX_CONCURRENT_CENTRAL_CONNECTS serializes one connect at a
-    // time app-wide, each bounded by its own BleTuning.NATIVE_CONNECT_TIMEOUT/MuleTuning.PULL_TIMEOUT, capped overall by
-    // MuleTuning.OVERALL_TICK_TIMEOUT at 90s) — with
-    // push chained after it, this device's own newly-recorded rows sat unconfirmed (red) for a
-    // full pull cycle before pushToServer's own status check even got a chance to run, then
-    // another full cycle again before that same check could come back around and actually
-    // confirm them (see pushToServer's own "only mark synced what this round's status check
-    // independently confirms" doc) — a real, reported delay of "at least a minute" on a phone
-    // that was also recording its own data, while relayed-from-others rows (acked over BLE by
-    // PeripheralSyncService, an entirely different path) kept confirming quickly. Pushing is a
-    // plain HTTP round-trip with no BLE radio contention of its own, so there's no reason it
-    // should ever have had to wait for pulling to finish — this loop runs on the exact same
-    // jittered AUTO_SYNC_INTERVAL cadence as the pull loop, just entirely independently of it.
+    // This device's own push to the server, on its own loop and deliberately NOT chained after the pull
+    // loop: with several peers visible a pull can run for tens of seconds, which left this device's own new
+    // rows unconfirmed (red) for a full pull cycle or more. Pushing is a plain HTTP round trip with no BLE
+    // contention, so it runs on the same jittered AUTO_SYNC_INTERVAL cadence, independently. See
+    // docs/mule-sync-field-lessons.md, "Push must not wait for pull".
     private fun startPushLoop() {
         engineScope.launch {
             while (isActive) {

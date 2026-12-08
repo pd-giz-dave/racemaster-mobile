@@ -113,6 +113,8 @@ Features may depend on each other where the data genuinely crosses (every mode r
 | File | Content |
 |---|---|
 | `docs/mule-ble-protocol.md` | The BLE protocol: characteristics, framing, advertised identity, one connection start to finish. A change to the wire shape needs a matching change in the web app's `js/mule-ble.js` (sibling `racemaster` repo). |
+| `docs/ble-field-lessons.md` | Bluetooth-path bugs found on real phones whose cause is not obvious from the code (pairing, connects, timeouts, scan, MTU, the `:ble` process), each with what was seen, why, and what the code does about it. Code comments point here by heading. |
+| `docs/mule-sync-field-lessons.md` | The same format for Mule sync logic (loop timing, push, confirmations, stale server state). |
 | `docs/tuning-constants.md` | Where every tuning value lives and which depend on each other. |
 | `docs/architecture-diagrams.md`, `docs/architecture/` | Dated diagram snapshots. They predate the by-feature layout; trust the code and READMEs over them. |
 | `docs/beacon-detection-plan.md` | Beacon detection design notes. |
