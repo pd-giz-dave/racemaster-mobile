@@ -1,5 +1,6 @@
 package mobile.racemaster.mule
 
+import mobile.racemaster.ble.BleTuning
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -15,6 +16,13 @@ internal object MuleTuning {
     // backstop. A timeout here also now abandons the subprocess-side request (see
     // BleSubprocessConnection.connect), so it can't leak the connect gates either way.
     val CONNECT_OUTER_SLACK = 6_000.milliseconds
+
+    // connectTo's outer bound: the subprocess's own native connect timeout plus the slack above, so
+    // the subprocess's clean timeout always fires first. Derived, so changing either input moves
+    // this with it. Deliberately independent of MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS (see
+    // that constant's own doc): these bound how long a real connect handshake may take, a
+    // hardware-bound concern unrelated to how often the sync loop re-polls.
+    val CONNECT_OUTER_TIMEOUT = BleTuning.NATIVE_CONNECT_TIMEOUT + CONNECT_OUTER_SLACK
 
     // How long after a connection to an address the idle link BleHardwareService keeps open can
     // still be trusted to be up (a held link is reused by the next call within a tick, in ~3ms).
@@ -80,6 +88,10 @@ internal object MuleTuning {
     // this file can catch and wrap as MulePhaseTimeoutException), with BleHardwareService's
     // own bound only as a defensive backstop slightly behind it.
     val OBSERVE_TIMEOUT_SLACK = 2_000.milliseconds
+
+    // The timeout passed down to the :ble process for an observe-until-marker/quiet call: this
+    // file's own PULL_TIMEOUT plus the slack above, so this process's withTimeout fires first.
+    val OBSERVE_OUTER_TIMEOUT = PULL_TIMEOUT + OBSERVE_TIMEOUT_SLACK
 
     // See readDeviceInfo's own doc for why this retry exists and why both of these are kept
     // small — 3 total attempts (matching the web app's own DEVICE_INFO_ATTEMPTS) with a

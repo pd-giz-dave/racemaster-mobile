@@ -47,8 +47,8 @@ These relationships are what break silently when one number changes. Where a con
 dependency, its comment says so.
 
 - **Connect path (mule):** `BleTuning.NATIVE_CONNECT_TIMEOUT` bounds the native connect inside the
-  `:ble` process; `MuleTuning.CONNECT_OUTER_SLACK` is added on top of it for the main process's outer
-  bound, so the `:ble` side's clean timeout fires first and the outer one stays a backstop.
+  `:ble` process; `MuleTuning.CONNECT_OUTER_SLACK` is added on top of it (`CONNECT_OUTER_TIMEOUT`) for
+  the main process's outer bound, so the `:ble` side's clean timeout fires first and the outer one stays a backstop.
 - **Pull nesting:** one pull call is bounded by `MuleTuning.PULL_TIMEOUT` (15 s). One device's whole
   connect + device-info retries (~30 s worst case) + pull is bounded by `PeerSyncTuning.PULL_PEER_TIMEOUT`
   (60 s) for peer sync, and by `MuleTuning.OVERALL_TICK_TIMEOUT` (90 s) for a Mule sync tick. Both were
@@ -64,6 +64,15 @@ dependency, its comment says so.
 - **Count Mode walked-away:** `WALKED_AWAY_SNOOZE_MILLIS` (how long "Stay" holds off a re-ask) is
   deliberately longer than `WALKED_AWAY_QUIET_MILLIS` (the silence needed before asking at all).
 
-Not yet expressed in code: these relationships are documented, not enforced. Writing the dependent
-values as expressions of the values they depend on (for example the outer connect bound as
-`NATIVE_CONNECT_TIMEOUT + CONNECT_OUTER_SLACK`) is the remaining step.
+How these are enforced:
+
+- **Derived in code** where one value is exactly another plus padding: `MuleTuning.CONNECT_OUTER_TIMEOUT`
+  is `BleTuning.NATIVE_CONNECT_TIMEOUT + CONNECT_OUTER_SLACK`, and `MuleTuning.OBSERVE_OUTER_TIMEOUT` is
+  `PULL_TIMEOUT + OBSERVE_TIMEOUT_SLACK`. Change an input and the bound moves with it.
+- **Asserted by `TuningInvariantsTest`** (`app/src/test/.../TuningInvariantsTest.kt`) where a value is a
+  headroom choice rather than a sum: the per-peer pull bound and the Mule tick bound must exceed
+  what they wrap, scan replacement must stay under Android's 30-minute downgrade, the walked-away
+  snooze must exceed its quiet period, and the pick-missing grace must exceed the presence timeout.
+  A failing test means a number changed without revisiting what was sized from it.
+- **Comment only:** the held-link windows (`SPENT_ADDRESS_REUSE_WINDOW`, `PARTNER_LINK_REUSE_WINDOW`)
+  interact with address rotation, which has no numeric invariant to test; their comments carry it.

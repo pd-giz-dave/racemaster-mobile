@@ -122,7 +122,7 @@ class MulePullClient(
             bleConnectionLog.log("connect", "attempt: address=${advertisement.address} ${describeSighting(advertisement.address)}")
             val connectStartedAtMillis = System.currentTimeMillis()
             val result = try {
-                withTimeout(CONNECT_TIMEOUT + MuleTuning.CONNECT_OUTER_SLACK) { bleSubprocessConnection.connect(advertisement.address) }
+                withTimeout(MuleTuning.CONNECT_OUTER_TIMEOUT) { bleSubprocessConnection.connect(advertisement.address) }
             } catch (e: TimeoutCancellationException) {
                 bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=$e")
                 throw MulePhaseTimeoutException("connecting", e)
@@ -1001,7 +1001,7 @@ class MulePullClient(
             val pullObserveDeferred = if (expectPeerPullData) {
                 bleSubprocessConnection.observeUntilQuiet(
                     advertisement.address, pullDataUuid,
-                    MuleTuning.PEER_STREAM_QUIET_PERIOD.inWholeMilliseconds, (MuleTuning.PULL_TIMEOUT + MuleTuning.OBSERVE_TIMEOUT_SLACK).inWholeMilliseconds,
+                    MuleTuning.PEER_STREAM_QUIET_PERIOD.inWholeMilliseconds, MuleTuning.OBSERVE_OUTER_TIMEOUT.inWholeMilliseconds,
                 )
             } else {
                 null
@@ -1071,7 +1071,7 @@ class MulePullClient(
                         bleConnectionLog.warn("peer-resend", "requesting pull resend: address=${advertisement.address} missingSeqs=$missing")
                         val resendObserveDeferred = bleSubprocessConnection.observeUntilQuiet(
                             advertisement.address, pullDataUuid,
-                            MuleTuning.PEER_STREAM_QUIET_PERIOD.inWholeMilliseconds, (MuleTuning.PULL_TIMEOUT + MuleTuning.OBSERVE_TIMEOUT_SLACK).inWholeMilliseconds,
+                            MuleTuning.PEER_STREAM_QUIET_PERIOD.inWholeMilliseconds, MuleTuning.OBSERVE_OUTER_TIMEOUT.inWholeMilliseconds,
                         )
                         try {
                             val resendWrite = withTimeout(MuleTuning.ACK_WRITE_TIMEOUT) {
@@ -1216,7 +1216,7 @@ class MulePullClient(
         val dataUuid = ParcelUuid(MuleGattProfile.DATA_CHARACTERISTIC_UUID)
         val controlUuid = ParcelUuid(MuleGattProfile.CONTROL_CHARACTERISTIC_UUID)
         val observeDeferred = bleSubprocessConnection.observeUntilMarker(
-            advertisement.address, dataUuid, MuleGattProfile.END_OF_STREAM_MARKER.toInt(), (MuleTuning.PULL_TIMEOUT + MuleTuning.OBSERVE_TIMEOUT_SLACK).inWholeMilliseconds,
+            advertisement.address, dataUuid, MuleGattProfile.END_OF_STREAM_MARKER.toInt(), MuleTuning.OBSERVE_OUTER_TIMEOUT.inWholeMilliseconds,
         )
         // Gives the notification subscription (CCCD write, started above) time to land on the
         // peripheral before the request write below — otherwise the first chunks could be sent
@@ -1255,13 +1255,6 @@ class MulePullClient(
 
     companion object {
         private const val TAG = "MulePullClient"
-
-        // Deliberately independent of MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS — see that
-        // constant's own doc for why. These bound how long a single real BLE connect/pull
-        // handshake is allowed to take, a hardware-bound concern unrelated to how often the
-        // sync loop chooses to re-poll; fixed at their original values regardless of how
-        // aggressively the poll interval is tuned for latency.
-        private val CONNECT_TIMEOUT = BleTuning.NATIVE_CONNECT_TIMEOUT
 
         /** [MuleTuning.SPENT_ADDRESS_REUSE_WINDOW] for callers that need to name it (see readDeviceInfo's `reuseWindow`). */
         internal val DEFAULT_REUSE_WINDOW: Duration = MuleTuning.SPENT_ADDRESS_REUSE_WINDOW
