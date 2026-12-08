@@ -40,12 +40,12 @@ An in-app Help screen (Mode Picker → Help) covers the full operator workflow.
 
 ## Tech stack
 
-- Kotlin 2.2, Jetpack Compose (Material 3), single-module Gradle project (`:app`)
+- Kotlin, Jetpack Compose (Material 3), single-module Gradle project (`:app`)
 - Room (local SQLite persistence), Navigation Compose, DataStore Preferences
 - Kable (BLE central/peripheral) for Mule Mode's phone-to-phone sync, Ktor + kotlinx.serialization
   for its HTTP push to the RaceMaster server
 - Manual dependency injection (no Hilt/Koin/Dagger) — see `STRUCTURE.md`
-- `minSdk 24`, `targetSdk`/`compileSdk 37`, AGP 9.4.1
+- `minSdk 26`, `targetSdk`/`compileSdk 37`; Kotlin and AGP versions are in `gradle/libs.versions.toml`
 
 ## Building
 
@@ -60,8 +60,10 @@ All commands run from the repo root using the Gradle wrapper:
 
 ## More detail
 
-- [`STRUCTURE.md`](STRUCTURE.md) — file-by-file map of the codebase, "where do I go to
-  change X" lookup table.
+- [`STRUCTURE.md`](STRUCTURE.md) — map of the by-feature packages and a "where do I go to
+  change X" lookup table; each package also has its own `README.md`.
+- [`docs/mule-ble-protocol.md`](docs/mule-ble-protocol.md) — the phone-to-phone BLE protocol.
+- [`docs/tuning-constants.md`](docs/tuning-constants.md) — where tuning values live.
 - [`TODO.md`](TODO.md) — detailed implementation history and progress log, phase by phase.
 
 ## License
