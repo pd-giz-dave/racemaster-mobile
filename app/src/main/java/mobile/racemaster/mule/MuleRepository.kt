@@ -814,22 +814,36 @@ class MuleRepository(
                 // anything wrong on the phone — gets exactly one automatic retry against a fresh
                 // login using this phone's own last-saved credentials for this server, before
                 // giving up and letting the original exception reach the operator as-is.
-                val response = try {
-                    syncClient.pushRecords(baseUrl, token, raceLabel, devicesToSend, authoritative)
-                } catch (e: ServerRequestException) {
-                    if (reauthAttempted || (e.statusCode != 401 && e.statusCode != 403)) throw e
-                    reauthAttempted = true
-                    token = reauthenticate(baseUrl) ?: throw e
-                    syncClient.pushRecords(baseUrl, token, raceLabel, devicesToSend, authoritative)
-                }
-                added += response.added
-                // A relayed copy the server refused as older than (or deleted since) what it
-                // holds — the source device deleted or recreated that race after this mule pulled
-                // it. Dropping it stops it being resent forever; this device's own race is never
-                // older than its own server copy, so it's never touched here.
-                for (deviceName in response.superseded) {
-                    if (deviceName == myDeviceName) continue
-                    pulledRecordDao.deleteForDeviceName(raceLabel, deviceName)
+                //
+                // Sent as bounded chunks, lowest line first (splitPushIntoChunks, and
+                // MuleTuning.SERVER_PUSH_CHUNK_RECORDS for why): a connection that drops mid-request
+                // makes TCP resend the whole request, so one unbounded push over a weak signal can fail
+                // every time. A chunk that lands stays landed — the server merges by line number — so
+                // if a later chunk throws, this tick's status check resumes after the last good one.
+                // `added` is then lost with the exception, as it always was for a failed push.
+                val refused = mutableSetOf<String>()
+                for (chunk in splitPushIntoChunks(devicesToSend, MuleTuning.SERVER_PUSH_CHUNK_RECORDS)) {
+                    // A device the server has already refused refuses its later chunks too.
+                    val toSend = chunk.filterKeys { it !in refused }
+                    if (toSend.isEmpty()) continue
+                    val response = try {
+                        syncClient.pushRecords(baseUrl, token, raceLabel, toSend, authoritative)
+                    } catch (e: ServerRequestException) {
+                        if (reauthAttempted || (e.statusCode != 401 && e.statusCode != 403)) throw e
+                        reauthAttempted = true
+                        token = reauthenticate(baseUrl) ?: throw e
+                        syncClient.pushRecords(baseUrl, token, raceLabel, toSend, authoritative)
+                    }
+                    added += response.added
+                    // A relayed copy the server refused as older than (or deleted since) what it
+                    // holds — the source device deleted or recreated that race after this mule pulled
+                    // it. Dropping it stops it being resent forever; this device's own race is never
+                    // older than its own server copy, so it's never touched here.
+                    for (deviceName in response.superseded) {
+                        refused += deviceName
+                        if (deviceName == myDeviceName) continue
+                        pulledRecordDao.deleteForDeviceName(raceLabel, deviceName)
+                    }
                 }
             }
 

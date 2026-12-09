@@ -30,7 +30,7 @@ screen it is on.
 | `MulePullClient.kt` | BLE central: connect, read DeviceInfo, pull pages, ack; address-rotation and held-link handling. |
 | `MulePullPolicy.kt` | Pure helpers for it: request keys, ack batching, DeviceInfo decoding, spent-address and retry-advertisement rules, phase-timeout exceptions. |
 | `MuleSyncEngine.kt` | The engine: scan, first-sighting resolve, periodic per-peer visits (one at a time), push loop, server polling. |
-| `MuleSyncPolicy.kt` | Pure decisions for it: whether to connect to a peer, paging, relay-row filtering and dedup, confirmed-line bookkeeping. |
+| `MuleSyncPolicy.kt` | Pure decisions for it: whether to connect to a peer, paging, splitting a server push into bounded chunks, relay-row filtering and dedup, confirmed-line bookkeeping. |
 | `DiscoveredDevice.kt` | One scanned peer as the engine tracks it. |
 | `MuleFailureMessages.kt` | The operator-facing text for connect, subprocess and push failures. |
 | `MuleRepository.kt` | Orchestration over the pull client, the local database and the server client. |

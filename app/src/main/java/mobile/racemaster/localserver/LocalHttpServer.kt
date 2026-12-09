@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.RelayManifestEntry
+import mobile.racemaster.mule.SyncRecord
 import mobile.racemaster.mule.toSyncRecord
 import mobile.racemaster.progress.ProgressRepository
 import mobile.racemaster.progress.toPayload
@@ -47,11 +48,14 @@ private const val TAG = "LocalHttpServer"
  *  - `GET /api/local/status` — [LocalDeviceStatus] for this device's own active race.
  *  - `GET /api/local/{raceLabel}/history?since=` — this device's own history past `since`
  *    (the pull direction the remote server's own API never needed — it's always pushed to,
- *    never pulled from).
+ *    never pulled from). At most [LocalServerTuning.HISTORY_PAGE_RECORDS] records, lowest line
+ *    first; `more: true` in the reply tells the caller to pull again at once from the highest
+ *    line it received.
  *  - `GET /api/local/relay/manifest` — every other, genuinely different device this Mule is
  *    holding pulled (via BLE) but not-yet-forwarded records for — see [LocalRelayManifestResponse].
  *  - `GET /api/local/relay/history?sourceDeviceId=&sourceRaceLabel=&since=` — that one relayed
- *    source's own records past `since`, the WiFi twin of [MuleRepository.relayedRecordsSince].
+ *    source's own records past `since`, the WiFi twin of [MuleRepository.relayedRecordsSince],
+ *    capped the same way as the route above.
  *  - `POST /api/local/relay/ack` — the web app confirming receipt of a relayed source's records,
  *    the relay twin of `POST /api/local/{raceLabel}/ack` below (see [LocalRelayAckRequest]).
  *  - `POST /api/local/relay/progress` — the web app handing this Mule progress addressed to a
@@ -142,12 +146,16 @@ class LocalHttpServer(
                     val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
                     val race = raceRepository.getRaceByLabel(raceLabel)
                     if (race == null) {
-                        call.respond(LocalSyncPullResponse(emptyList()))
+                        call.respond(LocalSyncPullResponse(emptyList(), more = false))
                         return@get
                     }
-                    val records = raceRepository.getHistorySinceLineNumber(race.id, since)
+                    // Lowest lines first (the query is ORDER BY lineNumber), at most one page — see
+                    // LocalServerTuning.HISTORY_PAGE_RECORDS. The web app resumes from the highest
+                    // line it got, so the rest arrives on its next poll.
+                    val rows = raceRepository.getHistorySinceLineNumber(race.id, since)
+                    val records = rows.take(LocalServerTuning.HISTORY_PAGE_RECORDS)
                         .map { it.toSyncRecord(race.timeModeStartedAtMillis) }
-                    call.respond(LocalSyncPullResponse(records))
+                    call.respond(LocalSyncPullResponse(records, more = rows.size > LocalServerTuning.HISTORY_PAGE_RECORDS))
                 }
 
                 get("/api/local/relay/manifest") {
@@ -165,8 +173,12 @@ class LocalHttpServer(
                     val sourceDeviceId = call.request.queryParameters["sourceDeviceId"].orEmpty()
                     val sourceRaceLabel = call.request.queryParameters["sourceRaceLabel"].orEmpty()
                     val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
-                    val records = muleRepository.relayedRecordsSince(sourceDeviceId, sourceRaceLabel, since)
-                    call.respond(LocalSyncPullResponse(records))
+                    call.respond(
+                        historyPage(
+                            muleRepository.relayedRecordsSince(sourceDeviceId, sourceRaceLabel, since),
+                            LocalServerTuning.HISTORY_PAGE_RECORDS,
+                        ),
+                    )
                 }
 
                 post("/api/local/relay/ack") {
@@ -286,3 +298,10 @@ class LocalHttpServer(
         private const val WEB_APP_WIFI_TARGET_NAME = "RaceMaster (web, WiFi)"
     }
 }
+
+/** One page of a history reply: the lowest [max] lines of [records], in ascending order, with
+ *  [LocalSyncPullResponse.more] set when any were left out. Sorted here rather than trusting the
+ *  caller's order, because the web app resumes from the highest line it receives — a page that
+ *  skipped a lower line would lose it for good. */
+internal fun historyPage(records: List<SyncRecord>, max: Int): LocalSyncPullResponse =
+    LocalSyncPullResponse(records.sortedBy { it.lineNumber }.take(max), more = records.size > max)

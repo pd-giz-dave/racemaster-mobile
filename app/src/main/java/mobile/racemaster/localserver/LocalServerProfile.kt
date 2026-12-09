@@ -54,9 +54,14 @@ data class LocalErrorResponse(val error: String)
 
 /** `GET /api/local/{raceLabel}/history?since=` response — this device's own history past
  *  `since`, the pull direction the remote server's own API never needed (it's always the one
- *  being pushed to, never pulled from) — see [LocalHttpServer]'s own route table doc. */
+ *  being pushed to, never pulled from) — see [LocalHttpServer]'s own route table doc.
+ *
+ *  [records] is at most one page, lowest line first (see [LocalServerTuning.HISTORY_PAGE_RECORDS]).
+ *  [more] is true when records past this page exist: the caller should pull again at once, with
+ *  `since` set to the highest line it received. Always present in the JSON (no default), so a
+ *  caller never has to tell "false" from "an older phone that doesn't send it". */
 @Serializable
-data class LocalSyncPullResponse(val records: List<SyncRecord>)
+data class LocalSyncPullResponse(val records: List<SyncRecord>, val more: Boolean)
 
 /** `POST /api/local/{raceLabel}/ack` body — the web app confirming it has durably received and
  *  stored up to [lineNumbers], the HTTP twin of

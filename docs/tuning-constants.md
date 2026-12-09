@@ -19,7 +19,8 @@ Nothing here is a setting: these are compile-time constants. User-visible settin
 
 | Object | File | Covers |
 |---|---|---|
-| `MuleTuning` | `mule/MuleTuning.kt` | Pull client timeouts and retry counts, address-reuse windows, sync-engine intervals and drop thresholds, peripheral-service caches and wedge detection. |
+| `MuleTuning` | `mule/MuleTuning.kt` | Pull client timeouts and retry counts, address-reuse windows, sync-engine intervals and drop thresholds, peripheral-service caches and wedge detection, records per server push request (150). |
+| `LocalServerTuning` | `localserver/LocalServerTuning.kt` | Records per reply to a web-app history pull over WiFi (150). |
 | `PeerSyncTuning` | `peersync/PeerSyncTuning.kt` | Partner link reuse window, presence timeout, pull cadence and jitter, collision backoff, pick-missing grace. |
 | `BleHardwareTuning` | `ble/BleHardwareTuning.kt` | `:ble` process: scan-silence/stall detection, connect settle delay, read/write/chunk timeouts, advertising restart and liveness. |
 | `BeaconTuning` | `beacons/BeaconTuning.kt` | Fob client timeouts and settle delays, reconnect-after-apply, fob list staleness. |

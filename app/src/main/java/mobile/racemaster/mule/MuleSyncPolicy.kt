@@ -34,6 +34,35 @@ internal suspend fun pullInPages(
     return total
 }
 
+/**
+ * Cuts a server push into requests of at most [maxRecords] records in total, so a dropped request
+ * costs one chunk rather than the whole backlog (see [MuleTuning.SERVER_PUSH_CHUNK_RECORDS]).
+ * Each device's records go out lowest line number first, and a device split across chunks appears in
+ * consecutive chunks in that order. The order matters to the server: a batch holding a device's
+ * opening NewRace record is taken as a new generation and replaces what the server holds, so that
+ * record must lead the device's first chunk, with the rest merging in after it by line number.
+ * Every record appears in exactly one chunk. Returns no chunks when there are no records.
+ */
+internal fun splitPushIntoChunks(
+    devices: Map<String, List<SyncRecord>>,
+    maxRecords: Int,
+): List<Map<String, List<SyncRecord>>> {
+    require(maxRecords > 0) { "maxRecords must be positive" }
+    val chunks = mutableListOf<MutableMap<String, MutableList<SyncRecord>>>()
+    var room = 0
+    for ((deviceName, records) in devices) {
+        for (record in records.sortedBy { it.lineNumber }) {
+            if (room == 0) {
+                chunks += linkedMapOf<String, MutableList<SyncRecord>>()
+                room = maxRecords
+            }
+            chunks.last().getOrPut(deviceName) { mutableListOf() } += record
+            room--
+        }
+    }
+    return chunks
+}
+
 /** True when [key]'s entry is still unresolved while another entry has already resolved the phone
  *  whose short id [shortDeviceId] was decoded from it — i.e. it's a stale duplicate under another
  *  address and shouldn't be dialed. False when the phone can't be identified ([shortDeviceId] null):

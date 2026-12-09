@@ -9,6 +9,7 @@ phone's records, pushes relays and acks, and exchanges progress.
 | File | Role |
 |---|---|
 | `LocalHttpServer.kt` | The Ktor server (all interfaces, port 8787) and its route table; bearer-token gated except the bridge page and ping. |
+| `LocalServerTuning.kt` | Records per history reply (150), so a weak link never has to carry an unbounded transfer. |
 | `LocalServerProfile.kt` | Wire shapes for the routes, and the port constant. |
 | `LocalServerAuth.kt` | The bearer-token check applied to the gated routes. |
 | `LocalServerRepository.kt` | Decides when the server should run (on WiFi) and starts/stops it. |
@@ -23,4 +24,4 @@ phone's records, pushes relays and acks, and exchanges progress.
 Uses `serversync`, `mule`, `progress`, `race`, `settings`, `uikit`. The service is declared in the
 manifest as `.localserver.LocalServerService`. Its bridge page is in `app/src/main/assets/bridge/`.
 
-Tests: `AnnouncedRaceRepositoryTest`.
+Tests: `AnnouncedRaceRepositoryTest`, `LocalHistoryPageTest`.

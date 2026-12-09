@@ -200,6 +200,16 @@ internal object MuleTuning {
      *  of the tick) for ever — the next visit carries on from where this one stopped. */
     const val MULE_PULL_MAX_PAGES_PER_VISIT = 20
 
+    /** Records in one HTTP request when pushing to the server. TCP resends lost packets on a live
+     *  connection, but a connection that dies mid-request does not resume: the whole request is sent
+     *  again, so on a weak mobile signal the odds of losing a transfer grow with how long it takes.
+     *  Real device files average ~156 bytes a record, so 150 is ~23 KB — seconds even on a poor link —
+     *  where an unbounded first push of a long race (~8,600 records, ~1.3 MB in the largest test race)
+     *  could fail every time. The server keeps a request whole or not at all and merges by line number,
+     *  so a chunk that landed stays landed and the next status check resumes after it. Matches
+     *  MULE_PULL_PAGE_RECORDS in size, not in cause. See [splitPushIntoChunks]. */
+    const val SERVER_PUSH_CHUNK_RECORDS = 150
+
     // See startBleWedgeWatchdogLoop's own doc. CHECK_INTERVAL is well under THRESHOLD so the
     // warning fires reasonably promptly once the threshold is actually crossed, rather than
     // adding its own extra delay on top. THRESHOLD itself is deliberately generous (minutes,
