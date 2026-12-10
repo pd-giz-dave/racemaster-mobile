@@ -6,6 +6,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import mobile.racemaster.serversync.AvailableRace
 
+/** A short fingerprint of an announced race list, "" for none: what a phone reports in its DeviceInfo
+ *  so a peer holding the same list does not send it again. Order does not matter, and `generatedAt` is
+ *  left out (it moves without the race changing). Six hex digits (24 bits of a CRC-32), because
+ *  DeviceInfo must stay inside one read (see MulePullClientTest's size check); a collision only skips
+ *  one resend, and the next change to either list differs again. */
+fun announcedRacesFingerprint(races: List<AvailableRace>): String {
+    if (races.isEmpty()) return ""
+    val text = races.map { "${it.raceLabel}\u0000${it.raceName}\u0000${it.raceDate}" }.sorted().joinToString("\u0001")
+    val crc = java.util.zip.CRC32().apply { update(text.toByteArray(Charsets.UTF_8)) }
+    return "%06x".format(crc.value and 0xFFFFFF)
+}
+
 /** Where a race announcement reached this phone from — see [RaceAnnouncement]. */
 enum class AnnouncementSource(val label: String) {
     /** The racemaster server's own race list (`GET /api/mobile/races`) — see
@@ -71,8 +83,16 @@ class AnnouncedRaceRepository(private val clock: () -> Long = System::currentTim
 
     /** Replaces the current announced list (WiFi bridge or BLE write) and logs each race as just
      *  received from [source]. */
+    private val _lastWifiAnnouncement = MutableStateFlow<List<AvailableRace>>(emptyList())
+
+    /** What the web app last announced over WiFi, kept apart from [announced] (which any source
+     *  replaces). It is what `GET /api/local/status` reports back, so the web app can skip an
+     *  announcement that says nothing new. */
+    val lastWifiAnnouncement: StateFlow<List<AvailableRace>> = _lastWifiAnnouncement.asStateFlow()
+
     fun replace(races: List<AvailableRace>, source: AnnouncementSource) {
         _announced.value = races
+        if (source == AnnouncementSource.WEB_APP_WIFI) _lastWifiAnnouncement.value = races
         recordArrivals(races, source)
     }
 

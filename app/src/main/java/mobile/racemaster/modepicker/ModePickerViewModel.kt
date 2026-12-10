@@ -99,13 +99,16 @@ class ModePickerViewModel(
     // toggle — see BtPollingStatus.bluetoothOff's own doc for why the picker needs it too, not
     // just the live mode screens.
     val btPollingStatus: StateFlow<BtPollingStatus> = combine(
-        bluetoothStateRepository.advertisingWarning,
-        bluetoothStateRepository.lastPolledAtMillis,
-        locationServicesEnabledFlow(locationStateRepository),
-        settingsRepository.bluetoothOff,
-        bluetoothStateRepository.observeEnabled(),
-        ::BtPollingStatus,
-    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BtPollingStatus())
+        combine(
+            bluetoothStateRepository.advertisingWarning,
+            bluetoothStateRepository.lastPolledAtMillis,
+            locationServicesEnabledFlow(locationStateRepository),
+            settingsRepository.bluetoothOff,
+            bluetoothStateRepository.observeEnabled(),
+        ) { warning, polled, location, off, radio -> BtPollingStatus(warning, polled, location, off, radio) },
+        bluetoothStateRepository.dataTransfers.state,
+    ) { status, transfers -> status.copy(dataTransfers = transfers) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BtPollingStatus())
 
     // Echoed on the picker regardless of whether a race is active, alongside the Mule Mode
     // button — see SettingsRepository.muleSyncEnabled's own doc for what this actually gates.

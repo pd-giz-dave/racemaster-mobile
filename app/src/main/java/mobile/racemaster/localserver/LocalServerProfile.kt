@@ -30,6 +30,10 @@ data class LocalDeviceStatus(
     // docs/progress-log.md) — what the web app pages its next delivery from, and re-reads after
     // every page to see what was actually applied. Defaulted so an older web build still decodes this.
     val progressVector: String = "",
+    // The races the web app last announced to this phone over WiFi (empty if never since this app
+    // started): the web app announces only when what it has loaded differs from this, instead of on
+    // every poll. Defaulted so an older web build still decodes this.
+    val announcedRaces: List<LocalAnnouncedRace> = emptyList(),
 )
 
 /** `POST /api/local/{raceLabel}` body — the web app pushing records it holds (e.g. typed

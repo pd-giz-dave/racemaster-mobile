@@ -1,5 +1,8 @@
 package mobile.racemaster.mule
 
+import mobile.racemaster.platformstatus.DataChannel
+import mobile.racemaster.platformstatus.DataTransfer
+import mobile.racemaster.platformstatus.DataTransferState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -57,5 +60,33 @@ class MuleTransfersTest {
         tracker.clearAll()
 
         assertEquals(emptyList<MuleTransfer>(), tracker.active.value)
+    }
+
+    @Test
+    fun theThreeRowsAreAlwaysThere_whateverIsOrIsNotRunning() {
+        val clock = { _: Long -> "12:41" }
+        val idle = transferRows(emptyList(), DataTransferState(), emptyList(), clock)
+        assertEquals(listOf("Bluetooth: idle", "Server: no transfers yet", "WiFi: no transfers yet"), idle.map { it.text })
+
+        val busy = transferRows(
+            listOf(MuleTransfer(TransferKind.PULL, "humble-ibis", 340, 1745), MuleTransfer(TransferKind.SERVER_PUSH, "race-a", 10, 300)),
+            DataTransferState(lastWifi = DataTransfer(DataChannel.WIFI, 0, 40, 30)),
+            emptyList(), clock,
+        )
+        assertEquals(3, busy.size)
+        assertEquals("Pulling from humble-ibis: 340 of 1745 records", busy[0].text)
+        assertEquals("Pushing race-a to the server: 10 of 300 records", busy[1].text)
+        assertEquals("WiFi: last 12:41 · 30 new, 10 repeated", busy[2].text)
+    }
+
+    @Test
+    fun aChannelRunningSeveralThingsStaysOneRow() {
+        val rows = transferRows(
+            listOf(MuleTransfer(TransferKind.SERVER_PUSH, "race-a", 1, 2), MuleTransfer(TransferKind.SERVER_FETCH, "race-a", 5)),
+            DataTransferState(), listOf("Web app (WiFi): sending progress…", "Web app (WiFi): sending history…"), { "12:41" },
+        )
+        assertEquals(3, rows.size)
+        assertEquals("Pushing race-a to the server: 1 of 2 records (+1 more)", rows[1].text)
+        assertEquals("Web app (WiFi): sending progress… (+1 more)", rows[2].text)
     }
 }

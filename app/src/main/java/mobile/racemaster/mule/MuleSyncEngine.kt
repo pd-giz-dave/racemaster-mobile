@@ -26,8 +26,10 @@ import mobile.racemaster.ble.BleTuning
 import mobile.racemaster.closemode.CloseModeRepository
 import mobile.racemaster.countmode.CountModeRepository
 import mobile.racemaster.entrylog.HistoryMode
+import mobile.racemaster.localserver.announcedRacesFingerprint
 import mobile.racemaster.platformstatus.BleConnectionLog
 import mobile.racemaster.platformstatus.BluetoothStateRepository
+import mobile.racemaster.platformstatus.DataChannel
 import mobile.racemaster.platformstatus.ConnectHealth
 import mobile.racemaster.progress.ProgressVector
 import mobile.racemaster.progress.ProgressRepository
@@ -526,9 +528,10 @@ class MuleSyncEngine(
                     race = raceRepository.getRace(raceId) ?: continue
                 }
                 try {
-                    progressRepository.refreshFromServer(baseUrl, token, raceId, race.label) { applied ->
+                    val fetched = progressRepository.refreshFromServer(baseUrl, token, raceId, race.label) { applied ->
                         transferTracker.set(SERVER_FETCH_SLOT, MuleTransfer(TransferKind.SERVER_FETCH, race.label, applied))
                     }
+                    bluetoothStateRepository.dataTransfers.record(DataChannel.SERVER, fetched.offered, fetched.applied)
                 } finally {
                     transferTracker.clear(SERVER_FETCH_SLOT)
                 }
@@ -748,7 +751,7 @@ class MuleSyncEngine(
         // cursor, not the peer's whole log: see confirmedLineAfterFirstSighting for why.
         mergeDeviceInfo(key, device, info, since, confirmedLineNumber = confirmedLineAfterFirstSighting(info.lastLineNumber, since))
         deliverTargetedProgressIfPending(device.requiredAdvertisement, info.deviceId, peerLabel, peerHeld(info.deviceId, info.raceLabel))
-        deliverAnnouncedRacesIfAny(device.requiredAdvertisement, peerLabel)
+        deliverAnnouncedRacesIfAny(device.requiredAdvertisement, peerLabel, info.annKey)
     }
 
     // Phase 3: if this device is holding a targeted-relay progress payload (see
@@ -825,10 +828,15 @@ class MuleSyncEngine(
      *  peer this phone connects to gets the same list, not just one specific target. A no-op
      *  when there's nothing announced yet, same "not an error, just nothing to do right now"
      *  posture every other gate in this engine already uses. Best-effort — a failed handoff
-     *  simply retries on this peer's own next reconnect, same as every other delivery here. */
-    private suspend fun deliverAnnouncedRacesIfAny(advertisement: AdvertisementDto, peerLabel: String) {
+     *  simply retries on this peer's own next reconnect, same as every other delivery here.
+     *
+     *  Only when the peer does not already hold this list: [peerKey] is the fingerprint it reported in
+     *  the DeviceInfo just read, so a peer that is up to date costs no write, and one that restarted
+     *  (reporting "") or runs an older build (also "") is sent it. */
+    private suspend fun deliverAnnouncedRacesIfAny(advertisement: AdvertisementDto, peerLabel: String, peerKey: String) {
         val races = muleRepository.announcedRaces.first()
         if (races.isEmpty()) return
+        if (announcedRacesFingerprint(races) == peerKey) return
         runCatching { muleRepository.deliverAnnouncedRaces(advertisement, races) }
             .onSuccess { Log.d(TAG, "announced races handed off to peer=$peerLabel") }
             .onFailure { Log.w(TAG, "announced races handoff failed: peer=$peerLabel", it) }
@@ -1177,7 +1185,7 @@ class MuleSyncEngine(
                 val effectiveSince = effectiveSince(freshInfo.lastLineNumber, since)
                 mergeDeviceInfo(key, device, freshInfo, effectiveSince)
                 deliverTargetedProgressIfPending(dialed, freshInfo.deviceId, peerLabel, peerHeld(freshInfo.deviceId, freshInfo.raceLabel))
-                deliverAnnouncedRacesIfAny(dialed, peerLabel)
+                deliverAnnouncedRacesIfAny(dialed, peerLabel, freshInfo.annKey)
                 val hasNewData = freshInfo.lastLineNumber - effectiveSince > 0
                 Log.d(TAG, "pull decision: key=$key deviceId=${freshInfo.deviceId} lastLineNumber=${freshInfo.lastLineNumber} since=$effectiveSince raceLikelyReset=$raceLikelyReset hasNewData=$hasNewData")
                 if (hasNewData) {
@@ -1407,9 +1415,9 @@ class MuleSyncEngine(
         // with a genuinely discovered device's deviceKey/deviceId.
         private const val SELF_DEVICE_KEY = "self"
 
-        private /** What a transfer line calls a phone whose name has not been read yet. */
-        const val UNNAMED_PEER = "a nearby phone"
-        const val SERVER_PUSH_SLOT = "server-push"
+        /** What a transfer line calls a phone whose name has not been read yet. */
+        private const val UNNAMED_PEER = "a nearby phone"
+        private const val SERVER_PUSH_SLOT = "server-push"
         private const val SERVER_FETCH_SLOT = "server-fetch"
     }
 }

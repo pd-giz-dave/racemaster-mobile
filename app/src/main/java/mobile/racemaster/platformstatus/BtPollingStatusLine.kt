@@ -59,6 +59,7 @@ fun BtPollingStatusLine(status: BtPollingStatus, modifier: Modifier = Modifier) 
         } else {
             Text("Last BT transaction: $lastPolledText", style = MaterialTheme.typography.labelMedium)
         }
+        DataTransferStatusLine(status.dataTransfers, locale)
         if (!status.locationServicesEnabled) {
             Text(
                 "Location services off — nearby devices won't be found",
@@ -88,4 +89,41 @@ fun BluetoothRadioStatusLine(status: BtPollingStatus, modifier: Modifier = Modif
             modifier = modifier,
         )
     }
+}
+
+/** The text of the data-transfer line: the latest server or WiFi transfer, e.g.
+ *  "Last WiFi transfer: 12:41 · 30 new". [repeated] is the part to colour as a warning (records that
+ *  moved although the receiver held them): the latest transfer's own repeats, else the running total
+ *  when an earlier one repeated, so a repeat is not hidden by the next clean transfer. */
+internal data class DataTransferLineText(val plain: String, val repeated: String)
+
+internal fun dataTransferLineText(state: DataTransferState, locale: java.util.Locale): DataTransferLineText {
+    val last = state.last ?: return DataTransferLineText("Last server/WiFi transfer: never", "")
+    val plain = "Last ${last.channel.label} transfer: ${formatTimeOfDay(last.atMillis, locale)} · ${describeTransfer(last)}"
+    return when {
+        last.repeated > 0 -> DataTransferLineText(plain, "")
+        state.repeatedTotal > 0 -> DataTransferLineText(plain, " · ${state.repeatedTotal} repeated earlier")
+        else -> DataTransferLineText(plain, "")
+    }
+}
+
+/** One line under "Last BT transaction": whether data is moving by server or WiFi, how much of it
+ *  was new, and (in the error colour) any that was a repeat. See [DataTransferLog]. */
+@Composable
+fun DataTransferStatusLine(state: DataTransferState, locale: java.util.Locale, modifier: Modifier = Modifier) {
+    val text = dataTransferLineText(state, locale)
+    val warn = state.last?.repeated?.let { it > 0 } == true
+    Text(
+        buildAnnotatedString {
+            if (warn) {
+                // The whole line carries the repeat, so the whole line takes the warning colour.
+                withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append(text.plain) }
+            } else {
+                append(text.plain)
+                if (text.repeated.isNotEmpty()) withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append(text.repeated) }
+            }
+        },
+        style = MaterialTheme.typography.labelMedium,
+        modifier = modifier,
+    )
 }

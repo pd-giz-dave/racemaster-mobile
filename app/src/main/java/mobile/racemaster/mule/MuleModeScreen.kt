@@ -20,6 +20,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -112,7 +116,8 @@ fun MuleModeScreen(
                     Text(text = "Device name: $deviceName", style = MaterialTheme.typography.labelMedium)
                 }
                 SyncStatusLine(uiState.unsyncedCount, uiState.lastSyncedAtMillis)
-                ConnectivityStatusText(uiState)
+                // No extra spacing inside this group: Mule Mode's status block spaces every line alike.
+                ConnectivityStatusText(uiState, lineSpacing = 0.dp)
                 // The three "is everything actually working" feedback groups: this device's own
                 // data reaching the server, a Bluetooth sink (the web app) reading from this
                 // device, and — down in NearbyDevicesSection, per row rather than aggregated here —
@@ -140,9 +145,10 @@ fun MuleModeScreen(
                 uiState.autoWarning?.let { warning ->
                     Text(warning, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 }
+                // Same Column, so the same (zero) spacing and the same font as every status line above.
+                TransfersRows(uiState)
             }
 
-            TransfersSection(uiState.transfers)
             NearbyDevicesSection(uiState, onForget = viewModel::forgetDevice)
         }
     }
@@ -162,11 +168,11 @@ fun MuleModeScreen(
 // SetupDeviceScreen's read-only status summary (see that screen's own doc for why it needs
 // the same feedback without needing the actual toggle buttons alongside it).
 @Composable
-internal fun ConnectivityStatusText(uiState: MuleModeUiState) {
+internal fun ConnectivityStatusText(uiState: MuleModeUiState, lineSpacing: Dp = 4.dp) {
     // Read via LocalConfiguration rather than Locale.getDefault() directly — see
     // formatTimeOfDay's own doc for why (Compose only recomposes on the former).
     val locale = LocalConfiguration.current.locales[0]
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(lineSpacing)) {
         if (uiState.bluetoothOff) {
             Text(
                 "Bluetooth: OFF — not visible to nearby devices",
@@ -401,22 +407,27 @@ internal fun WebAppStatusLines(uiState: MuleModeUiState) {
     }
 }
 
-/** One line and a progress bar per transfer running right now — a Bluetooth visit, a server push, a
- *  server fetch (see [TransferTracker]). Nothing at all while idle, so it only takes room when there
- *  is something to see. */
+/** Three fixed rows (Bluetooth, server, WiFi), always on screen at the same height: what is moving
+ *  on that channel now, else the last thing that moved. They used to appear only while a transfer
+ *  ran, which shoved everything below them up and down. Each row is one line in the status-line
+ *  font (long text is cut off, never wrapped), with the progress bar drawn as a thin rule along the
+ *  bottom of its own line, so a bar adds no height and the rows space exactly like the lines above. */
 @Composable
-private fun TransfersSection(transfers: List<MuleTransfer>) {
-    if (transfers.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Transferring", style = MaterialTheme.typography.titleMedium)
-        transfers.forEach { transfer ->
-            Text(transfer.describe(), style = MaterialTheme.typography.bodyMedium)
+private fun TransfersRows(uiState: MuleModeUiState) {
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    val rows = transferRows(uiState.transfers, uiState.dataTransfers, uiState.wifiActive) { formatTimeOfDay(it, locale) }
+    rows.forEach { row ->
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Text(row.text, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Only a bar with a known total. An indeterminate one animates every frame for as long as
             // it is on screen, and a Mule is nearly always mid-visit: on these phones that kept the UI
             // thread at ~65% and the render thread at ~20% for nothing, competing with the Bluetooth
-            // work. A line with no total ("Talking to X…") is just text.
-            transfer.fraction?.let { fraction ->
-                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            // work.
+            row.fraction?.let { fraction ->
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp),
+                )
             }
         }
     }

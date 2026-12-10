@@ -24,6 +24,7 @@ import mobile.racemaster.entrylog.SERVER_TARGET_ID
 import mobile.racemaster.localserver.AnnouncedRaceRepository
 import mobile.racemaster.localserver.RaceAnnouncement
 import mobile.racemaster.platformstatus.BluetoothStateRepository
+import mobile.racemaster.platformstatus.DataChannel
 import mobile.racemaster.progress.HeldProgress
 import mobile.racemaster.progress.ProgressPage
 import mobile.racemaster.progress.ProgressRepository
@@ -355,6 +356,17 @@ class MuleRepository(
         persistPeerVectors()
     }
 
+    /** What is remembered of [deviceId]'s progress across every race label held for it, the highest line
+     *  per author, or null if nothing is. For a caller that holds progress addressed to the device but
+     *  not the race label (the relay inbox). */
+    fun peerProgressVectorFor(deviceId: String): ProgressVector? {
+        peerVectorsLoaded
+        val prefix = "$deviceId|"
+        val vectors = peerProgressVectors.filterKeys { it.startsWith(prefix) }.values.map { parseVector(it) }
+        if (vectors.isEmpty()) return null
+        return vectors.flatMap { it.entries }.groupBy({ it.key }, { it.value }).mapValues { (_, lines) -> lines.max() }
+    }
+
     fun peerProgressVector(deviceId: String, raceLabel: String): String? {
         peerVectorsLoaded
         return peerProgressVectors["$deviceId|$raceLabel"]
@@ -547,6 +559,9 @@ class MuleRepository(
         // Pulled straight from the source device itself (not relayed via another mule) — its
         // current history is the truth, so the generation ordering below never refuses it.
         direct: Boolean,
+        // Told how many of [records] were stored as new (the rest were already held), for callers
+        // that report what a transfer added. The returned count stays "records received".
+        onInserted: (Int) -> Unit = {},
     ): Int {
         if (records.isEmpty()) return 0
         // A "NewRace" marker anywhere in this freshly-pulled batch (see HistoryAction.NEW_RACE's
@@ -591,7 +606,7 @@ class MuleRepository(
             for (oldLabel in relabeledSourceLabels(candidates, newRace, json)) pulledRecordDao.deleteForSource(oldLabel, sourceDeviceId)
         }
         val now = System.currentTimeMillis()
-        pulledRecordDao.insertAll(
+        val inserted = pulledRecordDao.insertAll(
             records.map { record ->
                 PulledRecordEntity(
                     sourceDeviceId = sourceDeviceId,
@@ -603,6 +618,7 @@ class MuleRepository(
                 )
             },
         )
+        onInserted(inserted.count { it != -1L })
         return records.size
     }
 
@@ -616,13 +632,19 @@ class MuleRepository(
      *  tweak" plan for why nothing further needs to change for that half. `direct = true`: this
      *  came straight from the pushing party (the web app) itself, never relayed through another
      *  mule, so generation ordering never has reason to refuse it. */
-    suspend fun storeRecordsFromLocalPush(raceLabel: String, deviceName: String, records: List<SyncRecord>): Int =
+    suspend fun storeRecordsFromLocalPush(
+        raceLabel: String,
+        deviceName: String,
+        records: List<SyncRecord>,
+        onInserted: (Int) -> Unit = {},
+    ): Int =
         storePulledRecords(
             sourceRaceLabel = raceLabel,
             sourceDeviceId = LOCAL_PUSH_SOURCE_DEVICE_ID,
             sourceDeviceName = deviceName,
             records = records,
             direct = true,
+            onInserted = onInserted,
         )
 
     suspend fun login(baseUrl: String, username: String, password: String) {
@@ -977,7 +999,10 @@ class MuleRepository(
                         syncClient.pushRecords(baseUrl, token, raceLabel, toSend, authoritative)
                     }
                     added += response.added
-                    sentRecords += toSend.values.sumOf { it.size }
+                    val chunkRecords = toSend.values.sumOf { it.size }
+                    sentRecords += chunkRecords
+                    // What the server kept as new against what was sent: the rest was already there.
+                    bluetoothStateRepository.dataTransfers.record(DataChannel.SERVER, chunkRecords, response.added)
                     onChunk(raceLabel, sentRecords, dueRecords)
                     // A relayed copy the server refused as older than (or deleted since) what it
                     // holds — the source device deleted or recreated that race after this mule pulled

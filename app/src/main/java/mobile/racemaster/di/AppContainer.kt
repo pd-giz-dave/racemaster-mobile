@@ -193,7 +193,7 @@ class DefaultAppContainer(context: Context) : AppContainer {
     override val localServerRepository: LocalServerRepository by lazy {
         LocalServerRepository(
             context, settingsRepository, raceRepository, muleRepository, progressRepository, announcedRaceRepository,
-            wifiWebAppStatusRepository,
+            wifiWebAppStatusRepository, bluetoothStateRepository.dataTransfers,
         )
     }
 }

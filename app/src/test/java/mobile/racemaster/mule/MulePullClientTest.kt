@@ -195,7 +195,10 @@ class MulePullClientTest {
             deviceName = "d".repeat(64),
             relayCount = Int.MAX_VALUE,
             relayManifestVersion = Int.MAX_VALUE,
-            pollIntervalMs = Long.MAX_VALUE,
+            // PeripheralSyncService never sets this, so what it sends is always the constant; Long.MAX
+            // here spent 15 bytes of the budget on a value that cannot occur.
+            pollIntervalMs = MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS,
+            annKey = "ffffff",
             // the most authors ProgressTuning.MAX_REPORTED_AUTHORS lets it report, at the longest line numbers
             progressVector = reportedVectorText((1..ProgressTuning.MAX_REPORTED_AUTHORS + 3).associate { "aaaa000$it" to Long.MAX_VALUE - it }),
         )

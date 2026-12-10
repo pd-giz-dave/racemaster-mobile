@@ -125,6 +125,7 @@ The phone never authors; it stores, folds, reports its cursor and pages the logs
   the Races page) reads the view. A stored label that differs from the one a page arrives under means
   the race was adopted into a new identity: the old logs are dropped, not mixed.
 * **Cursor**: `DeviceInfo.progressVector` over Bluetooth and `progressVector` in the WiFi `/status`.
+* **Announcement**: the WiFi `/status` also reports `announcedRaces`, what the web app last announced to this phone; the web app announces only when what it has loaded differs from that.
   At most `ProgressTuning.MAX_REPORTED_AUTHORS` authors, in sorted order (see there), so DeviceInfo
   stays inside one read.
 * **Receiving** (all transports go through `ProgressRepository.receivePages`): Bluetooth write

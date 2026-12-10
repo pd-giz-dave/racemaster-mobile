@@ -41,6 +41,7 @@ import mobile.racemaster.ble.BleTuning
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.localserver.AnnouncementSource
+import mobile.racemaster.localserver.announcedRacesFingerprint
 import mobile.racemaster.platformstatus.BluetoothStateRepository
 import mobile.racemaster.race.RaceEntity
 import mobile.racemaster.race.isRaceStale
@@ -198,8 +199,15 @@ class PeripheralSyncService : Service() {
 
     // See DeviceInfo.relayManifestVersion's own doc — bumped only in observeRelayManifest()
     // below, and only when the manifest genuinely changed, never on every emission.
+    //
+    // Starts from the clock, not 0: a puller keeps its cached copy of the manifest keyed on this value
+    // (the web app's cachedRelayEntries) for as long as its page stays open. A counter that restarted at
+    // 0 when this service did could land on the very value that puller cached from the previous run,
+    // while the manifest had since changed, and it would go on serving the old one. Only equality is
+    // ever compared, so any distinct starting point does; seconds keep a restart within the same
+    // second the only way to collide, and stay inside an Int until 2038.
     @Volatile
-    private var relayManifestVersion: Int = 0
+    private var relayManifestVersion: Int = (System.currentTimeMillis() / 1000).toInt()
 
     // This device's own races awaiting a deletion tombstone's acknowledgement (see
     // RaceRepository.requestDeleteRace). Only the ACTIVE race is served as this device's own race,
@@ -1037,6 +1045,7 @@ class PeripheralSyncService : Service() {
                 progressVector = container.progressRepository.vectorTextFor(servingState.raceId),
                 lastCountStatusLineNumber = cachedLastCountStatusLineNumber,
                 peerPickedShortDeviceId = container.peerSyncEngine.ownPickedPeerId ?: 0,
+                annKey = announcedRacesFingerprint(container.announcedRaceRepository.announced.value),
             )
             json.encodeToString(info).toByteArray(Charsets.UTF_8).also { fresh ->
                 deviceInfoSnapshots[address] = fresh

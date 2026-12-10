@@ -25,6 +25,9 @@ import mobile.racemaster.mule.RelayManifestEntry
 import mobile.racemaster.mule.SyncRecord
 import mobile.racemaster.mule.toSyncRecord
 import mobile.racemaster.progress.ProgressRepository
+import mobile.racemaster.progress.pagesNotYetHeld
+import mobile.racemaster.platformstatus.DataTransferLog
+import mobile.racemaster.platformstatus.DataChannel
 import mobile.racemaster.race.RaceEntity
 import mobile.racemaster.race.RaceRepository
 import mobile.racemaster.serversync.AvailableRace
@@ -90,8 +93,49 @@ class LocalHttpServer(
     private val settingsRepository: SettingsRepository,
     private val announcedRaceRepository: AnnouncedRaceRepository,
     private val wifiWebAppStatusRepository: WifiWebAppStatusRepository,
+    private val dataTransfers: DataTransferLog,
 ) {
     private var server: EmbeddedServer<*, *>? = null
+
+    // The highest line number already served to the web app, per origin and race: a history reply
+    // reaching at or below it is a repeat, which the web app's own cursor should have prevented (see
+    // [DataTransferLog]). Memory only, so the first reply after a restart is never called a repeat.
+    private val servedHigh = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    // The web app asking for history past [since] is itself proof it already holds everything up to
+    // and including [since] (the same inclusive line the query's "lineNumber > since" already treats
+    // as possessed), even if the ack for those lines never arrived: a dropped ack, or rows re-created
+    // after a wipe, leave the phone calling lines unsynced that the web app long has. Marks them
+    // confirmed, so the phone heals itself on the web app's next poll with nothing extra sent. Only
+    // the web app makes these requests (they are bearer-gated, unlike a phone's Bluetooth pull), so
+    // this is the WiFi twin of PeripheralSyncService.backfillSinkAck. Own race first, relayed second.
+    private suspend fun backfillOwnRaceAck(raceId: Long, raceLabel: String, since: Long) {
+        if (since <= 0) return
+        val lineNumbers = raceRepository.unsyncedLineNumbersUpTo(raceId, since)
+        if (lineNumbers.isEmpty()) return
+        raceRepository.markHistorySyncedByLineNumber(raceId, lineNumbers)
+        raceRepository.recordLineSyncs(
+            raceId, lineNumbers, targetId = WEB_APP_WIFI_TARGET_ID, targetName = WEB_APP_WIFI_TARGET_NAME, isSink = true,
+        )
+        Log.i(TAG, "healed: ${lineNumbers.size} own line(s) of \"$raceLabel\" up to $since were unconfirmed but the web app holds them")
+    }
+
+    private suspend fun backfillRelayAck(sourceDeviceId: String, sourceRaceLabel: String, since: Long) {
+        if (since <= 0) return
+        val lineNumbers = muleRepository.unsyncedPulledLineNumbersUpTo(sourceDeviceId, sourceRaceLabel, since)
+        if (lineNumbers.isEmpty()) return
+        muleRepository.markRelayedRecordsSynced(sourceDeviceId, sourceRaceLabel, lineNumbers, WEB_APP_WIFI_TARGET_NAME)
+        Log.i(TAG, "healed: ${lineNumbers.size} relayed line(s) of \"$sourceRaceLabel\" up to $since were unconfirmed but the web app holds them")
+    }
+
+    // Counts [lineNumbers] of a history reply against what was served before on [key], then moves the mark.
+    private fun recordServed(key: String, lineNumbers: List<Long>) {
+        if (lineNumbers.isEmpty()) return
+        val before = servedHigh[key] ?: 0L
+        val fresh = if (before == 0L) lineNumbers.size else lineNumbers.count { it > before }
+        servedHigh.merge(key, lineNumbers.max(), ::maxOf)
+        dataTransfers.record(DataChannel.WIFI, lineNumbers.size, fresh)
+    }
 
     // Same "active race" resolution PeripheralSyncService's own servingState tracks — see
     // SettingsRepository.activeRaceId's own doc. Re-read on every request rather than cached,
@@ -137,6 +181,8 @@ class LocalHttpServer(
                                 ?.let { progressRepository.heldFor(it.id, it.label) }
                                 ?.let { progressRepository.vectorTextFor(it.raceId) }
                                 .orEmpty(),
+                            announcedRaces = announcedRaceRepository.lastWifiAnnouncement.value
+                                .map { LocalAnnouncedRace(it.raceLabel, it.raceName, it.raceDate) },
                         ),
                     )
                 }
@@ -154,10 +200,14 @@ class LocalHttpServer(
                     // Lowest lines first (the query is ORDER BY lineNumber), at most one page — see
                     // LocalServerTuning.HISTORY_PAGE_RECORDS. The web app resumes from the highest
                     // line it got, so the rest arrives on its next poll.
-                    val rows = raceRepository.getHistorySinceLineNumber(race.id, since)
-                    val records = rows.take(LocalServerTuning.HISTORY_PAGE_RECORDS)
-                        .map { it.toSyncRecord(race.timeModeStartedAtMillis) }
-                    call.respond(LocalSyncPullResponse(records, more = rows.size > LocalServerTuning.HISTORY_PAGE_RECORDS))
+                    dataTransfers.whileActive("Web app (WiFi): reading history") {
+                        backfillOwnRaceAck(race.id, raceLabel, since)
+                        val rows = raceRepository.getHistorySinceLineNumber(race.id, since)
+                        val records = rows.take(LocalServerTuning.HISTORY_PAGE_RECORDS)
+                            .map { it.toSyncRecord(race.timeModeStartedAtMillis) }
+                        recordServed("own|$raceLabel", records.map { it.lineNumber })
+                        call.respond(LocalSyncPullResponse(records, more = rows.size > LocalServerTuning.HISTORY_PAGE_RECORDS))
+                    }
                 }
 
                 get("/api/local/relay/manifest") {
@@ -178,12 +228,15 @@ class LocalHttpServer(
                     val sourceDeviceId = call.request.queryParameters["sourceDeviceId"].orEmpty()
                     val sourceRaceLabel = call.request.queryParameters["sourceRaceLabel"].orEmpty()
                     val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
-                    call.respond(
-                        historyPage(
+                    dataTransfers.whileActive("Web app (WiFi): reading relayed history") {
+                        backfillRelayAck(sourceDeviceId, sourceRaceLabel, since)
+                        val page = historyPage(
                             muleRepository.relayedRecordsSince(sourceDeviceId, sourceRaceLabel, since),
                             LocalServerTuning.HISTORY_PAGE_RECORDS,
-                        ),
-                    )
+                        )
+                        recordServed("relay|$sourceDeviceId|$sourceRaceLabel", page.records.map { it.lineNumber })
+                        call.respond(page)
+                    }
                 }
 
                 post("/api/local/relay/ack") {
@@ -213,8 +266,12 @@ class LocalHttpServer(
                     wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val body = call.receive<LocalSyncPushRequest>()
-                    val added = muleRepository.storeRecordsFromLocalPush(raceLabel, body.deviceName, body.records)
-                    call.respond(LocalSyncPushResponse(added))
+                    dataTransfers.whileActive("Web app (WiFi): receiving ${body.records.size} records") {
+                        var stored = 0
+                        val added = muleRepository.storeRecordsFromLocalPush(raceLabel, body.deviceName, body.records) { stored = it }
+                        dataTransfers.record(DataChannel.WIFI, body.records.size, stored)
+                        call.respond(LocalSyncPushResponse(added))
+                    }
                 }
 
                 post("/api/local/{raceLabel}/ack") {
@@ -224,6 +281,9 @@ class LocalHttpServer(
                     val body = call.receive<LocalAckRequest>()
                     val race = raceRepository.getRaceByLabel(raceLabel)
                     if (race != null && body.lineNumbers.isNotEmpty()) {
+                        // As the Bluetooth ack does: without this the line's own "synced" mark was never
+                        // set, so the phone's unsynced count never cleared for what the web app took.
+                        raceRepository.markHistorySyncedByLineNumber(race.id, body.lineNumbers)
                         raceRepository.recordLineSyncs(
                             race.id, body.lineNumbers,
                             targetId = WEB_APP_WIFI_TARGET_ID, targetName = WEB_APP_WIFI_TARGET_NAME, isSink = true,
@@ -241,8 +301,16 @@ class LocalHttpServer(
                         call.respond(HttpStatusCode.BadRequest, LocalErrorResponse("Relay progress needs a targetDeviceId"))
                         return@post
                     }
-                    progressRepository.cacheTargetedProgress(targetDeviceId, payload)
-                    call.respond(HttpStatusCode.OK)
+                    val offered = payload.pages.sumOf { it.records.size }
+                    dataTransfers.whileActive("Web app (WiFi): receiving $offered progress records to relay") {
+                        // New = beyond what this Mule last knew the target to hold; the rest is a repeat
+                        // the web app should have left out (it pages from the manifest's vector).
+                        val known = muleRepository.peerProgressVectorFor(targetDeviceId)
+                        val fresh = if (known == null) offered else pagesNotYetHeld(payload.pages, known).sumOf { it.records.size }
+                        progressRepository.cacheTargetedProgress(targetDeviceId, payload)
+                        dataTransfers.record(DataChannel.WIFI, offered, fresh)
+                        call.respond(HttpStatusCode.OK)
+                    }
                 }
 
                 post("/api/local/{raceLabel}/progress") {
@@ -251,10 +319,14 @@ class LocalHttpServer(
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val body = call.receive<LocalProgressRequest>()
                     val race = raceRepository.getRaceByLabel(raceLabel)
-                    if (race != null) {
-                        progressRepository.receivePages(race.id, raceLabel, body.payload.pages)
+                    val offered = body.payload.pages.sumOf { it.records.size }
+                    dataTransfers.whileActive("Web app (WiFi): receiving $offered progress records") {
+                        if (race != null) {
+                            val outcome = progressRepository.receivePages(race.id, raceLabel, body.payload.pages)
+                            dataTransfers.record(DataChannel.WIFI, offered, outcome.applied)
+                        }
+                        call.respond(HttpStatusCode.OK)
                     }
-                    call.respond(HttpStatusCode.OK)
                 }
             }
         }

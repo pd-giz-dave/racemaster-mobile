@@ -34,7 +34,7 @@ screen it is on.
 | `DiscoveredDevice.kt` | One scanned peer as the engine tracks it. |
 | `MuleFailureMessages.kt` | The operator-facing text for connect, subprocess and push failures. |
 | `MuleRepository.kt` | Orchestration over the pull client, the local database and the server client. |
-| `MuleTransfers.kt` | `TransferTracker`: what is transferring right now (a Bluetooth visit's pull / progress send, the server push, the server fetch), one slot each, shown as lines with progress bars on the Mule screen. |
+| `MuleTransfers.kt` | `TransferTracker`: what is transferring right now (a Bluetooth visit's pull / progress send, the server push, the server fetch), one slot each; `transferRows` turns that, the server/WiFi transfer log and the WiFi requests in flight into the three fixed Bluetooth / server / WiFi rows on the Mule screen (always present, so nothing around them moves). |
 | `ResilientScanCollect.kt` | Collect-with-retry helper for the shared scan. |
 
 **Data and UI**

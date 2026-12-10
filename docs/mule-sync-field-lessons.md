@@ -95,3 +95,34 @@ pulled directly were deleted. Rows not yet pushed to a server are lost if the or
 **Code.** A relay pull always continues from the cursor (`relaySince` in `MuleSyncEngine`); only a direct read
 resets. A reset race reached only through a relay is picked up once the relay's copy passes the cursor or the
 origin is next read directly.
+
+## A confirmation that never arrived must not stay owed
+
+**Seen.** zingy-brook reported 2,578 "unsynced" records although the web app held nearly all of them: 2,550 of
+mighty-bunting's lines (7051–9600) sat unconfirmed because the web app's cursor for that origin was already past
+them, so it never asked for them again, and an ack that never arrives is never re-sent.
+
+**Why.** Rows re-created after a wipe come back unconfirmed, and a dropped ack leaves its lines owed. Only a
+confirmation clears them, and the web app only confirms the lines it newly pulls.
+
+**Code.** The web app's `since` on `GET /api/local/{race}/history` and `/relay/history` is proof it holds everything
+up to that line (the same reasoning as `PeripheralSyncService.backfillSinkAck` over Bluetooth), so the phone marks
+those rows confirmed on that request (`LocalHttpServer.backfillOwnRaceAck` / `backfillRelayAck`). Nothing extra is
+sent, and it heals on the web app's next poll. The WiFi ack of the phone's own lines also sets each line's synced
+mark now, as the Bluetooth ack always did.
+
+## State that restarts must not make wrong
+
+**Announced races.** The web app's race list a phone relays over Bluetooth was written to every peer on every visit.
+Each phone now reports a fingerprint of the list it holds in its DeviceInfo (`annKey`, kept short for the single-read size limit), and a peer sends
+only when that differs from its own. A phone that restarted reports "" (it holds nothing) and is sent the list again;
+an older build also reports "", so it is sent it as before. The list itself stays in memory only, deliberately: the web
+app re-announces within a poll, and a saved list could name a race nobody announced this session.
+
+**Manifest version.** `relayManifestVersion` restarted at 0 with the service, and the web app keeps its cached relay
+manifest keyed on that value for as long as its page is open. A restart could therefore land on the value it had
+cached, with different contents, and the web app would carry on using the old manifest. It now starts from the clock.
+
+**What was already safe.** The relay manifest is read from the saved pulled records, the targeted-progress inbox
+and each peer's last-known progress vector are saved, and the web app's cursors live in the browser. None of them
+depend on a service having stayed up.

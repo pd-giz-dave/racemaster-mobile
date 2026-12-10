@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import mobile.racemaster.mule.MuleRepository
+import mobile.racemaster.platformstatus.DataTransferLog
 import mobile.racemaster.progress.ProgressRepository
 import mobile.racemaster.race.RaceRepository
 import mobile.racemaster.settings.SettingsRepository
@@ -38,11 +39,12 @@ class LocalServerRepository(
     progressRepository: ProgressRepository,
     announcedRaceRepository: AnnouncedRaceRepository,
     wifiWebAppStatusRepository: WifiWebAppStatusRepository,
+    dataTransfers: DataTransferLog,
 ) {
     private val appContext = context.applicationContext
     private val server = LocalHttpServer(
         appContext, raceRepository, muleRepository, progressRepository, settingsRepository, announcedRaceRepository,
-        wifiWebAppStatusRepository,
+        wifiWebAppStatusRepository, dataTransfers,
     )
     private val nsdAdvertiser = NsdAdvertiser(appContext)
     private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

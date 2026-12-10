@@ -188,6 +188,9 @@ class ProgressRepository(
      *  nothing more is pending. Swallows any failure (unreachable server, etc.) the same best-effort
      *  way [MuleRepository]'s own server-facing calls do — what was applied so far stays applied, and
      *  the next poll carries on from there. */
+    /** What a server fetch moved: records the replies carried, and how many of them were new here. */
+    data class FetchSummary(val offered: Int, val applied: Int)
+
     suspend fun refreshFromServer(
         baseUrl: String,
         token: String,
@@ -196,17 +199,21 @@ class ProgressRepository(
         // Told the records applied so far, but only once a reply says there is more to come — a
         // one-page refresh is not worth a transfer line of its own.
         onFetching: (appliedSoFar: Int) -> Unit = {},
-    ) {
+    ): FetchSummary {
         var applied = 0
+        var offered = 0
         repeat(ProgressTuning.SERVER_FETCH_MAX_ROUNDS) {
             val since = heldFor(raceId, raceLabel)?.let { encodeVector(it.vector) }.orEmpty()
-            val response = runCatching { syncClient.getProgressPages(baseUrl, token, raceLabel, since) }.getOrNull() ?: return
-            if (response.pages.isEmpty()) return
+            val response = runCatching { syncClient.getProgressPages(baseUrl, token, raceLabel, since) }.getOrNull()
+                ?: return FetchSummary(offered, applied)
+            if (response.pages.isEmpty()) return FetchSummary(offered, applied)
             val outcome = receivePages(raceId, raceLabel, response.pages)
+            offered += response.pages.sumOf { it.records.size }
             applied += outcome.applied
-            if (!response.more || outcome.applied == 0) return
+            if (!response.more || outcome.applied == 0) return FetchSummary(offered, applied)
             onFetching(applied)
         }
+        return FetchSummary(offered, applied)
     }
 
     private suspend fun readLogs(raceId: Long): ProgressLogs =

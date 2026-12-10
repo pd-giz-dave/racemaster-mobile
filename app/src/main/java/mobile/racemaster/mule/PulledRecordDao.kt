@@ -50,7 +50,7 @@ interface PulledRecordDao {
     // re-pulling the same record from a phone (e.g. after a dropped connection retry) a no-op
     // rather than a duplicate row.
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertAll(records: List<PulledRecordEntity>)
+    suspend fun insertAll(records: List<PulledRecordEntity>): List<Long>
 
     // Once pulled, a record sticks around until either synced-and-forgotten-about or
     // explicitly deleted via deleteForSource (see that query's own doc) — so this is a genuine

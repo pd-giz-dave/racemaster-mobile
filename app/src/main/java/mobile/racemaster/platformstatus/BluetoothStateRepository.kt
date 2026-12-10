@@ -97,6 +97,10 @@ data class BtPollingStatus(
     val locationServicesEnabled: Boolean = true,
     val bluetoothOff: Boolean = false,
     val radioEnabled: Boolean = true,
+    // Server and WiFi transfers, shown on the line below "Last BT transaction" so the three kinds
+    // of traffic read together (see [DataTransferLog]). Rides on this object because it is already
+    // what every mode screen's status block is fed from.
+    val dataTransfers: DataTransferState = DataTransferState(),
 )
 
 /** Whether the device's Bluetooth radio is currently on — checked before starting a Kable
@@ -104,6 +108,10 @@ data class BtPollingStatus(
  *  instead of just failing, and Kable's own reconnection handling doesn't cover "the radio
  *  itself is off" the same way it covers a dropped peripheral connection. */
 class BluetoothStateRepository(private val context: Context) {
+    /** Server and WiFi transfers, held here because this is the shared status hub every screen's
+     *  status block already reads from; nothing about it is Bluetooth. */
+    val dataTransfers = DataTransferLog()
+
     fun isEnabled(): Boolean {
         val manager = context.getSystemService(BluetoothManager::class.java) ?: return false
         return manager.adapter?.isEnabled == true

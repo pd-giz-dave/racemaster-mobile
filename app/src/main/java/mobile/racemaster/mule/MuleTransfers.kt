@@ -3,6 +3,9 @@ package mobile.racemaster.mule
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import mobile.racemaster.platformstatus.DataTransfer
+import mobile.racemaster.platformstatus.DataTransferState
+import mobile.racemaster.platformstatus.describeTransfer
 
 /** What a Mule-mode transfer is doing, for the line the Mule screen shows while it runs. */
 enum class TransferKind {
@@ -81,4 +84,36 @@ class TransferTracker {
         slots = emptyMap()
         _active.value = emptyList()
     }
+}
+
+/** One of the three fixed rows on the Mule screen. The rows are always there, so a transfer starting
+ *  or ending changes a row's text, never the layout around it. [fraction] is null when there is no
+ *  known total (the bar's space is still kept). */
+data class TransferRow(val text: String, val fraction: Float?)
+
+/** The Bluetooth, server and WiFi rows. Each shows what is moving on that channel now, or else the
+ *  last thing that moved (so it is never blank), or that nothing has. A channel running several
+ *  things at once shows the first and a count of the others, so the row stays one line. */
+fun transferRows(
+    live: List<MuleTransfer>,
+    state: DataTransferState,
+    wifiActive: List<String>,
+    timeOfDay: (Long) -> String,
+): List<TransferRow> {
+    fun lastText(channel: String, transfer: DataTransfer?) =
+        if (transfer == null) "$channel: no transfers yet" else "$channel: last ${timeOfDay(transfer.atMillis)} · ${describeTransfer(transfer)}"
+
+    fun List<MuleTransfer>.row(idle: String): TransferRow {
+        val first = firstOrNull() ?: return TransferRow(idle, null)
+        val more = if (size > 1) " (+${size - 1} more)" else ""
+        return TransferRow(first.describe() + more, first.fraction)
+    }
+
+    val server = setOf(TransferKind.SERVER_PUSH, TransferKind.SERVER_FETCH)
+    val bluetooth = live.filter { it.kind !in server }.row("Bluetooth: idle")
+    val serverRow = live.filter { it.kind in server }.row(lastText("Server", state.lastServer))
+    val wifiRow = wifiActive.firstOrNull()
+        ?.let { TransferRow(it + if (wifiActive.size > 1) " (+${wifiActive.size - 1} more)" else "", null) }
+        ?: TransferRow(lastText("WiFi", state.lastWifi), null)
+    return listOf(bluetooth, serverRow, wifiRow)
 }

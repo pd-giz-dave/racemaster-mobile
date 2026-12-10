@@ -97,6 +97,11 @@ data class DeviceInfo(
     // so an old-build responder predating this field still deserializes fine for a newer
     // requester, which then just never resolves a confirmed pairing against it.
     val peerPickedShortDeviceId: Long = 0,
+    // Fingerprint (announcedRacesFingerprint) of the race list this device currently holds from the web
+    // app, "" if none. A peer about to hand it the announced races compares against its own and sends
+    // only when they differ, so a restarted phone (empty here) is told again and one that is up to date
+    // is not. Defaulted so an old-build peer reads as "" and is sent the list as before.
+    val annKey: String = "",
 )
 
 /** Written to [MuleGattProfile.CONTROL_CHARACTERISTIC_UUID] to request either a delta stream of

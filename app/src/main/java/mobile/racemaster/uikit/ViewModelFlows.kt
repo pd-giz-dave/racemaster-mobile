@@ -39,13 +39,16 @@ fun ViewModel.btPollingStatusFlow(
     settingsRepository: SettingsRepository,
 ): StateFlow<BtPollingStatus> =
     combine(
-        bluetoothStateRepository.advertisingWarning,
-        bluetoothStateRepository.lastPolledAtMillis,
-        locationServicesEnabledFlow(locationStateRepository),
-        settingsRepository.bluetoothOff,
-        bluetoothStateRepository.observeEnabled(),
-        ::BtPollingStatus,
-    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BtPollingStatus())
+        combine(
+            bluetoothStateRepository.advertisingWarning,
+            bluetoothStateRepository.lastPolledAtMillis,
+            locationServicesEnabledFlow(locationStateRepository),
+            settingsRepository.bluetoothOff,
+            bluetoothStateRepository.observeEnabled(),
+        ) { warning, polled, location, off, radio -> BtPollingStatus(warning, polled, location, off, radio) },
+        bluetoothStateRepository.dataTransfers.state,
+    ) { status, transfers -> status.copy(dataTransfers = transfers) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BtPollingStatus())
 
 // LocationManager has no built-in reactive "is it on" Flow the way BluetoothStateRepository's
 // own advertisingWarning/lastPolledAtMillis are genuine StateFlows — this toggle lives entirely

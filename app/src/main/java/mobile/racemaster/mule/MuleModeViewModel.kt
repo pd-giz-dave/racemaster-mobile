@@ -19,6 +19,7 @@ import mobile.racemaster.bibsmode.BibSpeakerStatus
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.localserver.WifiWebAppStatusRepository
 import mobile.racemaster.platformstatus.BluetoothStateRepository
+import mobile.racemaster.platformstatus.DataTransferState
 import mobile.racemaster.platformstatus.ConnectHealth
 import mobile.racemaster.race.RaceRepository
 import mobile.racemaster.serverstatus.ServerStatus
@@ -43,6 +44,8 @@ data class MuleModeUiState(
     val isBusy: Boolean = false,
     // Transfers running right now (Bluetooth visits, server push/fetch) — see TransferTracker.
     val transfers: List<MuleTransfer> = emptyList(),
+    val dataTransfers: DataTransferState = DataTransferState(),
+    val wifiActive: List<String> = emptyList(),
     val autoSyncStopped: Boolean = false,
     val autoSyncArmed: Boolean = false,
     val bluetoothOff: Boolean = false,
@@ -228,6 +231,8 @@ class MuleModeViewModel(
         wifiWebAppStatusRepository.lastSeenAtMillis,
         wifiWebAppStatusRepository.lastPushedAtMillis,
         muleSyncEngine.transfers,
+        bluetoothStateRepository.dataTransfers.state,
+        bluetoothStateRepository.dataTransfers.active,
     ) { values ->
         val isLoggedIn = values[3] as Boolean
         val autoSyncStopped = values[7] as Boolean
@@ -282,6 +287,8 @@ class MuleModeViewModel(
             bluetoothWarning = values[8] as String?,
             isBusy = values[6] as Boolean,
             transfers = values[29] as List<MuleTransfer>,
+            dataTransfers = values[30] as DataTransferState,
+            wifiActive = values[31] as List<String>,
             autoSyncStopped = autoSyncStopped,
             // Armed once logged in, auto-sync hasn't been explicitly stopped, and server sync
             // hasn't been explicitly turned off — no longer gated on any particular device
