@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
-import mobile.racemaster.mule.ProgressEntry
+import kotlinx.serialization.json.JsonPrimitive
 import mobile.racemaster.mule.ProgressPayload
 import mobile.racemaster.serversync.MuleSyncClient
 import org.junit.Assert.assertEquals
@@ -18,6 +18,7 @@ import org.junit.Test
 // enough to exercise ProgressRepository's own write-through/read logic without one.
 private class FakeProgressDao : ProgressDao {
     private val rows = MutableStateFlow<Map<Long, ProgressEntity>>(emptyMap())
+    val logs = mutableMapOf<Pair<Long, String>, ProgressLogEntity>()
 
     override suspend fun upsert(entity: ProgressEntity) {
         rows.value = rows.value + (entity.raceId to entity)
@@ -31,6 +32,16 @@ private class FakeProgressDao : ProgressDao {
 
     override suspend fun deleteByRaceId(raceId: Long) {
         rows.value = rows.value - raceId
+    }
+
+    override suspend fun getLogs(raceId: Long): List<ProgressLogEntity> = logs.filterKeys { it.first == raceId }.values.toList()
+
+    override suspend fun upsertLogs(entities: List<ProgressLogEntity>) {
+        for (e in entities) logs[e.raceId to e.author] = e
+    }
+
+    override suspend fun deleteLogs(raceId: Long) {
+        logs.keys.removeAll { it.first == raceId }
     }
 }
 
@@ -49,99 +60,226 @@ private class FakeTargetedProgressDao : TargetedProgressDao {
     }
 }
 
+private const val A = "aaaa0001"
+private const val B = "bbbb0002"
+
+private fun str(s: String) = JsonPrimitive(s)
+
+private fun rec(line: Long, stamp: Long, bib: Int, vararg set: Pair<String, JsonPrimitive>) =
+    ProgressRecord(line, stamp, bib, set = set.toMap())
+
+private fun header(line: Long = 1) = rec(
+    line, 1000 + line, PROGRESS_HEADER_BIB,
+    "raceName" to str("Test Race"), "raceDate" to str("23/08/2026"), "course" to str("Seniors"), "timingMethod" to str("Beacons"),
+)
+
+/** A page of author [author]'s lines [from]+1.. : the header, then runners with the given bibs. */
+private fun pageOf(author: String = A, from: Long = 0, vararg bibs: Int, beacons: Map<Int, Int> = emptyMap()): ProgressPage {
+    val records = mutableListOf<ProgressRecord>()
+    var line = from
+    if (from == 0L) records += header(++line)
+    for (bib in bibs) {
+        line++
+        records += if (bib in beacons) rec(line, 1000 + line, bib, "name" to str("Runner $bib"), "beaconNumber" to JsonPrimitive(beacons.getValue(bib)))
+        else rec(line, 1000 + line, bib, "name" to str("Runner $bib"))
+    }
+    return ProgressPage(author, from, line, records)
+}
+
 // refreshFromServer's own network leg (constructing a live MuleSyncClient call) is deliberately
-// not exercised here — same reasoning as before this class also covered persistence: no
-// MuleSyncClientTest.kt exists in this codebase either. storeFromBle already shares
-// refreshFromServer's own store() write-through, so this is exact coverage of that shared path.
+// not exercised here — no MuleSyncClientTest.kt exists in this codebase either. receivePages is
+// what every transport funnels through, so this is exact coverage of the shared path.
 class ProgressRepositoryTest {
     private val dao = FakeProgressDao()
     private val targetedDao = FakeTargetedProgressDao()
     private val repository = ProgressRepository(MuleSyncClient(), dao, targetedDao)
 
-    private fun payload(generatedAt: String = "2026-08-23T10:00:00.000Z") = ProgressPayload(
-        raceName = "Test Race", raceDate = "23/08/2026", generatedAt = generatedAt,
-        entries = listOf(ProgressEntry(bibNumber = 1, name = "Dave", course = "Seniors")),
-    )
-
     @Test
-    fun storeFromBleThenGeneratedAtForTheSameRaceIdReturnsIt() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
+    fun receivedPagesGiveTheCursorForThatRaceOnly() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1, 2))))
 
-        assertEquals("2026-08-23T10:00:00.000Z", repository.generatedAtFor(1L))
+        assertEquals("$A.3", repository.vectorTextFor(1L))
+        assertEquals("", repository.vectorTextFor(2L))
+        assertEquals("", repository.vectorTextFor(null))
     }
 
     @Test
-    fun generatedAtForADifferentRaceIdReturnsNull() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
-
-        assertNull(repository.generatedAtFor(2L))
+    fun nothingStoredMeansAnEmptyCursor() {
+        assertEquals("", repository.vectorTextFor(1L))
     }
 
     @Test
-    fun generatedAtForReturnsNullWhenNothingStoredYet() {
-        assertNull(repository.generatedAtFor(1L))
-        assertNull(repository.generatedAtFor(null))
+    fun theViewIsFoldedFromTheLogsAndCarriesTheHeader() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(2, 1))))
+
+        val stored = repository.getStored(1L)!!
+        assertEquals("race-a", stored.raceLabel)
+        assertEquals("Test Race", stored.raceName)
+        assertEquals("Seniors", stored.course)
+        assertEquals("Beacons", stored.timingMethod)
+        assertEquals(listOf(1, 2), stored.entries.map { it.bibNumber })
     }
 
     @Test
-    fun clearIfRaceChangedWipesStoredProgressWhenTheActiveRaceDiffers() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
+    fun aSecondPageContinuesTheLogAndAnOverlappingResendIsHarmless() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1, 2))))
+        val next = ProgressPage(A, 3, 5, listOf(rec(4, 2000, 3, "name" to str("Runner 3")), rec(5, 2001, 4, "name" to str("Runner 4"))))
+
+        val out = repository.receivePages(1L, "race-a", listOf(next))
+        assertEquals(2, out.applied)
+        val resend = repository.receivePages(1L, "race-a", listOf(next))
+        assertEquals(0, resend.applied)
+        assertEquals("$A.5", repository.vectorTextFor(1L))
+        assertEquals(4, repository.getStored(1L)!!.entries.size)
+    }
+
+    @Test
+    fun aPageThatWouldLeaveAHoleIsRejectedAndTheCursorStays() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
+        val hole = ProgressPage(A, 9, 10, listOf(rec(10, 3000, 9, "name" to str("x"))))
+
+        val out = repository.receivePages(1L, "race-a", listOf(hole))
+
+        assertEquals(1, out.rejected)
+        assertEquals("$A.2", repository.vectorTextFor(1L))
+        assertEquals(listOf(1), repository.getStored(1L)!!.entries.map { it.bibNumber })
+    }
+
+    @Test
+    fun twoAuthorsMergeIntoOneView() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(A, 0, 1, 2)))
+        repository.receivePages(1L, "race-a", listOf(ProgressPage(B, 0, 1, listOf(rec(1, 9000, 1, "name" to str("Renamed"))))))
+
+        assertEquals("Renamed", repository.getStored(1L)!!.entries.first { it.bibNumber == 1 }.name)
+        assertEquals("$A.3,$B.1", repository.vectorTextFor(1L))
+    }
+
+    @Test
+    fun theCursorReportedIsCappedToTheFirstAuthorsInTheOrderASenderPagesThem() {
+        val many = (1..9).associate { "aaaa000$it" to it.toLong() }
+        val reported = parseVector(reportedVectorText(many))
+        assertEquals(ProgressTuning.MAX_REPORTED_AUTHORS, reported.size)
+        assertEquals(many.keys.sorted().take(ProgressTuning.MAX_REPORTED_AUTHORS).toSet(), reported.keys)
+    }
+
+    // A peer holding four authors reports three; a sender that took that at face value paged the
+    // fourth author's first 25 pages to it on every visit (seen on real phones).
+    @Test
+    fun aPeerReportAtTheCapKeepsWhatWasRememberedOfTheAuthorsItLeftOut() {
+        val reported = mapOf("aaaa0001" to 10L, "aaaa0002" to 20L, "aaaa0003" to 30L)
+        val remembered = mapOf("aaaa0001" to 5L, "aaaa0003" to 25L, "aaaa0004" to 520L, "aaaa0009" to 7L)
+
+        val peer = peerVectorFrom(reported, remembered)
+
+        assertEquals(mapOf("aaaa0001" to 10L, "aaaa0002" to 20L, "aaaa0003" to 30L, "aaaa0004" to 520L, "aaaa0009" to 7L), peer)
+    }
+
+    @Test
+    fun aCompleteReportStandsAloneSoAPeerThatLostItsLogsIsNotCreditedWithThem() {
+        val reported = mapOf("aaaa0002" to 4L)
+        val remembered = mapOf("aaaa0001" to 900L, "aaaa0002" to 100L, "aaaa0005" to 900L)
+
+        assertEquals(reported, peerVectorFrom(reported, remembered))
+        assertEquals(emptyMap<String, Long>(), peerVectorFrom(emptyMap(), remembered))
+    }
+
+    @Test
+    fun anAuthorSortingBeforeTheLastReportedOneIsNeverCarriedOver() {
+        // Truncation keeps the first authors in sorted order, so aaaa0001 cannot have been cut off:
+        // a peer at the cap that does not list it does not hold it any more.
+        val reported = mapOf("aaaa0002" to 1L, "aaaa0003" to 1L, "aaaa0004" to 1L)
+        val remembered = mapOf("aaaa0001" to 50L, "aaaa0005" to 60L)
+
+        assertEquals(mapOf("aaaa0002" to 1L, "aaaa0003" to 1L, "aaaa0004" to 1L, "aaaa0005" to 60L), peerVectorFrom(reported, remembered))
+    }
+
+    @Test
+    fun clearIfRaceChangedWipesTheLiveCopyWhenTheActiveRaceDiffers() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
 
         repository.clearIfRaceChanged(activeRaceId = 2L)
 
-        assertNull(repository.generatedAtFor(1L))
-        assertEquals(null, repository.current.value)
-    }
-
-    @Test
-    fun clearIfRaceChangedLeavesStoredProgressWhenTheActiveRaceStillMatches() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
-
-        repository.clearIfRaceChanged(activeRaceId = 1L)
-
-        assertEquals("2026-08-23T10:00:00.000Z", repository.generatedAtFor(1L))
-    }
-
-    @Test
-    fun clearIfRaceChangedIsANoOpWhenNothingIsStored() {
-        repository.clearIfRaceChanged(activeRaceId = 5L)
-
+        assertEquals("", repository.vectorTextFor(1L))
         assertNull(repository.current.value)
     }
 
     @Test
-    fun storingANewPayloadForTheSameRaceReplacesTheOldOne() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload("2020-01-01T00:00:00.000Z"))
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload("2026-08-23T10:00:00.000Z"))
+    fun clearIfRaceChangedLeavesTheLiveCopyWhenTheActiveRaceStillMatches() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
 
-        assertEquals("2026-08-23T10:00:00.000Z", repository.generatedAtFor(1L))
+        repository.clearIfRaceChanged(activeRaceId = 1L)
+
+        assertEquals("$A.2", repository.vectorTextFor(1L))
     }
 
     @Test
-    fun storeFromBleCarriesTheRaceLabelAlongsideTheLocalRaceId() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "spring-5k-26-08-23", payload = payload())
+    fun clearIfRaceChangedNeverTouchesTheRoomBackedStore() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
 
-        assertEquals("spring-5k-26-08-23", repository.current.value?.raceLabel)
+        repository.clearIfRaceChanged(activeRaceId = 2L)
+
+        assertEquals(listOf(1), repository.getStored(1L)!!.entries.map { it.bibNumber })
     }
 
     @Test
-    fun toPayloadRoundTripsBackToTheOriginalWireShape() = runTest {
-        val original = payload()
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = original)
+    fun theCursorSurvivesAnAppRestartViaHeldFor() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1, 2))))
 
-        assertEquals(original, repository.current.value?.toPayload())
+        val restarted = ProgressRepository(MuleSyncClient(), dao, targetedDao)
+        assertEquals("", restarted.vectorTextFor(1L))
+        val held = restarted.heldFor(1L, "race-a")!!
+        assertEquals(mapOf(A to 3L), held.vector)
+        assertEquals("$A.3", restarted.vectorTextFor(1L))
     }
 
-    // Persistence — see ProgressRepository's own doc for why storeFromBle/refreshFromServer
-    // write through to Room (observeStored/getStored/delete below), not just `current`.
+    @Test
+    fun heldForIgnoresLogsStoredUnderADifferentLabelOrRace() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
+
+        val restarted = ProgressRepository(MuleSyncClient(), dao, targetedDao)
+        assertNull(restarted.heldFor(1L, "race-adopted-into"))
+        assertNull(restarted.heldFor(2L, "race-a"))
+    }
 
     @Test
-    fun storeFromBleWritesThroughToTheRoomBackedStore() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
+    fun adoptingTheRaceIntoANewLabelDropsTheOldLogsInsteadOfMixingThem() = runTest {
+        repository.receivePages(1L, "temporary-name", listOf(pageOf(A, 0, 1, 2)))
 
-        val stored = repository.getStored(1L)
-        assertEquals("2026-08-23T10:00:00.000Z", stored?.generatedAt)
-        assertEquals(listOf(ProgressEntry(bibNumber = 1, name = "Dave", course = "Seniors")), stored?.entries)
+        repository.receivePages(1L, "the-real-race", listOf(pageOf(B, 0, 7)))
+
+        assertEquals("$B.2", repository.vectorTextFor(1L))
+        assertEquals(listOf(7), repository.getStored(1L)!!.entries.map { it.bibNumber })
+        assertEquals("the-real-race", repository.getStored(1L)!!.raceLabel)
+        assertEquals(listOf(B), dao.logs.keys.map { it.second })
+    }
+
+    @Test
+    fun aRejectedFirstPageUnderANewLabelStillLeavesNoStaleCursorBehind() = runTest {
+        repository.receivePages(1L, "temporary-name", listOf(pageOf(A, 0, 1, 2)))
+        val hole = ProgressPage(B, 5, 6, listOf(rec(6, 9000, 1, "name" to str("x"))))
+
+        repository.receivePages(1L, "the-real-race", listOf(hole))
+
+        assertEquals("", repository.vectorTextFor(1L))
+        assertNull(repository.getStored(1L))
+        assertTrue(dao.logs.isEmpty())
+    }
+
+    @Test
+    fun receivingStoresBothTheLogsAndTheView() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
+
+        assertEquals(setOf(1L to A), dao.logs.keys)
+        assertEquals(2L, dao.logs.getValue(1L to A).upTo)
+        assertEquals("race-a", dao.getByRaceId(1L)?.raceLabel)
+    }
+
+    @Test
+    fun observeStoredListsEveryRaceEverStored() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
+        repository.receivePages(2L, "race-b", listOf(pageOf(bibs = intArrayOf(1))))
+
+        assertEquals(setOf("race-a", "race-b"), repository.observeStored().first().map { it.raceLabel }.toSet())
     }
 
     @Test
@@ -150,193 +288,76 @@ class ProgressRepositoryTest {
     }
 
     @Test
-    fun clearIfRaceChangedNeverTouchesTheRoomBackedStore() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
-
-        repository.clearIfRaceChanged(activeRaceId = 2L)
-
-        // current is wiped (already covered above) but the persisted copy survives — that's
-        // the whole point of it existing separately, for the Races page to still list/view.
-        assertEquals("2026-08-23T10:00:00.000Z", repository.getStored(1L)?.generatedAt)
-    }
-
-    @Test
-    fun observeStoredListsEveryRaceEverStoredNewestFirst() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
-        repository.storeFromBle(raceId = 2L, raceLabel = "race-b", payload = payload())
-
-        val stored = repository.observeStored().first()
-        assertEquals(setOf(1L, 2L), stored.map { it.raceId }.toSet())
-    }
-
-    @Test
-    fun deleteRemovesTheStoredCopyAndClearsCurrentWhenItWasTheActiveRace() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
+    fun deleteRemovesLogsViewAndTheLiveCopyOfTheActiveRace() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
 
         repository.delete(1L)
 
         assertNull(repository.getStored(1L))
+        assertTrue(dao.logs.isEmpty())
         assertNull(repository.current.value)
+        assertEquals("", repository.vectorTextFor(1L))
     }
 
     @Test
-    fun deletingADifferentRaceLeavesCurrentAlone() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
+    fun deletingADifferentRaceLeavesTheLiveCopyAlone() = runTest {
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(1))))
+        repository.receivePages(2L, "race-b", listOf(pageOf(bibs = intArrayOf(1))))
 
-        repository.delete(2L)
+        repository.delete(1L)
 
-        assertTrue(repository.current.value != null)
+        assertEquals(2L, repository.current.value?.raceId)
     }
 
-    // Delta merging — storeFromBle/refreshFromServer's shared mergeEntries() (see its own doc):
-    // a later payload carrying only some entries must upsert into what's already stored, not
-    // replace it wholesale — mirrors racemaster's own server-side mergeProgress by design.
+    // ---- targeted-relay inbox ----
+
+    private fun targeted(pages: List<ProgressPage>, targetRaceLabel: String? = null) =
+        ProgressPayload(pages = pages, targetDeviceId = "device-b", targetRaceLabel = targetRaceLabel)
 
     @Test
-    fun aSecondStoreFromBlePayloadWithOnlyOneChangedEntryLeavesTheOtherStoredEntriesAlone() = runTest {
-        val first = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T10:00:00.000Z",
-            entries = listOf(
-                ProgressEntry(bibNumber = 1, name = "Dave", course = "Seniors"),
-                ProgressEntry(bibNumber = 2, name = "Amy", course = "Juniors"),
-            ),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = first)
+    fun cacheTargetedProgressThenPendingReturnsItForThatTargetOnly() = runTest {
+        repository.cacheTargetedProgress("device-b", targeted(listOf(pageOf(bibs = intArrayOf(1)))))
 
-        val delta = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T11:00:00.000Z",
-            entries = listOf(ProgressEntry(bibNumber = 1, name = "Dave", course = "Seniors", finishTime = "00:45:00")),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = delta)
-
-        val stored = repository.getStored(1L)
-        assertEquals("2026-08-23T11:00:00.000Z", stored?.generatedAt)
-        assertEquals(2, stored?.entries?.size)
-        assertEquals("00:45:00", stored?.entries?.find { it.bibNumber == 1 }?.finishTime)
-        assertEquals("Amy", stored?.entries?.find { it.bibNumber == 2 }?.name)
-    }
-
-    @Test
-    fun anEmptyDeltaChangesOnlyGeneratedAtAndLeavesEveryStoredEntryUntouched() = runTest {
-        val first = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T10:00:00.000Z",
-            entries = listOf(ProgressEntry(bibNumber = 1, name = "Dave", course = "Seniors")),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = first)
-
-        val touch = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T12:00:00.000Z",
-            entries = emptyList(),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = touch)
-
-        val stored = repository.getStored(1L)
-        assertEquals("2026-08-23T12:00:00.000Z", stored?.generatedAt)
-        assertEquals(listOf(ProgressEntry(bibNumber = 1, name = "Dave", course = "Seniors")), stored?.entries)
-    }
-
-    // Phase 3: targeted-relay inbox — a payload this device holds only to forward on, never its
-    // own race's progress (see cacheTargetedProgress/pendingTargetedProgress/evictTargetedProgress's
-    // own docs).
-
-    @Test
-    fun cacheTargetedProgressThenPendingTargetedProgressReturnsItForThatTargetOnly() = runTest {
-        repository.cacheTargetedProgress("device-b", payload())
-
-        assertEquals(payload(), repository.pendingTargetedProgress("device-b", maxAgeDays = 2))
+        assertEquals(1, repository.pendingTargetedProgress("device-b", maxAgeDays = 2)?.pages?.size)
         assertNull(repository.pendingTargetedProgress("device-c", maxAgeDays = 2))
     }
 
     @Test
-    fun cachingASecondTargetedPayloadForTheSameTargetReplacesTheFirst() = runTest {
-        repository.cacheTargetedProgress("device-b", payload("2020-01-01T00:00:00.000Z"))
-        repository.cacheTargetedProgress("device-b", payload("2026-08-23T10:00:00.000Z"))
+    fun twoPagesCachedForTheSameTargetBeforeHandoffAreJoinedNotReplaced() = runTest {
+        repository.cacheTargetedProgress("device-b", targeted(listOf(pageOf(bibs = intArrayOf(1, 2)))))
+        repository.cacheTargetedProgress(
+            "device-b", targeted(listOf(ProgressPage(A, 3, 4, listOf(rec(4, 5000, 3, "name" to str("Runner 3")))))),
+        )
 
-        assertEquals("2026-08-23T10:00:00.000Z", repository.pendingTargetedProgress("device-b", maxAgeDays = 2)?.generatedAt)
-    }
-
-    private fun entry(bib: Int, updatedAt: String?, name: String = "Runner $bib") =
-        ProgressEntry(bibNumber = bib, name = name, course = "Seniors", updatedAt = updatedAt)
-
-    private fun targeted(generatedAt: String, vararg entries: ProgressEntry, targetRaceLabel: String? = null) = ProgressPayload(
-        raceName = "Test Race", raceDate = "23/08/2026", generatedAt = generatedAt,
-        entries = entries.toList(), targetDeviceId = "device-b", targetRaceLabel = targetRaceLabel,
-    )
-
-    @Test
-    fun twoDeltasCachedForTheSameTargetBeforeHandoffAreMergedNotReplaced() = runTest {
-        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:00:00.000Z", entry(1, "2026-08-23T10:00:00.000Z"), entry(2, "2026-08-23T10:00:00.000Z")))
-        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:05:00.000Z", entry(2, "2026-08-23T10:05:00.000Z", name = "Changed"), entry(3, "2026-08-23T10:05:00.000Z")))
-
-        val pending = repository.pendingTargetedProgress("device-b", maxAgeDays = 2)!!
-        assertEquals("2026-08-23T10:05:00.000Z", pending.generatedAt)
-        assertEquals(listOf(1, 2, 3), pending.entries.map { it.bibNumber })
-        assertEquals("Changed", pending.entries.single { it.bibNumber == 2 }.name)
+        val waiting = repository.pendingTargetedProgress("device-b", maxAgeDays = 2)!!
+        val page = waiting.pages.single()
+        assertEquals(0L, page.from)
+        assertEquals(4L, page.upTo)
+        // and the joined page applies cleanly on an empty receiver
+        assertEquals(0, applyPages(emptyMap(), waiting.pages).rejected)
     }
 
     @Test
     fun aTargetedPayloadForADifferentAdoptionReplacesTheWaitingOneInsteadOfMerging() = runTest {
-        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:00:00.000Z", entry(1, "2026-08-23T10:00:00.000Z"), targetRaceLabel = "race-x"))
-        repository.cacheTargetedProgress("device-b", targeted("2026-08-23T10:05:00.000Z", entry(2, "2026-08-23T10:05:00.000Z"), targetRaceLabel = "race-y"))
+        repository.cacheTargetedProgress("device-b", targeted(listOf(pageOf(A, 0, 1)), targetRaceLabel = "race-one"))
+        repository.cacheTargetedProgress("device-b", targeted(listOf(pageOf(B, 0, 9)), targetRaceLabel = "race-two"))
 
-        val pending = repository.pendingTargetedProgress("device-b", maxAgeDays = 2)!!
-        assertEquals(listOf(2), pending.entries.map { it.bibNumber })
-        assertEquals("race-y", pending.targetRaceLabel)
+        val waiting = repository.pendingTargetedProgress("device-b", maxAgeDays = 2)!!
+        assertEquals("race-two", waiting.targetRaceLabel)
+        assertEquals(listOf(B), waiting.pages.map { it.author })
     }
 
     @Test
-    fun mergeKeepsTheNewerEntryWhenAnOlderOneArrivesLate() {
-        val merged = mergeTargetedPayloads(
-            targeted("2026-08-23T10:05:00.000Z", entry(1, "2026-08-23T10:05:00.000Z", name = "Newer")),
-            targeted("2026-08-23T10:00:00.000Z", entry(1, "2026-08-23T10:00:00.000Z", name = "Older")),
-        )
-        assertEquals("Newer", merged.entries.single().name)
-        assertEquals("2026-08-23T10:05:00.000Z", merged.generatedAt)
-    }
+    fun replaceTargetedProgressKeepsJustWhatIsStillToBeDelivered() = runTest {
+        repository.cacheTargetedProgress("device-b", targeted(listOf(pageOf(bibs = intArrayOf(1, 2)))))
+        repository.replaceTargetedProgress("device-b", targeted(listOf(ProgressPage(A, 2, 3, listOf(rec(3, 1500, 2, "name" to str("Runner 2")))))))
 
-    @Test
-    fun deltaSinceKeepsOnlyEntriesUpdatedAfterTheCheckpoint() {
-        val full = payload().copy(entries = listOf(
-            entry(1, "2026-08-23T09:00:00.000Z"),
-            entry(2, "2026-08-23T10:30:00.000Z"),
-            entry(3, null),
-        ))
-        assertEquals(listOf(2), full.deltaSince("2026-08-23T10:00:00.000Z").entries.map { it.bibNumber })
-        assertEquals(emptyList<Int>(), full.deltaSince("2026-08-23T11:00:00.000Z").entries.map { it.bibNumber })
-        // generatedAt stays the new copy's own, so the receiver's checkpoint advances to it.
-        assertEquals(full.generatedAt, full.deltaSince("2026-08-23T10:00:00.000Z").generatedAt)
-    }
-
-    @Test
-    fun deltaSinceWithNoCheckpointReturnsEverything() {
-        val full = payload().copy(entries = listOf(entry(1, "2026-08-23T09:00:00.000Z"), entry(2, null)))
-        assertEquals(full, full.deltaSince(null))
-        assertEquals(full, full.deltaSince(""))
-    }
-
-    @Test
-    fun fetchCheckpointSurvivesAnAppRestartViaThePersistedCopy() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
-
-        // A fresh repository over the same DAO is what an app restart looks like: nothing in
-        // memory, the Room row still there.
-        val restarted = ProgressRepository(MuleSyncClient(), dao, targetedDao)
-        assertNull(restarted.generatedAtFor(1L))
-        assertEquals("2026-08-23T10:00:00.000Z", restarted.fetchCheckpointFor(1L, "race-a"))
-    }
-
-    @Test
-    fun fetchCheckpointIgnoresAPersistedCopyStoredUnderADifferentLabel() = runTest {
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload())
-
-        val restarted = ProgressRepository(MuleSyncClient(), dao, targetedDao)
-        assertNull(restarted.fetchCheckpointFor(1L, "race-adopted-into"))
-        assertNull(restarted.fetchCheckpointFor(2L, "race-a"))
+        assertEquals(2L, repository.pendingTargetedProgress("device-b", maxAgeDays = 2)?.pages?.single()?.from)
     }
 
     @Test
     fun evictTargetedProgressRemovesTheCachedEntry() = runTest {
-        repository.cacheTargetedProgress("device-b", payload())
+        repository.cacheTargetedProgress("device-b", targeted(listOf(pageOf(bibs = intArrayOf(1)))))
 
         repository.evictTargetedProgress("device-b")
 
@@ -371,14 +392,7 @@ class ProgressRepositoryTest {
 
     @Test
     fun getBibForBeaconResolvesTheBibPairedToThatBeaconNumber() = runTest {
-        val payload = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T10:00:00.000Z",
-            entries = listOf(
-                ProgressEntry(bibNumber = 101, name = "Dave", course = "Seniors", beaconNumber = 7),
-                ProgressEntry(bibNumber = 102, name = "Amy", course = "Juniors", beaconNumber = 12),
-            ),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload)
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(101, 102), beacons = mapOf(101 to 7, 102 to 12))))
 
         assertEquals(101, repository.getBibForBeacon(raceId = 1L, beaconNumber = 7))
         assertEquals(102, repository.getBibForBeacon(raceId = 1L, beaconNumber = 12))
@@ -386,11 +400,7 @@ class ProgressRepositoryTest {
 
     @Test
     fun getBibForBeaconReturnsNullWhenNoEntryIsPairedToThatBeaconNumber() = runTest {
-        val payload = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T10:00:00.000Z",
-            entries = listOf(ProgressEntry(bibNumber = 101, name = "Dave", course = "Seniors", beaconNumber = 7)),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload)
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(101), beacons = mapOf(101 to 7))))
 
         assertNull(repository.getBibForBeacon(raceId = 1L, beaconNumber = 999))
     }
@@ -401,33 +411,22 @@ class ProgressRepositoryTest {
     }
 
     // observeIssuedBeacons — Count/Close Mode's own reactive counterpart to a one-shot
-    // issuedBeacons read (see that function's own doc for the race this closes: a progress.json
-    // pull landing after a subscriber's already-taken snapshot must still be noticed).
+    // issuedBeacons read (see that function's own doc for the race this closes: a pull landing
+    // after a subscriber's already-taken snapshot must still be noticed).
 
     @Test
-    fun observeIssuedBeaconsEmitsAFreshListAfterAProgressPullLandsLaterThanTheInitialSubscription() = runTest {
+    fun observeIssuedBeaconsEmitsAFreshListAfterAPullLandsLaterThanTheInitialSubscription() = runTest {
         val subscription = repository.observeIssuedBeacons(raceId = 1L)
         assertTrue(subscription.first().isEmpty())
 
-        val payload = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T10:00:00.000Z",
-            entries = listOf(ProgressEntry(bibNumber = 101, name = "Dave", course = "Seniors", beaconNumber = 7)),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload)
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(101), beacons = mapOf(101 to 7))))
 
         assertEquals(listOf(7), subscription.first().map { it.beaconNumber })
     }
 
     @Test
     fun observeIssuedBeaconsExcludesEntriesWithNoBeaconNumber() = runTest {
-        val payload = ProgressPayload(
-            raceName = "Test Race", raceDate = "23/08/2026", generatedAt = "2026-08-23T10:00:00.000Z",
-            entries = listOf(
-                ProgressEntry(bibNumber = 101, name = "Dave", course = "Seniors", beaconNumber = 7),
-                ProgressEntry(bibNumber = 102, name = "Amy", course = "Juniors"),
-            ),
-        )
-        repository.storeFromBle(raceId = 1L, raceLabel = "race-a", payload = payload)
+        repository.receivePages(1L, "race-a", listOf(pageOf(bibs = intArrayOf(101, 102), beacons = mapOf(101 to 7))))
 
         assertEquals(listOf(101), repository.observeIssuedBeacons(raceId = 1L).first().map { it.bibNumber })
     }

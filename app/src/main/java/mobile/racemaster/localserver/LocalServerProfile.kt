@@ -26,10 +26,10 @@ data class LocalDeviceStatus(
     val deviceName: String,
     val raceLabel: String,
     val lastLineNumber: Long,
-    // The generatedAt of the progress this phone holds for that race (null if none) — lets the
-    // web app work out a progress delta without fetching the whole stored file just to read its
-    // checkpoint. Defaulted so an older web build that predates it still decodes this fine.
-    val progressGeneratedAt: String? = null,
+    // The progress-log cursor this phone holds for that race ("" if none; `author.line` pairs, see
+    // docs/progress-log.md) — what the web app pages its next delivery from, and re-reads after
+    // every page to see what was actually applied. Defaulted so an older web build still decodes this.
+    val progressVector: String = "",
 )
 
 /** `POST /api/local/{raceLabel}` body — the web app pushing records it holds (e.g. typed
@@ -70,11 +70,11 @@ data class LocalSyncPullResponse(val records: List<SyncRecord>, val more: Boolea
 @Serializable
 data class LocalAckRequest(val lineNumbers: List<Long>)
 
-/** `GET /api/local/{raceLabel}/progress` response — null body (via a 404) means this device
- *  holds no progress for that race yet, same convention as the remote server's own
- *  `GET .../progress`. */
+/** `POST /api/local/{raceLabel}/progress` and `POST /api/local/relay/progress` body — one envelope of
+ *  progress-log pages from the web app (see [ProgressPayload]). Nothing is read back over HTTP: the
+ *  web app learns what was applied from [LocalDeviceStatus.progressVector]. */
 @Serializable
-data class LocalProgressResponse(val payload: ProgressPayload)
+data class LocalProgressRequest(val payload: ProgressPayload)
 
 /** `GET /api/local/relay/manifest` response — every genuinely different OTHER device this Mule
  *  is holding pulled-but-not-yet-forwarded records for on its own race's behalf (see

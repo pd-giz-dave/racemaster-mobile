@@ -161,7 +161,7 @@ Added after the relay pull above, each with its own KDoc in `MuleGattProfile.kt`
 
 | Characteristic | Direction | Carries |
 |---|---|---|
-| `PROGRESS` | central writes | The race-wide progress file (`ProgressPayload`), chunked and terminated like `DATA` but sent as ordinary writes. Written by the web app; can be addressed to one target device or tell it to adopt a race. |
+| `PROGRESS` | central writes | One page-set of the race's progress logs (`ProgressPayload`: `pages` of per-author records, see `docs/progress-log.md`), chunked and terminated like `DATA` but sent as ordinary writes. Written by the web app or by another phone acting as a Mule, a page (about 20 records) at a time from the cursor the receiver reports in `DeviceInfo.progressVector`; can be addressed to one target device or tell it to adopt a race. |
 | `ANNOUNCED_RACES` | central writes | A bare, unchunked JSON array of `AvailableRace`: a mule relaying what the web app announced over WiFi. One write is the whole payload. |
 | `PEER_HELLO` | dialing peer writes | Peer sync's identity announcement (`PeerHello`), sent right after reading `DEVICE_INFO`. |
 | `PEER_SINCE` | dialing peer reads | The peripheral's `PeerSince` reply: what it already holds from that peer. |

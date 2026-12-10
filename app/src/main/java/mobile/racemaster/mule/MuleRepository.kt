@@ -1,7 +1,14 @@
 package mobile.racemaster.mule
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,7 +24,16 @@ import mobile.racemaster.entrylog.SERVER_TARGET_ID
 import mobile.racemaster.localserver.AnnouncedRaceRepository
 import mobile.racemaster.localserver.RaceAnnouncement
 import mobile.racemaster.platformstatus.BluetoothStateRepository
+import mobile.racemaster.progress.HeldProgress
+import mobile.racemaster.progress.ProgressPage
 import mobile.racemaster.progress.ProgressRepository
+import mobile.racemaster.progress.ProgressTuning
+import mobile.racemaster.progress.ProgressVector
+import mobile.racemaster.progress.advancedBy
+import mobile.racemaster.progress.encodeVector
+import mobile.racemaster.progress.mergePages
+import mobile.racemaster.progress.parseVector
+import mobile.racemaster.progress.peerVectorFrom
 import mobile.racemaster.race.RaceRepository
 import mobile.racemaster.race.isRaceStale
 import mobile.racemaster.serversync.AvailableRace
@@ -159,17 +175,18 @@ class MuleRepository(
         // Progress this Mule already holds (from a BLE delivery or a direct server fetch — see
         // ProgressRepository) that it should propagate on to whoever's on the other end of this
         // connection, piggybacked exactly like the sink confirmation above — see
-        // MulePullClient.readDeviceInfo's own progressToDeliver/progressRaceLabel doc for why.
+        // MulePullClient.readDeviceInfo's own progressToDeliver doc for why.
         // Forwarded straight through; both null (the default) is a no-op, same as
         // sinkConfirmedOrigins ending up empty above.
-        progressToDeliver: ProgressPayload? = null,
-        progressRaceLabel: String? = null,
+        progressToDeliver: HeldProgress? = null,
         // Forwarded straight through to MulePullClient.readDeviceInfo's own param of the same
         // name — see its own doc. A no-op default, same as that one, for the common case (no
         // caller cares, or sinkConfirmedOrigins ends up empty so it never fires anyway).
         onAckFailure: suspend (String) -> Unit = {},
         // Same idea as onAckFailure, for the progress-delivery write.
         onProgressDeliveryFailure: suspend (String) -> Unit = {},
+        // Forwarded to MulePullClient.readDeviceInfo — see its own doc.
+        onProgressSending: (sent: Int, total: Int) -> Unit = { _, _ -> },
         // Forwarded to MulePullClient.readDeviceInfo — see its own doc.
         freshAdvertisement: suspend () -> AdvertisementDto? = { null },
         // Forwarded to MulePullClient.readDeviceInfo — see its own doc.
@@ -200,7 +217,6 @@ class MuleRepository(
             myDeviceName,
             sinkConfirmedOrigins,
             progressToDeliver = progressToDeliver,
-            progressRaceLabel = progressRaceLabel,
             onConfirmationsRelayed = { relayedOrigins ->
                 for (origin in relayedOrigins) {
                     if (origin.originDeviceId == null || origin.originRaceLabel == null) continue
@@ -209,6 +225,8 @@ class MuleRepository(
             },
             onAckFailure = onAckFailure,
             onProgressDeliveryFailure = onProgressDeliveryFailure,
+            peerProgress = peerProgressMemory,
+            onProgressSending = onProgressSending,
             freshAdvertisement = freshAdvertisement,
             onDialed = onDialed,
             reuseWindow = reuseWindow,
@@ -224,19 +242,122 @@ class MuleRepository(
     /** See [MulePullClient.releaseHeldLink]. */
     suspend fun releaseHeldLink(address: String) = pullClient.releaseHeldLink(address)
 
-    // Phase 3: hands [payload] off to whoever's on the other end of [advertisement], tagged for
-    // [targetDeviceId] — see MulePullClient.deliverTargetedProgress's own doc for the connection
-    // this opens, and MuleSyncEngine's own call sites for how the caller already knows this
-    // connection is either directly with the target or with a peer proven (via its own relay
-    // manifest) to be able to reach it. Deliberately bypasses readDeviceInfo's own
+    // Phase 3: hands [pieces] — a held targeted envelope already split into Bluetooth-sized pages, see
+    // chunkEnvelope — off to whoever's on the other end of [advertisement], each tagged for
+    // [targetDeviceId]. See MulePullClient.deliverTargetedProgress's own doc for the connection this
+    // opens and what it returns, and MuleSyncEngine's own call sites for how the caller already
+    // knows this connection is either directly with the target or with a peer proven (via its own
+    // relay manifest) to be able to reach it. Deliberately bypasses readDeviceInfo's own
     // progressToDeliver/shouldDeliverProgress raceLabel-match gate entirely: this delivery is
     // already addressed by device id, not race identity (see TODO.md's phase-3 "targeting model"
     // decision — a device's self-reported raceLabel is exactly the thing that can't be trusted
-    // here). Stamps [targetDeviceId] onto the payload itself (overwriting whatever it already
+    // here). Stamps [targetDeviceId] onto every piece itself (overwriting whatever it already
     // carried — a forwarding hop always addresses the next leg explicitly, never trusts an
     // upstream sender's own copy of this field to already be correct for THIS hop).
-    suspend fun deliverTargetedProgress(advertisement: AdvertisementDto, targetDeviceId: String, payload: ProgressPayload) {
-        pullClient.deliverTargetedProgress(advertisement, payload.copy(targetDeviceId = targetDeviceId))
+    suspend fun deliverTargetedProgress(
+        advertisement: AdvertisementDto,
+        targetDeviceId: String,
+        pieces: List<ProgressPayload>,
+        onPieceDelivered: (delivered: Int) -> Unit = {},
+    ): Int =
+        pullClient.deliverTargetedProgress(advertisement, pieces.map { it.copy(targetDeviceId = targetDeviceId) }, onPieceDelivered)
+
+    // What each peer last reported as its progress vector in DeviceInfo, keyed by device id + race
+    // label — what this Mule offers a web app that can only reach the peer through it (see
+    // RelayManifestEntry.progressVector). It is a hint that the next DeviceInfo read of the peer
+    // replaces. The race label in the key means a new race never inherits an old race's position.
+    // It is saved (see [persistPeerVectors]) because a Mule that restarted with none would report no
+    // vector, and a web app with none sends the peer's whole log again; an entry not touched for
+    // raceStaleAfterDays is dropped at load, so phones switched on days later for a new race start clean
+    // (the same cutoff as the relay manifest and the relay inbox). Loaded on first use, blocking that
+    // caller for one small DataStore read: the callers are the engine and the local server's request
+    // threads, never the main thread.
+    private val peerProgressVectors = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val peerVectorTouchedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val peerVectorsLoaded: Unit by lazy {
+        runBlocking(Dispatchers.IO) {
+            val maxAgeDays = settingsRepository.raceStaleAfterDays.first()
+            val saved = settingsRepository.loadPeerProgressVectors()
+                ?.let { runCatching { json.decodeFromString<Map<String, SavedPeerVector>>(it) }.getOrNull() }
+                .orEmpty()
+            for ((key, entry) in saved) {
+                if (isRaceStale(entry.touchedAtMillis, maxAgeDays)) continue
+                peerProgressVectors[key] = entry.vector
+                peerVectorTouchedAt[key] = entry.touchedAtMillis
+            }
+        }
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class SavedPeerVector(val vector: String, val touchedAtMillis: Long)
+
+    private fun rememberPeerVector(key: String, vector: String) {
+        peerVectorsLoaded
+        peerProgressVectors[key] = vector
+        peerVectorTouchedAt[key] = System.currentTimeMillis()
+    }
+
+    // Writes are requested often (every visit) and only the latest state matters, so requests are
+    // conflated and the writer waits between saves.
+    private val persistRequests = Channel<Unit>(Channel.CONFLATED)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        persistScope.launch {
+            for (request in persistRequests) {
+                runCatching {
+                    val now = System.currentTimeMillis()
+                    val snapshot = peerProgressVectors.mapValues { (key, vector) -> SavedPeerVector(vector, peerVectorTouchedAt[key] ?: now) }
+                    settingsRepository.savePeerProgressVectors(json.encodeToString(snapshot))
+                }.onFailure { Log.w("MuleRepository", "could not save the peer progress vectors", it) }
+                delay(MuleTuning.PEER_VECTOR_SAVE_INTERVAL)
+            }
+        }
+    }
+
+    private fun persistPeerVectors() {
+        persistRequests.trySend(Unit)
+    }
+
+    // A report cut at the author cap keeps what we remembered of the authors it left out (see
+    // [peerVectorFrom]); this is also what each visit pages from, so a peer holding a fourth author
+    // is not sent that author's pages again on every visit.
+    fun recordPeerProgressVector(deviceId: String, raceLabel: String, vector: String): ProgressVector {
+        val key = "$deviceId|$raceLabel"
+        peerVectorsLoaded
+        val merged = peerVectorFrom(parseVector(vector), parseVector(peerProgressVectors[key].orEmpty()))
+        rememberPeerVector(key, encodeVector(merged))
+        persistPeerVectors()
+        return merged
+    }
+
+    private val peerProgressMemory = object : PeerProgressMemory {
+        override fun reported(info: DeviceInfo): ProgressVector =
+            recordPeerProgressVector(info.deviceId, info.raceLabel, info.progressVector)
+        override fun delivered(info: DeviceInfo, vector: ProgressVector) {
+            rememberPeerVector("${info.deviceId}|${info.raceLabel}", encodeVector(vector))
+            persistPeerVectors()
+        }
+    }
+
+    // After pages were written towards [deviceId] (to it, or to a peer that forwards for it), move
+    // what is remembered of it up to match. Without this the vector offered to the web app stays at
+    // the peer's last DeviceInfo read, so every web-app push re-sends the same records, this Mule
+    // hands the same 500 on again, and the cycle repeats until the peer is next read directly. If
+    // the pages never get there, that read replaces this with the peer's own word. Nothing is
+    // remembered for a peer never read, so nothing is invented for one.
+    fun recordPeerProgressDelivered(deviceId: String, pages: List<ProgressPage>) {
+        val prefix = "$deviceId|"
+        peerVectorsLoaded
+        for ((key, text) in peerProgressVectors.entries.toList()) {
+            if (key.startsWith(prefix)) rememberPeerVector(key, encodeVector(advancedBy(parseVector(text), pages)))
+        }
+        persistPeerVectors()
+    }
+
+    fun peerProgressVector(deviceId: String, raceLabel: String): String? {
+        peerVectorsLoaded
+        return peerProgressVectors["$deviceId|$raceLabel"]
     }
 
     // The durable "seen devices" roster — see KnownDeviceEntity's own doc for how this differs
@@ -582,18 +703,32 @@ class MuleRepository(
 
     /** Server-side progress for [raceLabel] as a targeted-delivery payload body — used by a mule
      *  relaying an adoption to a Bluetooth-only peer (see MuleSyncEngine's own adoption poll). An
-     *  empty payload (adoption only) when there's none yet or the server isn't reachable.
-     *  [since] is the generatedAt of a copy of this race already queued for that peer: the server
-     *  then returns only entries changed after it (merged into the queued copy by
-     *  [ProgressRepository.cacheTargetedProgress]) instead of the whole file again on every poll,
-     *  and null here means the server confirmed there's nothing newer — nothing to queue. */
-    suspend fun progressPayloadFor(raceLabel: String, since: String? = null): ProgressPayload? {
+     *  empty payload (adoption only) when there's none yet or the server isn't reachable. [since] is
+     *  the vector of a copy of this race already queued for that peer: the server then returns only
+     *  pages past it (merged into the queued copy by [ProgressRepository.cacheTargetedProgress])
+     *  instead of the whole log again on every poll, and null here means the server confirmed there's
+     *  nothing newer — nothing to queue. Pages are fetched a server page at a time, advancing the
+     *  vector, up to [ProgressTuning.SERVER_FETCH_MAX_ROUNDS]; what is not reached is fetched on a
+     *  later poll, from the then-queued copy. */
+    suspend fun progressPayloadFor(raceLabel: String, since: ProgressVector = emptyMap()): ProgressPayload? {
         val baseUrl = settingsRepository.serverBaseUrl.first() ?: return ProgressPayload()
         val token = settingsRepository.authToken.first() ?: return ProgressPayload()
-        val response = runCatching { syncClient.getProgress(baseUrl, token, raceLabel, since) }.getOrNull()
-            ?: return ProgressPayload()
-        if (response.unchanged) return null
-        return ProgressPayload(response.raceName, response.raceDate, response.generatedAt.orEmpty(), response.entries)
+        var pages = emptyList<ProgressPage>()
+        var vector = since
+        var more = false
+        for (round in 0 until ProgressTuning.SERVER_FETCH_MAX_ROUNDS) {
+            val response = runCatching { syncClient.getProgressPages(baseUrl, token, raceLabel, encodeVector(vector)) }.getOrNull() ?: break
+            if (response.pages.isEmpty()) { more = false; break }
+            pages = mergePages(pages, response.pages)
+            vector = vector + response.pages.associate { it.author to it.upTo }
+            more = response.more
+            if (!more) break
+        }
+        return when {
+            pages.isNotEmpty() -> ProgressPayload(pages = pages, more = more)
+            since.isEmpty() -> ProgressPayload()   // nothing on the server yet: the adoption signal alone
+            else -> null                            // nothing newer than what is already queued
+        }
     }
 
     /** Setup Race's own online branch — races this owner has recent server-side progress for,
@@ -708,7 +843,11 @@ class MuleRepository(
      *  sync attempt now always reconciles rather than skipping when nothing looks locally
      *  unsynced. A skipped group is simply left as it is; nothing about it is marked one way
      *  or the other. */
-    suspend fun pushToServer(): Int {
+    suspend fun pushToServer(
+        // Told (race label, records sent so far for it, records due for it) before a race's first
+        // chunk and after each chunk, for the Mule screen's transfer line. No-op by default.
+        onChunk: (raceLabel: String, sent: Int, total: Int) -> Unit = { _, _, _ -> },
+    ): Int {
         val baseUrl = requireNotNull(settingsRepository.serverBaseUrl.first()) { "Not logged in" }
         var token = requireNotNull(settingsRepository.authToken.first()) { "Not logged in" }
 
@@ -822,6 +961,9 @@ class MuleRepository(
                 // if a later chunk throws, this tick's status check resumes after the last good one.
                 // `added` is then lost with the exception, as it always was for a failed push.
                 val refused = mutableSetOf<String>()
+                val dueRecords = devicesToSend.values.sumOf { it.size }
+                var sentRecords = 0
+                onChunk(raceLabel, 0, dueRecords)
                 for (chunk in splitPushIntoChunks(devicesToSend, MuleTuning.SERVER_PUSH_CHUNK_RECORDS)) {
                     // A device the server has already refused refuses its later chunks too.
                     val toSend = chunk.filterKeys { it !in refused }
@@ -835,6 +977,8 @@ class MuleRepository(
                         syncClient.pushRecords(baseUrl, token, raceLabel, toSend, authoritative)
                     }
                     added += response.added
+                    sentRecords += toSend.values.sumOf { it.size }
+                    onChunk(raceLabel, sentRecords, dueRecords)
                     // A relayed copy the server refused as older than (or deleted since) what it
                     // holds — the source device deleted or recreated that race after this mule pulled
                     // it. Dropping it stops it being resent forever; this device's own race is never

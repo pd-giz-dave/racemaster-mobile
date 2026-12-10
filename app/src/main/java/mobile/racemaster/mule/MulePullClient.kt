@@ -37,7 +37,12 @@ import mobile.racemaster.ble.ScanHealthEvent
 import mobile.racemaster.ble.ScanModeDemand
 import mobile.racemaster.platformstatus.BleConnectionLog
 import mobile.racemaster.platformstatus.BluetoothStateRepository
-import mobile.racemaster.progress.deltaSince
+import mobile.racemaster.progress.HeldProgress
+import mobile.racemaster.progress.ProgressTuning
+import mobile.racemaster.progress.pageSince
+import mobile.racemaster.progress.recordsAfter
+import mobile.racemaster.progress.parseVector
+import mobile.racemaster.progress.encodeVector
 import mobile.racemaster.serversync.AvailableRace
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -447,12 +452,11 @@ class MulePullClient(
         // exactly like sinkConfirmedOrigins above, and for the identical reason (see this
         // function's own doc on why a separate reconnect for that failed 100% of the time
         // against a real device). Only actually written if this read's own freshly-decoded
-        // DeviceInfo.raceLabel matches [progressRaceLabel] and its own progressGeneratedAt
-        // differs from [progressToDeliver]'s — see [shouldDeliverProgress] — so a peer that
-        // already has the current copy, or is tracking a different race entirely, costs nothing
+        // DeviceInfo.raceLabel matches the held race — see [shouldDeliverProgress] — and then only the
+        // pages past the peer's own reported DeviceInfo.progressVector (see [pageSince]), so a peer
+        // that already has everything, or is tracking a different race entirely, costs nothing
         // beyond the DeviceInfo read this connection was already making.
-        progressToDeliver: ProgressPayload? = null,
-        progressRaceLabel: String? = null,
+        progressToDeliver: HeldProgress? = null,
         onConfirmationsRelayed: suspend (List<AckedOrigin>) -> Unit = {},
         // Fires (with a short, [describeConnectFailure]-style reason) whenever the best-effort
         // ack write below fails/times out — see that call site's own doc for why this can't just
@@ -462,6 +466,12 @@ class MulePullClient(
         onAckFailure: suspend (String) -> Unit = {},
         // Same idea as [onAckFailure], for the progress-delivery write above.
         onProgressDeliveryFailure: suspend (String) -> Unit = {},
+        // What this device remembers of the peer's progress beyond the (author-capped) vector in its
+        // DeviceInfo — see [PeerProgressMemory]. Null (the default) trusts the reported vector alone.
+        peerProgress: PeerProgressMemory? = null,
+        // Told (records sent so far, records this visit will send) before the first progress page and
+        // after each one, for the Mule screen's transfer line. No-op by default.
+        onProgressSending: (sent: Int, total: Int) -> Unit = { _, _ -> },
         // Re-consulted before every retry (not before the first attempt): returns the freshest
         // advertisement the caller now holds for this same peer, or null for "no change". A phone's
         // random BLE address rotates (typically when its last connection ends), after which the
@@ -528,7 +538,7 @@ class MulePullClient(
             try {
                 return readDeviceInfoOnce(
                     target, pullerDeviceId, pullerDeviceName, sinkConfirmedOrigins,
-                    progressToDeliver, progressRaceLabel, onConfirmationsRelayed, onAckFailure, onProgressDeliveryFailure,
+                    progressToDeliver, onConfirmationsRelayed, onAckFailure, onProgressDeliveryFailure, peerProgress, onProgressSending,
                 ).also {
                     val tookMillis = System.currentTimeMillis() - attemptStartedAtMillis
                     // Only the unusual ones: a healthy read on a held link is ~100ms every few seconds.
@@ -568,22 +578,45 @@ class MulePullClient(
         throw lastError!!
     }
 
-    /** Phase 3's standalone targeted-relay delivery: connects, writes [payload] to the peer's
-     *  PROGRESS_CHARACTERISTIC_UUID, and disconnects — the counterpart to [readDeviceInfo]'s own
-     *  piggybacked [progressToDeliver], for a case where the caller already knows exactly who
+    /** Phase 3's standalone targeted-relay delivery: connects, writes each of [pieces] in turn to the
+     *  peer's PROGRESS_CHARACTERISTIC_UUID, and disconnects — the counterpart to [readDeviceInfo]'s
+     *  own piggybacked [progressToDeliver], for a case where the caller already knows exactly who
      *  this connection is with and doesn't need a fresh [DeviceInfo] read to decide anything
      *  first (see [mobile.racemaster.mule.MuleSyncEngine]'s own call sites: the peer is
      *  either proven to BE the payload's own target, or proven — via its own relay manifest — to
      *  be able to reach it). Shares the same connect/settle/evict machinery as every other
      *  connection this file makes (see [connectTo]/[endConnection]'s own docs) rather than a
      *  bespoke ad-hoc connect, which would risk reintroducing exactly the bugs those already
-     *  exist to prevent. Throws on failure (unlike [readDeviceInfo]'s own progress-delivery leg,
-     *  which is best-effort/swallowed inline) — the caller (MuleSyncEngine) is what decides
-     *  whether a failed handoff is fatal to anything, via its own runCatching. */
-    suspend fun deliverTargetedProgress(advertisement: AdvertisementDto, payload: ProgressPayload) {
+     *  exist to prevent. Each piece is one small page with its own timeout, at most
+     *  [ProgressTuning.MAX_PAGES_PER_VISIT] of them per call. Returns how many were written: throws
+     *  only if the very first fails (unlike [readDeviceInfo]'s own progress-delivery leg, which is
+     *  best-effort/swallowed inline) — a later failure returns the count so far, so the caller can
+     *  keep just the rest for next time. The caller (MuleSyncEngine) is what decides whether a failed
+     *  handoff is fatal to anything, via its own runCatching. */
+    suspend fun deliverTargetedProgress(
+        advertisement: AdvertisementDto,
+        pieces: List<ProgressPayload>,
+        // Told how many pieces have been written, after each one — for the Mule screen's transfer line.
+        onPieceDelivered: (delivered: Int) -> Unit = {},
+    ): Int {
+        var delivered = 0
         withConnection(advertisement) {
-            withTimeout(MuleTuning.PROGRESS_DELIVERY_TIMEOUT) { deliverProgressPayload(advertisement, payload) }
+            for (piece in pieces.take(ProgressTuning.MAX_PAGES_PER_VISIT)) {
+                try {
+                    withTimeout(MuleTuning.PROGRESS_DELIVERY_TIMEOUT) { deliverProgressPayload(advertisement, piece) }
+                } catch (e: CancellationException) {
+                    if (delivered == 0 || e !is TimeoutCancellationException) throw e
+                    break
+                } catch (e: Throwable) {
+                    if (delivered == 0) throw e
+                    Log.w(TAG, "targeted progress stopped after $delivered of ${pieces.size} pieces: address=${advertisement.address}", e)
+                    break
+                }
+                delivered++
+                onPieceDelivered(delivered)
+            }
         }
+        return delivered
     }
 
     /** Broadcasts [races] to [advertisement] over BLE — [MuleSyncEngine]'s own un-targeted
@@ -604,11 +637,12 @@ class MulePullClient(
         pullerDeviceId: String?,
         pullerDeviceName: String,
         sinkConfirmedOrigins: List<AckedOrigin>,
-        progressToDeliver: ProgressPayload?,
-        progressRaceLabel: String?,
+        progressToDeliver: HeldProgress?,
         onConfirmationsRelayed: suspend (List<AckedOrigin>) -> Unit,
         onAckFailure: suspend (String) -> Unit,
         onProgressDeliveryFailure: suspend (String) -> Unit,
+        peerProgress: PeerProgressMemory?,
+        onProgressSending: (sent: Int, total: Int) -> Unit,
     ): DeviceInfo {
         // Tagged by phase (connect vs the actual read) rather than left as a bare
         // TimeoutCancellationException — see MulePhaseTimeoutException's own doc for why:
@@ -700,36 +734,57 @@ class MulePullClient(
                 }
             }
             // Piggybacked the same way the ack write above is — see readDeviceInfo's own doc on
-            // progressToDeliver/progressRaceLabel. Own settle delay regardless of whether the ack
+            // progressToDeliver. Own settle delay regardless of whether the ack
             // block above ran: MuleTuning.INTER_OPERATION_SETTLE_DELAY's own doc is explicit that the issue
             // it fixes is a second GATT operation following the first too soon, "regardless of
             // which operation goes first" — this is always at least the second GATT operation on
             // this connection (the DeviceInfo read was the first), whether or not an ack write
             // happened in between.
-            // Only what changed since the peer's own reported checkpoint (see
-            // [ProgressPayload.deltaSince]) — a peer already holding most of a big race is sent a
-            // few entries, not the whole file. Nothing newer than its checkpoint means nothing to
-            // send at all (also covers a peer that's somehow AHEAD of this copy, which a full
-            // re-send would only have dragged backwards).
-            val progressDelta = progressToDeliver?.deltaSince(info.progressGeneratedAt)
-            if (progressToDeliver != null && progressDelta != null && progressRaceLabel != null &&
-                shouldDeliverProgress(info.raceLabel, info.progressGeneratedAt, progressRaceLabel, progressToDeliver.generatedAt) &&
-                (progressDelta.entries.isNotEmpty() || info.progressGeneratedAt.isNullOrBlank())
-            ) {
-                delay(MuleTuning.INTER_OPERATION_SETTLE_DELAY)
+            // Page by page from the peer's own reported vector (see [pageSince]): a peer already
+            // holding most of a big race is sent the few pages it lacks, not the whole log, and a
+            // link that drops costs only the page in flight — the next visit starts from the vector
+            // the peer then reports. Each page is its own write with its own timeout, and the
+            // peer's vector is assumed to advance by what was just written (a write that was
+            // acknowledged was applied: the pages are contiguous from the vector it reported).
+            // Nothing newer than its vector means nothing to send at all (also covers a peer that is
+            // somehow AHEAD of this copy).
+            if (progressToDeliver != null && shouldDeliverProgress(info.raceLabel, progressToDeliver.raceLabel)) {
+                var peerVector = peerProgress?.reported(info) ?: parseVector(info.progressVector)
+                var first = true
+                var sentPages = 0
+                var sentRecords = 0
+                // What this visit will send: the peer's whole shortfall, up to the visit's page budget.
+                val visitRecords = minOf(
+                    recordsAfter(progressToDeliver.logs, peerVector),
+                    ProgressTuning.MAX_PAGES_PER_VISIT * ProgressTuning.BLE_PAGE_RECORDS,
+                )
                 try {
-                    withTimeout(MuleTuning.PROGRESS_DELIVERY_TIMEOUT) { deliverProgressPayload(advertisement, progressDelta) }
-                    Log.d(TAG, "progress delivered to address=${advertisement.address} generatedAt=${progressDelta.generatedAt} entries=${progressDelta.entries.size}")
+                    while (sentPages < ProgressTuning.MAX_PAGES_PER_VISIT) {
+                        val next = pageSince(progressToDeliver.logs, peerVector, ProgressTuning.BLE_PAGE_RECORDS)
+                        if (next.pages.isEmpty()) break
+                        if (first) {
+                            onProgressSending(0, visitRecords)
+                            delay(MuleTuning.INTER_OPERATION_SETTLE_DELAY)
+                        }
+                        first = false
+                        withTimeout(MuleTuning.PROGRESS_DELIVERY_TIMEOUT) { deliverProgressPayload(advertisement, ProgressPayload(pages = next.pages, more = next.more)) }
+                        peerVector = peerVector + next.pages.associate { it.author to it.upTo }
+                        peerProgress?.delivered(info, peerVector)
+                        sentPages++
+                        sentRecords += next.pages.sumOf { it.records.size }
+                        onProgressSending(sentRecords, visitRecords)
+                    }
+                    if (sentPages > 0) Log.d(TAG, "progress delivered to address=${advertisement.address} pages=$sentPages vector=${encodeVector(peerVector)}")
                 } catch (e: CancellationException) {
                     // Same posture as the ack write just above — only our own timeout is
                     // best-effort; a genuine outer cancellation must still propagate.
                     if (e !is TimeoutCancellationException) throw e
                     val reason = describeConnectFailure(MulePhaseTimeoutException("delivering progress", e))
-                    Log.w(TAG, "progress delivery timed out for address=${advertisement.address} — DeviceInfo read above still counts", e)
+                    Log.w(TAG, "progress delivery timed out for address=${advertisement.address} after $sentPages pages — DeviceInfo read above still counts", e)
                     onProgressDeliveryFailure(reason)
                 } catch (e: Throwable) {
                     val reason = describeConnectFailure(e)
-                    Log.w(TAG, "progress delivery failed for address=${advertisement.address} — DeviceInfo read above still counts", e)
+                    Log.w(TAG, "progress delivery failed for address=${advertisement.address} after $sentPages pages — DeviceInfo read above still counts", e)
                     onProgressDeliveryFailure(reason)
                 }
             }

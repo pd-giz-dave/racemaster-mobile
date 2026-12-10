@@ -298,14 +298,14 @@ class BibsModeViewModel(
                 combine(
                     bibsModeRepository.observeLastSyncedAtMillis(raceId),
                     serverStatusRepository.state,
-                    progressRepository.current,
+                    progressRepository.observeEntries(raceId),
                 ) { lastSyncedAtMillis, serverStatus, progress -> Triple(lastSyncedAtMillis, serverStatus, progress) },
                 combine(
                     raceRepository.observeLineSyncs(raceId),
                     raceRepository.observeOpenLocations(raceId, HistoryMode.BIBS),
                 ) { lineSyncs, openLocations -> lineSyncs to openLocations },
             ) { race, entries, unsyncedCount, (lastSyncedAtMillis, serverStatus, progress), (lineSyncs, openLocations) ->
-                val progressEntries = progress?.takeIf { it.raceId == raceId }?.entries.orEmpty()
+                val progressEntries = progress
                 RaceContext(race, entries, unsyncedCount, lastSyncedAtMillis, linesWithAnySync(lineSyncs), serverStatus, progressEntries, openLocations)
             }
         }

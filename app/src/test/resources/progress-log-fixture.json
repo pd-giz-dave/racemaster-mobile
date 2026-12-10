@@ -1,0 +1,686 @@
+{
+ "vector": "aaaa0001.32,bbbb0002.2",
+ "pages": [
+  {
+   "author": "aaaa0001",
+   "from": 0,
+   "upTo": 32,
+   "records": [
+    {
+     "lineNumber": 1,
+     "stamp": 1000000,
+     "bib": 0,
+     "set": {
+      "raceName": "Spring 5k",
+      "raceDate": "23/08/2026",
+      "course": "Seniors",
+      "timingMethod": "Beacons"
+     }
+    },
+    {
+     "lineNumber": 2,
+     "stamp": 1000001,
+     "bib": 1,
+     "set": {
+      "name": "Runner 1",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 3,
+     "stamp": 1000002,
+     "bib": 2,
+     "set": {
+      "name": "Runner 2",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 4,
+     "stamp": 1000003,
+     "bib": 3,
+     "set": {
+      "name": "Runner 3",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 5,
+     "stamp": 1000004,
+     "bib": 4,
+     "set": {
+      "name": "Runner 4",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 6,
+     "stamp": 1000005,
+     "bib": 5,
+     "set": {
+      "name": "Runner 5",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 7,
+     "stamp": 1000006,
+     "bib": 6,
+     "set": {
+      "name": "Runner 6",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 8,
+     "stamp": 1000007,
+     "bib": 7,
+     "set": {
+      "name": "Runner 7",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 9,
+     "stamp": 1000008,
+     "bib": 8,
+     "set": {
+      "name": "Runner 8",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 10,
+     "stamp": 1000009,
+     "bib": 9,
+     "set": {
+      "name": "Runner 9",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 11,
+     "stamp": 1000010,
+     "bib": 10,
+     "set": {
+      "name": "Runner 10",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 12,
+     "stamp": 1000011,
+     "bib": 11,
+     "set": {
+      "name": "Runner 11",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 13,
+     "stamp": 1000012,
+     "bib": 12,
+     "set": {
+      "name": "Runner 12",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 14,
+     "stamp": 1000013,
+     "bib": 13,
+     "set": {
+      "name": "Runner 13",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 15,
+     "stamp": 1000014,
+     "bib": 14,
+     "set": {
+      "name": "Runner 14",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 16,
+     "stamp": 1000015,
+     "bib": 15,
+     "set": {
+      "name": "Runner 15",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 17,
+     "stamp": 1000016,
+     "bib": 16,
+     "set": {
+      "name": "Runner 16",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 18,
+     "stamp": 1000017,
+     "bib": 17,
+     "set": {
+      "name": "Runner 17",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 19,
+     "stamp": 1000018,
+     "bib": 18,
+     "set": {
+      "name": "Runner 18",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 20,
+     "stamp": 1000019,
+     "bib": 19,
+     "set": {
+      "name": "Runner 19",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 21,
+     "stamp": 1000020,
+     "bib": 20,
+     "set": {
+      "name": "Runner 20",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 22,
+     "stamp": 1000021,
+     "bib": 21,
+     "set": {
+      "name": "Runner 21",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 23,
+     "stamp": 1000022,
+     "bib": 22,
+     "set": {
+      "name": "Runner 22",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 24,
+     "stamp": 1000023,
+     "bib": 23,
+     "set": {
+      "name": "Runner 23",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 25,
+     "stamp": 1000024,
+     "bib": 24,
+     "set": {
+      "name": "Runner 24",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 26,
+     "stamp": 1000025,
+     "bib": 25,
+     "set": {
+      "name": "Runner 25",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 27,
+     "stamp": 1000026,
+     "bib": 26,
+     "set": {
+      "name": "Runner 26",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 28,
+     "stamp": 1000027,
+     "bib": 27,
+     "set": {
+      "name": "Runner 27",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 29,
+     "stamp": 1000028,
+     "bib": 28,
+     "set": {
+      "name": "Runner 28",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 30,
+     "stamp": 1000029,
+     "bib": 29,
+     "set": {
+      "name": "Runner 29",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 31,
+     "stamp": 1000030,
+     "bib": 30,
+     "set": {
+      "name": "Runner 30",
+      "category": "MSEN"
+     }
+    },
+    {
+     "lineNumber": 32,
+     "stamp": 2000000,
+     "bib": 5,
+     "set": {
+      "beaconClosedAt": "2026/08/23 10:00:00",
+      "beaconNumber": 77,
+      "beaconBatteryPercent": 81,
+      "cp1": "10:11:12",
+      "cp3": "10:42:17"
+     }
+    }
+   ]
+  },
+  {
+   "author": "bbbb0002",
+   "from": 0,
+   "upTo": 2,
+   "records": [
+    {
+     "lineNumber": 1,
+     "stamp": 3000000,
+     "bib": 10,
+     "set": {
+      "name": "Renamed Runner"
+     }
+    },
+    {
+     "lineNumber": 2,
+     "stamp": 3000001,
+     "bib": 30,
+     "remove": true
+    }
+   ]
+  }
+ ],
+ "view": {
+  "raceName": "Spring 5k",
+  "raceDate": "23/08/2026",
+  "course": "Seniors",
+  "timingMethod": "Beacons",
+  "generatedAt": "1970-01-01T00:50:00.001Z",
+  "entries": [
+   {
+    "bibNumber": 1,
+    "name": "Runner 1",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 2,
+    "name": "Runner 2",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 3,
+    "name": "Runner 3",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 4,
+    "name": "Runner 4",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 5,
+    "name": "Runner 5",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {
+     "1": "10:11:12",
+     "3": "10:42:17"
+    },
+    "beaconNumber": 77,
+    "beaconClosedAt": "2026/08/23 10:00:00",
+    "beaconBatteryPercent": 81,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 6,
+    "name": "Runner 6",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 7,
+    "name": "Runner 7",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 8,
+    "name": "Runner 8",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 9,
+    "name": "Runner 9",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 10,
+    "name": "Renamed Runner",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 11,
+    "name": "Runner 11",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 12,
+    "name": "Runner 12",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 13,
+    "name": "Runner 13",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 14,
+    "name": "Runner 14",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 15,
+    "name": "Runner 15",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 16,
+    "name": "Runner 16",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 17,
+    "name": "Runner 17",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 18,
+    "name": "Runner 18",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 19,
+    "name": "Runner 19",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 20,
+    "name": "Runner 20",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 21,
+    "name": "Runner 21",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 22,
+    "name": "Runner 22",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 23,
+    "name": "Runner 23",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 24,
+    "name": "Runner 24",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 25,
+    "name": "Runner 25",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 26,
+    "name": "Runner 26",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 27,
+    "name": "Runner 27",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 28,
+    "name": "Runner 28",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   },
+   {
+    "bibNumber": 29,
+    "name": "Runner 29",
+    "category": "MSEN",
+    "startTime": "",
+    "finishTime": "",
+    "cpTimes": {},
+    "beaconNumber": 0,
+    "beaconClosedAt": "",
+    "beaconBatteryPercent": null,
+    "beaconCountedAt": ""
+   }
+  ]
+ }
+}

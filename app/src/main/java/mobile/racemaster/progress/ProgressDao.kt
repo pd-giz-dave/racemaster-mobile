@@ -8,9 +8,8 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ProgressDao {
-    // REPLACE, not IGNORE — a re-delivery of the same race's progress (a newer generatedAt, or
-    // even an identical one re-sent) always supersedes whatever this device was already holding
-    // for that raceId, same "last write wins" reasoning as LineSyncDao's own REPLACE.
+    // REPLACE, not IGNORE — the view is rebuilt from the logs on every change, so the newest build
+    // always supersedes whatever this device held for that raceId.
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ProgressEntity)
 
@@ -32,4 +31,17 @@ interface ProgressDao {
 
     @Query("DELETE FROM progress WHERE raceId = :raceId")
     suspend fun deleteByRaceId(raceId: Long)
+
+    // ---- the per-author logs behind the view (ProgressLogEntity) ----
+
+    @Query("SELECT * FROM progress_log WHERE raceId = :raceId")
+    suspend fun getLogs(raceId: Long): List<ProgressLogEntity>
+
+    // REPLACE on (raceId, author): an author's log is rewritten whole each time it grows (it is
+    // folded, so it stays about as small as the race's facts).
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLogs(entities: List<ProgressLogEntity>)
+
+    @Query("DELETE FROM progress_log WHERE raceId = :raceId")
+    suspend fun deleteLogs(raceId: Long)
 }

@@ -2,6 +2,8 @@ package mobile.racemaster.mule
 
 import kotlinx.serialization.json.Json
 import mobile.racemaster.ble.BleTuning
+import mobile.racemaster.progress.ProgressTuning
+import mobile.racemaster.progress.reportedVectorText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -162,29 +164,20 @@ class MulePullClientTest {
         assertEquals(request.requestKey, decoded.requestKey)
     }
 
-    // shouldDeliverProgress — the bandwidth-saving gate behind readDeviceInfo's own
-    // progressToDeliver/progressRaceLabel piggybacking (mirrors deliverProgress's own decision
-    // in the racemaster web app's js/mule-ble.js).
+    // shouldDeliverProgress — the race gate behind readDeviceInfo's own progressToDeliver
+    // piggybacking (mirrors deliverProgress's own race match in the racemaster web app's
+    // js/mule-ble.js). Whether the peer already holds everything is decided by paging from its
+    // reported vector (see ProgressLogTest.pageSinceSendsOnlyWhatTheReceiverLacks...).
 
     @Test
-    fun deliversWhenRaceMatchesAndGeneratedAtDiffers() {
-        assertTrue(shouldDeliverProgress("race-a", "2020-01-01T00:00:00.000Z", "race-a", "2026-08-23T10:00:00.000Z"))
+    fun deliversWhenTheRaceMatches() {
+        assertTrue(shouldDeliverProgress("race-a", "race-a"))
     }
 
     @Test
-    fun deliversWhenRaceMatchesAndPeerHasNeverHeldAnyProgressYet() {
-        assertTrue(shouldDeliverProgress("race-a", null, "race-a", "2026-08-23T10:00:00.000Z"))
-    }
-
-    @Test
-    fun doesNotDeliverWhenThePeerAlreadyHasThisExactGeneratedAt() {
-        assertEquals(false, shouldDeliverProgress("race-a", "2026-08-23T10:00:00.000Z", "race-a", "2026-08-23T10:00:00.000Z"))
-    }
-
-    @Test
-    fun doesNotDeliverWhenTheRaceLabelsDifferRegardlessOfGeneratedAt() {
-        assertEquals(false, shouldDeliverProgress("race-b", "2020-01-01T00:00:00.000Z", "race-a", "2026-08-23T10:00:00.000Z"))
-        assertEquals(false, shouldDeliverProgress("race-b", null, "race-a", "2026-08-23T10:00:00.000Z"))
+    fun doesNotDeliverWhenTheRaceLabelsDiffer() {
+        assertEquals(false, shouldDeliverProgress("race-b", "race-a"))
+        assertEquals(false, shouldDeliverProgress("", "race-a"))
     }
 
     // DeviceInfo must arrive in ONE read response (see BleTuning.REQUESTED_MTU): a value
@@ -203,7 +196,8 @@ class MulePullClientTest {
             relayCount = Int.MAX_VALUE,
             relayManifestVersion = Int.MAX_VALUE,
             pollIntervalMs = Long.MAX_VALUE,
-            progressGeneratedAt = "2026-09-25T14:04:51.115Z",
+            // the most authors ProgressTuning.MAX_REPORTED_AUTHORS lets it report, at the longest line numbers
+            progressVector = reportedVectorText((1..ProgressTuning.MAX_REPORTED_AUTHORS + 3).associate { "aaaa000$it" to Long.MAX_VALUE - it }),
         )
         val size = peripheralJson.encodeToString(worstCase).toByteArray(Charsets.UTF_8).size
 

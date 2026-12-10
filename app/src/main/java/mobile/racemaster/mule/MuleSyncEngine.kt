@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,8 +29,14 @@ import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.platformstatus.BleConnectionLog
 import mobile.racemaster.platformstatus.BluetoothStateRepository
 import mobile.racemaster.platformstatus.ConnectHealth
+import mobile.racemaster.progress.ProgressVector
 import mobile.racemaster.progress.ProgressRepository
-import mobile.racemaster.progress.toPayload
+import mobile.racemaster.progress.chunkEnvelope
+import mobile.racemaster.progress.HeldProgress
+import mobile.racemaster.progress.ProgressTuning
+import mobile.racemaster.progress.mergePages
+import mobile.racemaster.progress.pagesNotYetHeld
+import mobile.racemaster.progress.parseVector
 import mobile.racemaster.race.RaceRepository
 import mobile.racemaster.settings.AppMode
 import mobile.racemaster.settings.SettingsRepository
@@ -279,6 +286,7 @@ class MuleSyncEngine(
     fun stop() {
         if (!lifecycle.stop()) return
         scanJob = null
+        transferTracker.clearAll()
     }
 
     // Polls rather than registering a BluetoothAdapter.ACTION_STATE_CHANGED receiver — this
@@ -517,9 +525,25 @@ class MuleSyncEngine(
                         .onFailure { Log.w(TAG, "server adoption failed: raceId=$raceId -> $adoptedLabel", it) }
                     race = raceRepository.getRace(raceId) ?: continue
                 }
-                progressRepository.refreshFromServer(baseUrl, token, raceId, race.label)
+                try {
+                    progressRepository.refreshFromServer(baseUrl, token, raceId, race.label) { applied ->
+                        transferTracker.set(SERVER_FETCH_SLOT, MuleTransfer(TransferKind.SERVER_FETCH, race.label, applied))
+                    }
+                } finally {
+                    transferTracker.clear(SERVER_FETCH_SLOT)
+                }
             }
         }
+    }
+
+    /** The progress this device offers the peers it visits this tick: the active race's logs, loaded
+     *  from disk if this process has not touched them yet (an app restart) — null if there is no
+     *  active race or nothing is stored for it. */
+    private suspend fun heldProgress(): HeldProgress? {
+        progressRepository.current.value?.let { return it }
+        val raceId = settingsRepository.activeRaceId.first() ?: return null
+        val race = raceRepository.getRace(raceId) ?: return null
+        return progressRepository.heldFor(raceId, race.label)
     }
 
     private suspend fun relayPeerAdoptions() {
@@ -531,10 +555,11 @@ class MuleSyncEngine(
             if (target == peer.raceLabel) continue
             val peerId = requireNotNull(peer.deviceId)
             // A copy of this race already queued for the peer (an earlier tick, not handed on yet)
-            // means only what changed since it needs fetching — see progressPayloadFor's own doc.
+            // means only the pages past it need fetching — see progressPayloadFor's own doc.
             val queued = progressRepository.pendingTargetedProgress(peerId, settingsRepository.raceStaleAfterDays.first())
-                ?.takeIf { it.targetRaceLabel == target && it.generatedAt.isNotBlank() }
-            val payload = muleRepository.progressPayloadFor(target, since = queued?.generatedAt)
+                ?.takeIf { it.targetRaceLabel == target && it.pages.isNotEmpty() }
+            val since = queued?.pages?.associate { it.author to it.upTo }.orEmpty()
+            val payload = muleRepository.progressPayloadFor(target, since = since)
                 ?.copy(targetRaceLabel = target) ?: continue
             progressRepository.cacheTargetedProgress(peerId, payload)
             Log.i(TAG, "server adoption queued for peer ${peer.deviceName}: ${peer.raceLabel} -> $target")
@@ -594,6 +619,49 @@ class MuleSyncEngine(
     // throughput (there is one connect slot anyway); it just keeps each peer's calls together.
     private val visitGate = kotlinx.coroutines.sync.Mutex()
 
+    // What is transferring right now, for the Mule screen: one slot per peer visit (its phases replace
+    // each other) plus one each for the server push and the server fetch, which run on their own loops
+    // and so show up alongside a Bluetooth visit rather than waiting for it. See TransferTracker.
+    private val transferTracker = TransferTracker()
+
+    // Records stored by Bluetooth pulls so far, so a forced sync can tell whether its pull left
+    // anything new to push.
+    private val pulledRecordsCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    val transfers: StateFlow<List<MuleTransfer>> = transferTracker.active
+
+    // One Bluetooth visit runs at a time (visitGate), so its transfer line has one fixed slot.
+    private val peerSlot = "peer"
+
+    // What the transfer line calls the phone being visited. A phone seen for the first time has only a
+    // BLE address until its DeviceInfo is read, and an address says nothing to the operator, so the
+    // visit starts out as "a nearby phone" and takes the phone's name as soon as it has been read.
+    // (The connect-attempt statistics still key on the address: see recordingAttempt.)
+    @Volatile private var visitingName: String = UNNAMED_PEER
+
+    private fun nameVisit(name: String) {
+        visitingName = name.ifBlank { UNNAMED_PEER }
+    }
+
+    private fun showPeerTransfer(kind: TransferKind, done: Long = 0, total: Long? = null, peer: String = visitingName) {
+        transferTracker.set(
+            peerSlot,
+            MuleTransfer(kind, peer, done.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), total?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt()),
+        )
+    }
+
+    /** One peer's visit under [visitGate], with its transfer slot cleared however it ends. */
+    private suspend fun visitPeer(knownName: String, body: suspend () -> Unit) {
+        visitGate.withLock {
+            nameVisit(knownName)
+            showPeerTransfer(TransferKind.VISIT)
+            try {
+                body()
+            } finally {
+                transferTracker.clear(peerSlot)
+            }
+        }
+    }
+
     /** Removes [key]'s unresolved entry from the list when another entry has already resolved the
      *  same phone (see [isSupersededByResolved]). True if it was removed. */
     private fun dropIfSupersededByResolved(key: String, device: DiscoveredDevice): Boolean {
@@ -626,7 +694,7 @@ class MuleSyncEngine(
             // One first-sighting resolve at a time. There's only one connect slot anyway, so this
             // costs nothing — and it means each one re-checks, after waiting its turn, whether the
             // phone behind it has been resolved by an earlier one (see resolveFirstSighting).
-            firstSightingGate.withLock { visitGate.withLock { resolveFirstSighting(key) } }
+            firstSightingGate.withLock { visitPeer(discoveredFlow.value[key]?.deviceName.orEmpty()) { resolveFirstSighting(key) } }
         } finally {
             resolvingKeys.remove(key)
         }
@@ -641,11 +709,11 @@ class MuleSyncEngine(
         if (dropIfSupersededByResolved(key, device)) return
         // Whatever progress this Mule is currently holding (BLE delivery or direct server
         // fetch), offered to this peer too — see MuleRepository.readDeviceInfo's own
-        // progressToDeliver/progressRaceLabel doc. Actual delivery only happens if this peer's
-        // own freshly-read race matches and it doesn't already have this exact copy — resolving
+        // progressToDeliver doc. Actual delivery only happens if this peer's
+        // own freshly-read race matches, and then only the pages past its reported vector — resolving
         // this snapshot once, up front, rather than re-reading the flow after the connect below,
         // keeps what gets offered consistent with whatever this whole call was decided against.
-        val heldProgress = progressRepository.current.value
+        val heldProgress = heldProgress()
         // Falls back to the raw key (a BLE address, pre-resolve) when there's no name yet —
         // see BluetoothStateRepository.recordConnectAttempt's own doc for what this identifies.
         val peerLabel = device.deviceName.ifBlank { key }
@@ -661,7 +729,8 @@ class MuleSyncEngine(
         val result = runCatching {
             muleRepository.readDeviceInfo(
                 device.requiredAdvertisement,
-                progressToDeliver = heldProgress?.toPayload(), progressRaceLabel = heldProgress?.raceLabel,
+                progressToDeliver = heldProgress,
+                onProgressSending = { sent, total -> showPeerTransfer(TransferKind.SEND_PROGRESS, sent.toLong(), total.toLong()) },
                 freshAdvertisement = { discoveredFlow.value[key]?.advertisement },
             )
         }
@@ -673,11 +742,12 @@ class MuleSyncEngine(
             return
         }
         Log.d(TAG, "first-sighting connect succeeded: key=$key deviceId=${info.deviceId} deviceName=${info.deviceName}")
+        nameVisit(info.deviceName)
         val since = muleRepository.lastPulledLineNumber(info.deviceId, info.raceLabel)
         // A first sighting only reads DeviceInfo — it pulls nothing. So what it can vouch for is the
         // cursor, not the peer's whole log: see confirmedLineAfterFirstSighting for why.
         mergeDeviceInfo(key, device, info, since, confirmedLineNumber = confirmedLineAfterFirstSighting(info.lastLineNumber, since))
-        deliverTargetedProgressIfPending(device.requiredAdvertisement, info.deviceId, peerLabel)
+        deliverTargetedProgressIfPending(device.requiredAdvertisement, info.deviceId, peerLabel, peerHeld(info.deviceId, info.raceLabel))
         deliverAnnouncedRacesIfAny(device.requiredAdvertisement, peerLabel)
     }
 
@@ -693,16 +763,60 @@ class MuleSyncEngine(
     // success only — see ProgressRepository.evictTargetedProgress's own doc for why a failed
     // handoff deliberately leaves the cache entry alone instead (simply retried next tick, same
     // self-correcting posture as every other best-effort delivery in this file).
-    private suspend fun deliverTargetedProgressIfPending(advertisement: AdvertisementDto, targetDeviceId: String, peerLabel: String) {
+    private suspend fun deliverTargetedProgressIfPending(
+        advertisement: AdvertisementDto,
+        targetDeviceId: String,
+        peerLabel: String,
+        // What the target is known to hold: its own report when this device read it just now, or what
+        // the relay in front of it last read. Pages it already has are dropped, not carried across
+        // Bluetooth again (null: nothing known, send everything).
+        targetHolds: ProgressVector? = null,
+    ) {
         val maxAgeDays = settingsRepository.raceStaleAfterDays.first()
-        val pending = progressRepository.pendingTargetedProgress(targetDeviceId, maxAgeDays) ?: return
-        runCatching { muleRepository.deliverTargetedProgress(advertisement, targetDeviceId, pending) }
-            .onSuccess {
-                progressRepository.evictTargetedProgress(targetDeviceId)
-                Log.d(TAG, "targeted progress handed off: targetDeviceId=$targetDeviceId via=$peerLabel")
+        val held = progressRepository.pendingTargetedProgress(targetDeviceId, maxAgeDays) ?: return
+        val pending = if (targetHolds == null) held else held.copy(pages = pagesNotYetHeld(held.pages, targetHolds))
+        if (targetHolds != null && pending.pages.isEmpty() && held.pages.isNotEmpty()) {
+            progressRepository.evictTargetedProgress(targetDeviceId)
+            Log.d(TAG, "targeted progress already held: targetDeviceId=$targetDeviceId via=$peerLabel dropped=${held.pages.sumOf { it.records.size }} records")
+            return
+        }
+        // The held envelope may carry a whole log (a late joiner); a Bluetooth write carries one small
+        // page, so it goes out in pieces. Only the pieces actually written are dropped from the inbox:
+        // a link that dies half way costs the piece in flight, and the rest stay queued for the next
+        // visit — see MulePullClient.deliverTargetedProgress.
+        val pieces = chunkEnvelope(pending, ProgressTuning.BLE_PAGE_RECORDS)
+        // Records written after each piece, for the transfer line (one visit writes at most
+        // MAX_PAGES_PER_VISIT pieces, see MulePullClient.deliverTargetedProgress).
+        val recordsAfterPiece = pieces.take(ProgressTuning.MAX_PAGES_PER_VISIT)
+            .runningFold(0L) { acc, piece -> acc + piece.pages.sumOf { it.records.size } }
+        showPeerTransfer(TransferKind.RELAY_PROGRESS, 0, recordsAfterPiece.last())
+        val result = runCatching {
+            muleRepository.deliverTargetedProgress(advertisement, targetDeviceId, pieces) { n ->
+                showPeerTransfer(TransferKind.RELAY_PROGRESS, recordsAfterPiece[n], recordsAfterPiece.last())
+            }
+        }
+        showPeerTransfer(TransferKind.VISIT)
+        result
+            .onSuccess { delivered ->
+                val rest = pieces.drop(delivered)
+                muleRepository.recordPeerProgressDelivered(targetDeviceId, pieces.take(delivered).flatMap { it.pages })
+                if (rest.isEmpty()) {
+                    progressRepository.evictTargetedProgress(targetDeviceId)
+                } else {
+                    progressRepository.replaceTargetedProgress(
+                        targetDeviceId,
+                        pending.copy(pages = rest.fold(emptyList()) { acc, piece -> mergePages(acc, piece.pages) }, more = false),
+                    )
+                }
+                Log.d(TAG, "targeted progress handed off: targetDeviceId=$targetDeviceId via=$peerLabel pieces=$delivered/${pieces.size}")
             }
             .onFailure { Log.w(TAG, "targeted progress handoff failed: targetDeviceId=$targetDeviceId via=$peerLabel", it) }
     }
+
+    // What is remembered of the peer's progress cursor, as of its last DeviceInfo read here (and any
+    // hand-off since). Null until it has been read: a restart empties it.
+    private fun peerHeld(deviceId: String, raceLabel: String): ProgressVector? =
+        muleRepository.peerProgressVector(deviceId, raceLabel)?.let { parseVector(it) }
 
     /** Broadcasts whatever this device's own [MuleRepository.announcedRaces] currently holds
      *  (the web app's own currently-loaded race(s), relayed from its WiFi-bridge connection — see
@@ -763,6 +877,9 @@ class MuleSyncEngine(
         confirmedLineNumber: Long = info.lastLineNumber,
     ) {
         val newKey = info.deviceId
+        // What this peer holds of its race's progress right now — offered to a web app that can only
+        // reach the peer through this Mule (see RelayManifestEntry.progressVector).
+        muleRepository.recordPeerProgressVector(info.deviceId, info.raceLabel, info.progressVector)
         val current = discoveredFlow.value
         val base = current[newKey] ?: device
         val outstanding = (info.lastLineNumber - lastPulledLineNumber).coerceAtLeast(0).toInt()
@@ -950,7 +1067,7 @@ class MuleSyncEngine(
         // Resolved once for the whole tick (not per-device) — see refreshDeviceInfo's own
         // matching doc for why a snapshot up front, rather than re-reading the flow per device,
         // keeps what's offered to every peer this tick consistent with each other.
-        val heldProgress = progressRepository.current.value
+        val heldProgress = heldProgress()
         // Seeded from last tick's relay rows (see the loop below and its final assembly) —
         // under the new connect-gating, most peers are skipped on most ticks, so relayFlow can
         // no longer be rebuilt purely from whatever this one tick happens to touch (that used
@@ -996,7 +1113,7 @@ class MuleSyncEngine(
             // bounded inside MulePullClient itself (see its sharedConnectSemaphore doc) — every
             // muleRepository call below routes through one of its gated primitives, so nothing
             // extra needs to be acquired at this call site.
-            visitGate.withLock {
+            visitPeer(device.deviceName) {
                 // This peer is being freshly checked this tick — drop whatever relay rows it
                 // contributed last time so they don't linger alongside (or diverge from) what it's
                 // about to report now; replaced below if it still has any to offer.
@@ -1024,7 +1141,7 @@ class MuleSyncEngine(
                 val periodicResult = runCatching {
                     muleRepository.readDeviceInfo(
                         device.requiredAdvertisement, device.deviceId, device.raceLabel,
-                        progressToDeliver = heldProgress?.toPayload(), progressRaceLabel = heldProgress?.raceLabel,
+                        progressToDeliver = heldProgress,
                         // The read itself can succeed (this device stays green/reachable) even
                         // while its piggybacked sink-confirmation ack keeps failing underneath —
                         // see MulePullClient.readDeviceInfoOnce's own doc for why that's
@@ -1038,6 +1155,7 @@ class MuleSyncEngine(
                         onAckFailure = { reason -> tickFailure = "Confirmation relay to $peerLabel failed: $reason" },
                         // Same reasoning, for a still-broken progress relay.
                         onProgressDeliveryFailure = { reason -> tickFailure = "Progress relay to $peerLabel failed: $reason" },
+                        onProgressSending = { sent, total -> showPeerTransfer(TransferKind.SEND_PROGRESS, sent.toLong(), total.toLong()) },
                         freshAdvertisement = { discoveredFlow.value[key]?.advertisement },
                         onDialed = { dialed = it },
                     )
@@ -1045,9 +1163,11 @@ class MuleSyncEngine(
                     .recordingAttempt(peerLabel)
                     .onFailure { Log.w(TAG, "periodic connect failed: key=$key deviceId=${device.deviceId}", it) }
                 val freshInfo = periodicResult.getOrNull()
+                freshInfo?.let { nameVisit(it.deviceName) }
+                showPeerTransfer(TransferKind.VISIT)
                 if (freshInfo == null) {
                     markUnreachable(key, device, periodicResult.exceptionOrNull())
-                    return@withLock
+                    return@visitPeer
                 }
                 val since = muleRepository.lastPulledLineNumber(freshInfo.deviceId, freshInfo.raceLabel)
                 // See effectiveSince's own doc for what a reset here means and why. Computed
@@ -1056,7 +1176,7 @@ class MuleSyncEngine(
                 val raceLikelyReset = freshInfo.lastLineNumber < since
                 val effectiveSince = effectiveSince(freshInfo.lastLineNumber, since)
                 mergeDeviceInfo(key, device, freshInfo, effectiveSince)
-                deliverTargetedProgressIfPending(dialed, freshInfo.deviceId, peerLabel)
+                deliverTargetedProgressIfPending(dialed, freshInfo.deviceId, peerLabel, peerHeld(freshInfo.deviceId, freshInfo.raceLabel))
                 deliverAnnouncedRacesIfAny(dialed, peerLabel)
                 val hasNewData = freshInfo.lastLineNumber - effectiveSince > 0
                 Log.d(TAG, "pull decision: key=$key deviceId=${freshInfo.deviceId} lastLineNumber=${freshInfo.lastLineNumber} since=$effectiveSince raceLikelyReset=$raceLikelyReset hasNewData=$hasNewData")
@@ -1067,6 +1187,7 @@ class MuleSyncEngine(
                             sourceLastLineNumber = freshInfo.lastLineNumber,
                             currentSince = { muleRepository.lastPulledLineNumber(freshInfo.deviceId, freshInfo.raceLabel) },
                         ) { since, maxRecords ->
+                            showPeerTransfer(TransferKind.PULL, since - effectiveSince, freshInfo.lastLineNumber - effectiveSince)
                             muleRepository.pullFrom(
                                 dialed,
                                 freshInfo.raceLabel,
@@ -1077,6 +1198,8 @@ class MuleSyncEngine(
                             ).also { got -> bleConnectionLog.log("pull", "page: $peerLabel since=$since got=$got of last=${freshInfo.lastLineNumber}") }
                         }
                     }.recordingAttempt(peerLabel)
+                    showPeerTransfer(TransferKind.VISIT)
+                    result.getOrNull()?.let { pulledRecordsCounter.addAndGet(it) }
                     result.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
                     result.onSuccess {
                         // Reflects the drop in outstanding lines immediately rather than waiting for
@@ -1084,7 +1207,8 @@ class MuleSyncEngine(
                         runCatching {
                             muleRepository.readDeviceInfo(
                                 dialed,
-                                progressToDeliver = heldProgress?.toPayload(), progressRaceLabel = heldProgress?.raceLabel,
+                                progressToDeliver = heldProgress,
+                                onProgressSending = { sent, total -> showPeerTransfer(TransferKind.SEND_PROGRESS, sent.toLong(), total.toLong()) },
                                 freshAdvertisement = { discoveredFlow.value[key]?.advertisement },
                             )
                         }
@@ -1118,13 +1242,19 @@ class MuleSyncEngine(
                 // ever cache a targeted entry addressed to this device's own id under this path;
                 // case-1 direct delivery just above already covers that).
                 for (entry in relayEntries) {
-                    deliverTargetedProgressIfPending(dialed, entry.originDeviceId, peerLabel)
+                    deliverTargetedProgressIfPending(dialed, entry.originDeviceId, peerLabel, entry.progressVector?.let { parseVector(it) })
                 }
 
                 for (entry in relevantRelayEntries(myDeviceId, relayEntries)) {
                     val relayKey = "relay:${entry.originDeviceId}:${entry.originRaceLabel}"
                     val relaySince = muleRepository.lastPulledLineNumber(entry.originDeviceId, entry.originRaceLabel)
-                    val effectiveRelaySince = effectiveSince(entry.lastLineNumber, relaySince)
+                    // Never the "pull from scratch" reset that effectiveSince gives a direct read. A relay
+                    // reporting less than this device already holds of the origin is simply behind (it
+                    // copies the origin on its own schedule), not evidence that the origin's race was
+                    // reset: only the origin itself can say that. Treating it as a reset re-pulled the
+                    // origin's log from line 0 through the relay, and the batch's NewRace marker then
+                    // wiped every row already held (see storePulledRecords), over and over.
+                    val effectiveRelaySince = relaySince
                     val outstanding = (entry.lastLineNumber - effectiveRelaySince).coerceAtLeast(0).toInt()
                     relayRows[relayKey] = DiscoveredDevice(
                         deviceKey = relayKey,
@@ -1144,6 +1274,16 @@ class MuleSyncEngine(
                             sourceLastLineNumber = entry.lastLineNumber,
                             currentSince = { muleRepository.lastPulledLineNumber(entry.originDeviceId, entry.originRaceLabel) },
                         ) { since, maxRecords ->
+                            // With nothing outstanding this pull exists only to deliver an owed
+                            // confirmation: say so rather than "0 of 0 records".
+                            if (entry.lastLineNumber > effectiveRelaySince) {
+                                showPeerTransfer(
+                                    TransferKind.PULL, since - effectiveRelaySince, entry.lastLineNumber - effectiveRelaySince,
+                                    peer = "${entry.originDeviceName} (via $visitingName)",
+                                )
+                            } else {
+                                showPeerTransfer(TransferKind.CONFIRM, peer = "${entry.originDeviceName} (via $visitingName)")
+                            }
                             muleRepository.pullFrom(
                                 dialed,
                                 sourceRaceLabel = entry.originRaceLabel,
@@ -1156,6 +1296,8 @@ class MuleSyncEngine(
                             )
                         }
                     }.recordingAttempt(peerLabel)
+                    showPeerTransfer(TransferKind.VISIT)
+                    relayResult.getOrNull()?.let { pulledRecordsCounter.addAndGet(it) }
                     relayResult.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
                     relayResult.onSuccess {
                         val newSince = muleRepository.lastPulledLineNumber(entry.originDeviceId, entry.originRaceLabel)
@@ -1186,13 +1328,23 @@ class MuleSyncEngine(
             // try/finally — see autoPullIfArmed's own doc for why: without it, a stuck
             // device (bounded now, but still worth the backstop) would leave this button
             // permanently disabled (isBusy never clears) rather than just this one tick failing.
-            busyFlow.value = true
-            try {
-                pullAllVisibleDevices(force = true)
-            } finally {
-                busyFlow.value = false
+            //
+            // The push runs alongside the Bluetooth pull, not after it: they use different radios
+            // (HTTP over WiFi/mobile data vs BLE), so neither has to wait for the other — a long pull
+            // used to hold the push back, and a slow push the "done" message. What the pull stores is
+            // pushed by a second pass once it ends, but only if it stored anything.
+            coroutineScope {
+                val push = launch { pushIfNeeded(auto = false) }
+                val pulledBefore = pulledRecordsCounter.get()
+                busyFlow.value = true
+                try {
+                    pullAllVisibleDevices(force = true)
+                } finally {
+                    busyFlow.value = false
+                }
+                push.join()
+                if (pulledRecordsCounter.get() != pulledBefore) pushIfNeeded(auto = false)
             }
-            pushIfNeeded(auto = false)
             autoWarningFlow.value = null
         }
     }
@@ -1222,9 +1374,17 @@ class MuleSyncEngine(
         // busyFlow), see its own doc for why the two are separate now.
         pushBusyFlow.value = true
         val result = try {
-            runCatching { muleRepository.pushToServer() }
+            runCatching {
+                muleRepository.pushToServer { raceLabel, sent, total ->
+                    transferTracker.set(
+                        SERVER_PUSH_SLOT,
+                        MuleTransfer(TransferKind.SERVER_PUSH, raceLabel, sent, total),
+                    )
+                }
+            }
         } finally {
             pushBusyFlow.value = false
+            transferTracker.clear(SERVER_PUSH_SLOT)
         }
         pushResultMessage(auto, result)?.let { statusMessageFlow.value = it }
     }
@@ -1246,5 +1406,10 @@ class MuleSyncEngine(
         // Never a real BLE address (those are always MAC-formatted), so this can't collide
         // with a genuinely discovered device's deviceKey/deviceId.
         private const val SELF_DEVICE_KEY = "self"
+
+        private /** What a transfer line calls a phone whose name has not been read yet. */
+        const val UNNAMED_PEER = "a nearby phone"
+        const val SERVER_PUSH_SLOT = "server-push"
+        private const val SERVER_FETCH_SLOT = "server-fetch"
     }
 }

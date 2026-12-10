@@ -14,15 +14,16 @@ import androidx.room.PrimaryKey
 // means "forward this on, don't adopt it" (a targetDeviceId that DOES match is the adoption
 // trigger instead — see mobile.racemaster.race.RaceRepository.adoptRaceIdentity, no
 // inbox row involved there at all). Unique on targetDeviceId: only the most recently received
-// delta for a given target is ever worth holding — an older, superseded one is simply replaced,
-// never accumulated, since a fresher one already supersedes it entirely.
+// envelope for a given target is held — a newer one is folded into it (see mergePages) so pages
+// that arrive before the first has been handed on are not lost.
 @Entity(tableName = "targeted_progress", indices = [Index("targetDeviceId", unique = true)])
 data class TargetedProgressEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val targetDeviceId: String,
-    // The full wire ProgressPayload (already in delta form, whatever the sender computed it
-    // against), verbatim — this device never inspects/merges it, only ever re-serves it as-is to
-    // whichever hop it hands off to next (see MuleSyncEngine's own targeted-delivery call sites).
+    // The wire ProgressPayload (pages of the sender's log, already in delta form against whatever
+    // vector the sender used), with its adoption fields — this device never interprets the pages,
+    // only re-serves them, split into small pages, to whichever hop it hands off to next (see
+    // MuleSyncEngine's own targeted-delivery call sites).
     val payloadJson: String,
     val receivedAtMillis: Long,
 )

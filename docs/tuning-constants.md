@@ -20,6 +20,7 @@ Nothing here is a setting: these are compile-time constants. User-visible settin
 | Object | File | Covers |
 |---|---|---|
 | `MuleTuning` | `mule/MuleTuning.kt` | Pull client timeouts and retry counts, address-reuse windows, sync-engine intervals and drop thresholds, peripheral-service caches and wedge detection, records per server push request (150). |
+| `ProgressTuning` | `progress/ProgressTuning.kt` | Records per Bluetooth progress page (20), pages per visit (25), authors reported in `DeviceInfo.progressVector` (3), server fetch rounds (40). The web app's `js/progress-delivery.js` has the matching page sizes. |
 | `LocalServerTuning` | `localserver/LocalServerTuning.kt` | Records per reply to a web-app history pull over WiFi (150). |
 | `PeerSyncTuning` | `peersync/PeerSyncTuning.kt` | Partner link reuse window, presence timeout, pull cadence and jitter, collision backoff, pick-missing grace. |
 | `BleHardwareTuning` | `ble/BleHardwareTuning.kt` | `:ble` process: scan-silence/stall detection, connect settle delay, read/write/chunk timeouts, advertising restart and liveness. |
@@ -59,6 +60,10 @@ dependency, its comment says so.
 - **Held link (mule/peersync):** `SPENT_ADDRESS_REUSE_WINDOW` (Mule) and
   `PARTNER_LINK_REUSE_WINDOW` (peer sync) decide how long an idle link is trusted. A peer's address
   changes after every connection it takes, so both interact with the scan's address-rotation tracking.
+- **Progress paging (progress/mule):** `ProgressTuning.BLE_PAGE_RECORDS` (~3 KB a page) is what
+  `MuleTuning.PROGRESS_DELIVERY_TIMEOUT` (15 s) must cover as one page, and `MuleTuning.MAX_PROGRESS_PAYLOAD_BYTES`
+  (64 KB) must stay above it. `ProgressTuning.MAX_REPORTED_AUTHORS` is sized so the worst-case
+  `DeviceInfo` still fits one read at `BleTuning.REQUESTED_MTU` (`MulePullClientTest` checks it).
 - **Scan lifetime:** `BleTuning.SCAN_SESSION_REFRESH_INTERVAL` (90 s) must stay well under the point
   where Android degrades a long scan; `BleHardwareTuning.SCAN_MAX_AGE` must stay under Android's
   30-minute scan downgrade.

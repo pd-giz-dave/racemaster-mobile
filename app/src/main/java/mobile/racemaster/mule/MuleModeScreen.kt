@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -140,6 +142,7 @@ fun MuleModeScreen(
                 }
             }
 
+            TransfersSection(uiState.transfers)
             NearbyDevicesSection(uiState, onForget = viewModel::forgetDevice)
         }
     }
@@ -395,6 +398,27 @@ internal fun WebAppStatusLines(uiState: MuleModeUiState) {
             "Web app last pushed to: ${uiState.lastWebAppPushedAtMillis?.let { formatWallClock(it) } ?: "never"}",
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+/** One line and a progress bar per transfer running right now — a Bluetooth visit, a server push, a
+ *  server fetch (see [TransferTracker]). Nothing at all while idle, so it only takes room when there
+ *  is something to see. */
+@Composable
+private fun TransfersSection(transfers: List<MuleTransfer>) {
+    if (transfers.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Transferring", style = MaterialTheme.typography.titleMedium)
+        transfers.forEach { transfer ->
+            Text(transfer.describe(), style = MaterialTheme.typography.bodyMedium)
+            // Only a bar with a known total. An indeterminate one animates every frame for as long as
+            // it is on screen, and a Mule is nearly always mid-visit: on these phones that kept the UI
+            // thread at ~65% and the render thread at ~20% for nothing, competing with the Bluetooth
+            // work. A line with no total ("Talking to X…") is just text.
+            transfer.fraction?.let { fraction ->
+                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            }
+        }
     }
 }
 

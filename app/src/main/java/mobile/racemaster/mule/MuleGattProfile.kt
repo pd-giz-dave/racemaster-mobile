@@ -39,10 +39,11 @@ object MuleGattProfile {
 
     /** Write: the racemaster web app (never an ordinary phone-to-phone Mule pull — Web Bluetooth
      *  can only ever be a GATT central, so it can't be asked-from the way this device's own
-     *  server-facing HTTP fetch can; see [mobile.racemaster.serversync.MuleSyncClient.getProgress]
+     *  server-facing HTTP fetch can; see [mobile.racemaster.serversync.MuleSyncClient.getProgressPages]
      *  for that transport's own twin of this one) delivers a chunked, JSON-encoded
-     *  [ProgressPayload] here — the race-wide bib/name/course/category/timing export the web app
-     *  already produces (`progress.json` server-side). Framed exactly like
+     *  [ProgressPayload] here — one small page of the race-wide progress log (bibs, names, times;
+     *  docs/progress-log.md), which the sender pages from the vector this device reports in
+     *  [DeviceInfo.progressVector]. Another phone acting as a Mule delivers here the same way. Framed exactly like
      *  [DATA_CHARACTERISTIC_UUID]'s own notify stream (raw bytes concatenated until a single
      *  [END_OF_STREAM_MARKER] byte), just carried as ordinary characteristic writes instead of
      *  notifications, since this device is always the peripheral here too — see

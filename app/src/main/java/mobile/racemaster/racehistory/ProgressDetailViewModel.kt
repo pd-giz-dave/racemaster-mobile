@@ -16,10 +16,13 @@ import mobile.racemaster.progress.ProgressRepository
 data class ProgressDetailUiState(
     val raceLabel: String = "",
     val raceName: String = "",
+    // The race label is per course, and the timing method is per course too — both live once in the
+    // progress log's header (docs/progress-log.md), not on each runner.
+    val course: String = "",
+    val timingMethod: String = "",
     val generatedAt: String = "",
     // Sorted by bibNumber — the server's own entries array has no guaranteed order of its own
-    // (see racemaster's server/routes/mobile.js, which just writes back whatever order the
-    // Progress tab's own rows were in), and a bib-ordered list is what an operator scanning for
+    // (they are folded from per-author logs, in no particular order), and a bib-ordered list is what an operator scanning for
     // a specific runner actually wants.
     val entries: List<ProgressEntry> = emptyList(),
     val loaded: Boolean = false,
@@ -41,6 +44,8 @@ class ProgressDetailViewModel(raceId: Long, private val progressRepository: Prog
             _uiState.value = ProgressDetailUiState(
                 raceLabel = stored?.raceLabel.orEmpty(),
                 raceName = stored?.raceName.orEmpty(),
+                course = stored?.course.orEmpty(),
+                timingMethod = stored?.timingMethod.orEmpty(),
                 generatedAt = stored?.generatedAt.orEmpty(),
                 entries = stored?.entries.orEmpty().sortedBy { it.bibNumber },
                 loaded = true,

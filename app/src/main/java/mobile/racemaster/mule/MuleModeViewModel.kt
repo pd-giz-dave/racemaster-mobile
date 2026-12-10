@@ -41,6 +41,8 @@ data class MuleModeUiState(
     val autoWarning: String? = null,
     val bluetoothWarning: String? = null,
     val isBusy: Boolean = false,
+    // Transfers running right now (Bluetooth visits, server push/fetch) — see TransferTracker.
+    val transfers: List<MuleTransfer> = emptyList(),
     val autoSyncStopped: Boolean = false,
     val autoSyncArmed: Boolean = false,
     val bluetoothOff: Boolean = false,
@@ -225,6 +227,7 @@ class MuleModeViewModel(
         settingsRepository.authUsername,
         wifiWebAppStatusRepository.lastSeenAtMillis,
         wifiWebAppStatusRepository.lastPushedAtMillis,
+        muleSyncEngine.transfers,
     ) { values ->
         val isLoggedIn = values[3] as Boolean
         val autoSyncStopped = values[7] as Boolean
@@ -278,6 +281,7 @@ class MuleModeViewModel(
             autoWarning = values[5] as String?,
             bluetoothWarning = values[8] as String?,
             isBusy = values[6] as Boolean,
+            transfers = values[29] as List<MuleTransfer>,
             autoSyncStopped = autoSyncStopped,
             // Armed once logged in, auto-sync hasn't been explicitly stopped, and server sync
             // hasn't been explicitly turned off — no longer gated on any particular device

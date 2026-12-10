@@ -66,10 +66,11 @@ internal object MuleTuning {
     // see the two call sites' own docs for why this can't just fall under PULL_TIMEOUT.
     val ACK_WRITE_TIMEOUT = 10_000.milliseconds
 
-    // Bounds deliverProgressPayload's own whole multi-chunk write loop — a race's full
-    // progress.json can take many more individual writes than a single ack batch ever would
-    // (see MAX_SAFE_CHUNK_SIZE_BYTES), so this covers the entire delivery rather than being
-    // shared with ACK_WRITE_TIMEOUT's own single-write budget.
+    // Bounds deliverProgressPayload's own multi-chunk write loop for ONE page of progress
+    // (ProgressTuning.BLE_PAGE_RECORDS records, ~3 KB: about 8 writes of MAX_SAFE_CHUNK_SIZE_BYTES),
+    // which takes more individual writes than a single ack batch ever would, so this covers one whole
+    // page rather than being shared with ACK_WRITE_TIMEOUT's own single-write budget. A visit sends
+    // several pages, each with its own timeout.
     val PROGRESS_DELIVERY_TIMEOUT = 15_000.milliseconds
 
     // Bounds deliverAnnouncedRaces' own single write — a connect-plus-one-write, not a
@@ -210,6 +211,12 @@ internal object MuleTuning {
      *  MULE_PULL_PAGE_RECORDS in size, not in cause. See [splitPushIntoChunks]. */
     const val SERVER_PUSH_CHUNK_RECORDS = 150
 
+    /** The least time between saves of the remembered peer progress vectors (see
+     *  [MuleRepository.peerProgressVector]). They change on every visit; only the latest state needs to
+     *  survive a restart, so saves are conflated and spaced out. The most a restart can lose is what
+     *  changed in this window, and the next DeviceInfo read of each peer restores that. */
+    val PEER_VECTOR_SAVE_INTERVAL = 2.seconds
+
     // See startBleWedgeWatchdogLoop's own doc. CHECK_INTERVAL is well under THRESHOLD so the
     // warning fires reasonably promptly once the threshold is actually crossed, rather than
     // adding its own extra delay on top. THRESHOLD itself is deliberately generous (minutes,
@@ -229,10 +236,11 @@ internal object MuleTuning {
 
     // Defensive cap on pendingProgressBytes — a progress delivery that never sends its
     // terminator (a stalled/aborted write sequence, still connected) can't grow this buffer
-    // unboundedly. A real race's progress.json is expected to be at most a few tens of KB
-    // even for a large entry list; this leaves generous headroom above that.
+    // unboundedly. One delivery is one page of the race's progress log (~3 KB for the 20 records
+    // ProgressTuning.BLE_PAGE_RECORDS sends; the web app's own page size is the same), so this leaves
+    // generous headroom above that without having to hold a whole race in memory.
     //
-    // Increment 5: lowered from 2_000_000 — re-examined as part of the plan's own flagged
+    // Increment 5: lowered from 2_000_000 (and again once progress moved to pages) — re-examined as part of the plan's own flagged
     // "Binder transaction size" risk, but it turns out not to be one for this specific path:
     // every individual PROGRESS_CHARACTERISTIC_UUID write (and therefore every individual
     // BleHardwareService.onGattWriteRequest relay of one) already arrives pre-chunked at
@@ -241,7 +249,7 @@ internal object MuleTuning {
     // many already-small IPC calls in pendingProgressBytes, never the size of any one of
     // them. Still tightened, purely as a sane upper bound for what this data actually is (see
     // above) rather than a leftover number from before this process split existed.
-    const val MAX_PROGRESS_PAYLOAD_BYTES = 500_000
+    const val MAX_PROGRESS_PAYLOAD_BYTES = 64_000
 
     // Bounds how long a deferred ACK response is allowed to wait on markSynced (a few
     // suspend DB calls) before sending the response anyway — see its own call site's doc

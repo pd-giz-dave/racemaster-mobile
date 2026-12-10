@@ -25,7 +25,6 @@ import mobile.racemaster.mule.RelayManifestEntry
 import mobile.racemaster.mule.SyncRecord
 import mobile.racemaster.mule.toSyncRecord
 import mobile.racemaster.progress.ProgressRepository
-import mobile.racemaster.progress.toPayload
 import mobile.racemaster.race.RaceEntity
 import mobile.racemaster.race.RaceRepository
 import mobile.racemaster.serversync.AvailableRace
@@ -134,7 +133,10 @@ class LocalHttpServer(
                             deviceName = deviceName,
                             raceLabel = race?.label.orEmpty(),
                             lastLineNumber = (race?.nextLineNumber ?: 1L) - 1L,
-                            progressGeneratedAt = progressRepository.generatedAtFor(race?.id),
+                            progressVector = race
+                                ?.let { progressRepository.heldFor(it.id, it.label) }
+                                ?.let { progressRepository.vectorTextFor(it.raceId) }
+                                .orEmpty(),
                         ),
                     )
                 }
@@ -162,7 +164,10 @@ class LocalHttpServer(
                     if (!call.requireLocalToken(token)) return@get
                     wifiWebAppStatusRepository.recordSeen()
                     val entries = muleRepository.sourceSummaries.first().map {
-                        RelayManifestEntry(it.sourceDeviceId, it.deviceName, it.sourceRaceLabel, it.lastLineNumber)
+                        RelayManifestEntry(
+                            it.sourceDeviceId, it.deviceName, it.sourceRaceLabel, it.lastLineNumber,
+                            progressVector = muleRepository.peerProgressVector(it.sourceDeviceId, it.sourceRaceLabel),
+                        )
                     }
                     call.respond(LocalRelayManifestResponse(entries))
                 }
@@ -230,7 +235,7 @@ class LocalHttpServer(
                 post("/api/local/relay/progress") {
                     if (!call.requireLocalToken(token)) return@post
                     wifiWebAppStatusRepository.recordSeen()
-                    val payload = call.receive<LocalProgressResponse>().payload
+                    val payload = call.receive<LocalProgressRequest>().payload
                     val targetDeviceId = payload.targetDeviceId
                     if (targetDeviceId == null) {
                         call.respond(HttpStatusCode.BadRequest, LocalErrorResponse("Relay progress needs a targetDeviceId"))
@@ -240,26 +245,14 @@ class LocalHttpServer(
                     call.respond(HttpStatusCode.OK)
                 }
 
-                get("/api/local/{raceLabel}/progress") {
-                    if (!call.requireLocalToken(token)) return@get
-                    wifiWebAppStatusRepository.recordSeen()
-                    val current = progressRepository.current.value
-                    val raceLabel = call.parameters["raceLabel"].orEmpty()
-                    if (current == null || current.raceLabel != raceLabel) {
-                        call.respond(HttpStatusCode.NotFound, LocalErrorResponse("No progress recorded for this race yet"))
-                        return@get
-                    }
-                    call.respond(LocalProgressResponse(current.toPayload()))
-                }
-
                 post("/api/local/{raceLabel}/progress") {
                     if (!call.requireLocalToken(token)) return@post
                     wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
-                    val body = call.receive<LocalProgressResponse>()
+                    val body = call.receive<LocalProgressRequest>()
                     val race = raceRepository.getRaceByLabel(raceLabel)
                     if (race != null) {
-                        progressRepository.storeFromBle(race.id, raceLabel, body.payload)
+                        progressRepository.receivePages(race.id, raceLabel, body.payload.pages)
                     }
                     call.respond(HttpStatusCode.OK)
                 }

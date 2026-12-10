@@ -17,7 +17,7 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import mobile.racemaster.mule.ProgressEntry
+import mobile.racemaster.progress.ProgressPage
 import mobile.racemaster.mule.SyncRecord
 import mobile.racemaster.serverstatus.ServerStatusRepository
 import java.net.URLEncoder
@@ -138,19 +138,12 @@ private suspend fun checkSuccess(response: HttpResponse) {
     throw ServerRequestException(response.status.value, serverMessage ?: response.status.toString())
 }
 
-// Response for GET .../progress — see MuleSyncClient.getProgress's own doc. `unchanged` true
-// means the server confirmed `since` already matched its own current generatedAt, in which case
-// `entries` is omitted server-side and defaults to empty here (ProgressRepository.refreshFromServer
-// never reads entries in that case anyway — see its own doc). When `unchanged` is false, `entries`
-// is a *delta* — only entries whose own updatedAt is newer than `since` — not the full race, once
-// `since` was actually passed (see racemaster's server/routes/mobile.js GET .../progress doc).
+// Response for GET .../progress — see MuleSyncClient.getProgressPages' own doc: one page-set of the
+// race's per-author progress logs, and whether more remain beyond it.
 @Serializable
-data class ProgressResponse(
-    val unchanged: Boolean = false,
-    val generatedAt: String? = null,
-    val raceName: String = "",
-    val raceDate: String = "",
-    val entries: List<ProgressEntry> = emptyList(),
+data class ProgressPagesResponse(
+    val pages: List<ProgressPage> = emptyList(),
+    val more: Boolean = false,
 )
 
 // One entry from GET /api/mobile/races?maxAgeDays=N — see MuleSyncClient.getAvailableRaces' own
@@ -300,31 +293,25 @@ class MuleSyncClient {
 
     // Fetches race-wide progress directly from the server, bypassing Bluetooth entirely — the
     // HTTP twin of the racemaster web app's own BLE delivery (PeripheralSyncService's
-    // PROGRESS_CHARACTERISTIC_UUID handling). Bearer-authed, like getSyncStatus/pushRecords —
-    // deliberately requires login, unlike progress.json's own incidental unauthenticated
-    // exposure via the server's static-file route. [since] is both the bandwidth-saving hint and
-    // the delta cursor — pass whatever generatedAt ProgressRepository already has cached for this
-    // race, or null on a first-ever fetch — omitted from the request entirely rather than sent
-    // empty, so the server can tell "never fetched before" (send everything) apart from "fetched,
-    // but held nothing that time" purely by the query parameter's presence. When it doesn't match
-    // the server's own current generatedAt, the response's `entries` is a delta (only entries
-    // whose own updatedAt is newer than [since]), not the whole race — see ProgressResponse's own
-    // doc, and ProgressRepository.refreshFromServer for how that gets merged in rather than
-    // replacing what's already stored.
+    // PROGRESS_CHARACTERISTIC_UUID handling). Bearer-authed, like getSyncStatus/pushRecords.
+    // [since] is the caller's own progress-log vector text (see docs/progress-log.md; "" for none):
+    // the server answers with the next page of whatever that vector lacks and says whether more
+    // remain, so the caller loops, re-sending its advanced vector, until it does not — a dropped
+    // request costs one page, never the whole file.
     //
     // Returns null for a 404 (server/routes/mobile.js's GET .../progress: "No progress recorded
     // for this race yet") — the ordinary, expected outcome for the overwhelming majority of
     // races, which never have a Progress tab entry pushed for them at all. expectSuccess is
     // turned off and the status checked explicitly here, rather than trusting this client's own
     // default expectSuccess to throw on it (confirmed live: it doesn't — a 404's
-    // {"error": "..."} body was silently decoding into an all-default ProgressResponse instead,
-    // which ProgressRepository then stored as if it were genuine empty progress data, cluttering
-    // the Races page with a spurious entry for every race that simply never had one pushed).
-    suspend fun getProgress(baseUrl: String, token: String, raceLabel: String, since: String?): ProgressResponse? {
+    // {"error": "..."} body was silently decoding into an all-default response instead, which was
+    // then stored as if it were genuine empty progress data, cluttering the Races page with a
+    // spurious entry for every race that simply never had one pushed).
+    suspend fun getProgressPages(baseUrl: String, token: String, raceLabel: String, since: String): ProgressPagesResponse? {
         val response = client.get("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/progress") {
             expectSuccess = false
             bearerAuth(token)
-            since?.let { parameter("since", it) }
+            parameter("since", since)
         }
         return if (response.status.isSuccess()) response.body() else null
     }

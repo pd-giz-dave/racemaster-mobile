@@ -5,7 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import mobile.racemaster.ble.AdvertisementDto
-import mobile.racemaster.progress.toPayload
+import mobile.racemaster.progress.ProgressVector
 
 /**
  * Wraps a [TimeoutCancellationException] caught immediately at its own call site inside
@@ -44,18 +44,16 @@ internal fun decodeDeviceInfo(bytes: ByteArray, negotiatedMtu: Int?, json: Json)
 internal class MulePhaseTimeoutException(val phase: String, cause: TimeoutCancellationException) : Exception("timed out $phase", cause)
 
 /**
- * Whether progress held for [deliveryRaceLabel] (generated at [deliveryGeneratedAt]) is actually
- * worth delivering to a peer whose own freshly-read DeviceInfo reported [peerRaceLabel]/
- * [peerProgressGeneratedAt] — the bandwidth-saving gate behind
- * [MulePullClient.readDeviceInfo]'s own progressToDeliver/progressRaceLabel params. False when
- * the peer is tracking a different race entirely (delivering here would be actively wrong, not
- * just wasteful), or when it already reports holding this exact generatedAt (delivering again
- * would just resend unchanged data over the air for nothing). Pulled out as a top-level pure
- * function, matching [computeRequestKey]/[ackBatches]'s own precedent, so this decision is
- * directly testable without a live BLE connection.
+ * Whether progress held for [deliveryRaceLabel] is worth paging out to a peer whose own freshly-read
+ * DeviceInfo reported [peerRaceLabel] — the gate behind [MulePullClient.readDeviceInfo]'s own
+ * progressToDeliver param. False when the peer is tracking a different race entirely (delivering
+ * here would be actively wrong, not just wasteful). Whether it already holds everything is decided
+ * by paging from its reported vector: nothing to send means no write at all. Pulled out as a
+ * top-level pure function, matching [computeRequestKey]/[ackBatches]'s own precedent, so this
+ * decision is directly testable without a live BLE connection.
  */
-internal fun shouldDeliverProgress(peerRaceLabel: String, peerProgressGeneratedAt: String?, deliveryRaceLabel: String, deliveryGeneratedAt: String): Boolean =
-    peerRaceLabel == deliveryRaceLabel && peerProgressGeneratedAt != deliveryGeneratedAt
+internal fun shouldDeliverProgress(peerRaceLabel: String, deliveryRaceLabel: String): Boolean =
+    peerRaceLabel == deliveryRaceLabel
 
 /**
  * Deterministically identifies one "give me your data since X" ask so a responder that's
@@ -201,4 +199,14 @@ internal suspend fun awaitUnspentAdvertisement(
         candidate = fresh() ?: candidate
     }
     return candidate
+}
+
+/** What this device knows of a peer's progress beyond the vector in its DeviceInfo, which is cut
+ *  at [mobile.racemaster.progress.ProgressTuning.MAX_REPORTED_AUTHORS] authors (see
+ *  [mobile.racemaster.progress.peerVectorFrom]). [reported] is called with each fresh DeviceInfo
+ *  and returns the peer's best-known full vector; [delivered] is told the vector the peer holds
+ *  after each page that was acknowledged, so the next visit does not send those pages again. */
+interface PeerProgressMemory {
+    fun reported(info: DeviceInfo): ProgressVector
+    fun delivered(info: DeviceInfo, vector: ProgressVector)
 }

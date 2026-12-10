@@ -27,6 +27,12 @@ data class RelayManifestEntry(
     val originDeviceName: String,
     val originRaceLabel: String,
     val lastLineNumber: Long,
+    // The progress-log cursor (see [DeviceInfo.progressVector]) this device last read from that origin
+    // — what a sender addressing progress to the origin through this relay pages from, since it cannot
+    // ask the origin itself. Null when this device never read it (a further hop, or after a restart):
+    // the sender then falls back to what it last forwarded. "" means the origin was read and holds
+    // nothing. Defaulted so an older peer's manifest still decodes.
+    val progressVector: String? = null,
 )
 
 @Serializable
@@ -66,12 +72,12 @@ data class DeviceInfo(
     // a puller running newer code than an old, already-installed peripheral still deserializes
     // its DeviceInfo fine and just falls back to this same default.
     val pollIntervalMs: Long = MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS,
-    // The generatedAt of whatever progress this device currently holds for its OWN active race
-    // (see ProgressRepository) — null if it holds none. Lets a puller (currently only the
-    // racemaster web app) skip re-delivering progress it already knows this phone has, mirroring
-    // relayManifestVersion's own "only act on a genuine change" precedent just above, in the
-    // opposite (inbound) direction. Defaulted so an old-build requester still decodes this fine.
-    val progressGeneratedAt: String? = null,
+    // The progress-log cursor this device holds for its OWN active race (see ProgressRepository and
+    // docs/progress-log.md): `author.line` pairs, comma-separated, e.g. "a1b2c3d4.17,e5f6a7b8.3" —
+    // "" if it holds none. A sender pages from exactly this, so a link that drops costs only the page
+    // in flight. Capped at ProgressTuning.MAX_REPORTED_AUTHORS authors to keep DeviceInfo inside one
+    // read. Defaulted so an old-build requester still decodes this fine.
+    val progressVector: String = "",
     // Count Mode peer-sync's own cursor target — the highest lineNumber among this device's own
     // COUNT_SEEN/COUNT_EJECTED/COUNT_UNEJECTED rows only (see
     // CountModeRepository.lastCountStatusLineNumber's own doc), never [lastLineNumber]'s raw
@@ -387,37 +393,29 @@ data class SyncRecord(
     val syncedAtMillis: Long? = null,
 )
 
-/** One race entry from the racemaster web app's own `progress.json` — mirrors that file's own
- *  wire shape byte-for-byte (see racemaster's server/routes/mobile.js POST handler). Every entry
- *  in Entries gets a row regardless of mobile activity, so this doubles as bib/course
- *  allocation data (this repo's own TODO.md: "pull a race name, its courses and bib allocations
- *  from the server, or a mule") as well as live progress. Identical over both transports this
- *  repo supports (BLE — [MuleGattProfile.PROGRESS_CHARACTERISTIC_UUID] — and HTTP —
- *  [mobile.racemaster.serversync.MuleSyncClient.getProgress]) — unlike [SyncRecord]/its own
- *  server-side counterpart, nothing here differs by transport, so one shared type covers both. */
+/** One runner of a race, as folded from the race's progress logs (see
+ *  [mobile.racemaster.progress.foldView]) — what every reader on the phone (bib validation, Count
+ *  and Close Mode, the Races page) sees; never on the wire itself, where the logs travel as
+ *  [mobile.racemaster.progress.ProgressPage]s. Every runner registered in the web app gets an entry
+ *  regardless of mobile activity, so this doubles as bib allocation data (this repo's own TODO.md:
+ *  "pull a race name, its courses and bib allocations from the server, or a mule") as well as live
+ *  progress. The course (and timing method) belong to the race label, not the runner, so they live
+ *  in the stored header ([mobile.racemaster.progress.StoredProgress.course]). */
 @Serializable
 data class ProgressEntry(
     val bibNumber: Int = 0,
     val name: String = "",
     val category: String = "",
-    val course: String = "",
     val startTime: String = "",
     val finishTime: String = "",
     val cpTimes: Map<String, String> = emptyMap(),
-    // Server-stamped ISO timestamp of when this specific entry last actually changed (see
-    // racemaster's own server/mobile.js mergeProgress doc) — null only for a payload from before
-    // this field existed. What a delta fetch/delivery (see MuleSyncClient.getProgress's own
-    // `since` param and mule-ble.js's own deliverProgress doc) filters entries by, and what
-    // ProgressRepository's merge-by-bibNumber keys a "did this entry actually change" decision
-    // off when reconciling a partial payload into what's already stored locally.
-    val updatedAt: String? = null,
     // Pairing a bib to a physical race beacon happens at registration in the racemaster web-app,
     // not on the phone (see docs/beacon-detection-plan.md's TODO.md point 3) — this is that
     // mapping's own wire field, piggybacked onto the existing bib/name propagation this app
     // already has rather than a new sync mechanism. Matches DxCp27Protocol.raceDeviceName's own
     // "Beacon Number" (0-999, the same value an operator enters on Beacons > Program when
     // programming a beacon) — null for a bib with no beacon assigned, or a payload from before
-    // this field existed (mirrors updatedAt's own null-means-older-payload precedent above).
+    // this field existed.
     val beaconNumber: Int? = null,
     // Close/Count Mode's own results, computed server-side (~racemaster's own
     // mobile-files-progress.js buildProgressRows()) from a selected device's CLOSE/COUNT_SEEN
@@ -438,17 +436,17 @@ data class ProgressEntry(
     val beaconCountedAt: String? = null,
 )
 
-/** Race-wide progress payload — see [ProgressEntry]'s own doc. [generatedAt] is the racemaster
- *  server's own version stamp (an ISO string, stamped fresh on every push) — what
- *  [mobile.racemaster.progress.ProgressRepository] compares to decide whether a newly-received
- *  copy is actually new, and what this device reports back (see [DeviceInfo.progressGeneratedAt])
- *  so a puller can skip re-delivering/re-fetching a copy this device already has. */
+/** What travels between devices for progress (docs/progress-log.md): one or more [pages] of the
+ *  per-author progress logs, plus the adoption fields. The same envelope is written over BLE
+ *  ([MuleGattProfile.PROGRESS_CHARACTERISTIC_UUID]), POSTed to the local WiFi server, and held in the
+ *  targeted-relay inbox. [pages] may be empty: with [targetRaceLabel] set that is the adoption signal
+ *  alone, sent when the web app holds nothing yet for the target race. */
 @Serializable
 data class ProgressPayload(
-    val raceName: String = "",
-    val raceDate: String = "",
-    val generatedAt: String = "",
-    val entries: List<ProgressEntry> = emptyList(),
+    val pages: List<mobile.racemaster.progress.ProgressPage> = emptyList(),
+    // The sender has more pages for this receiver beyond this envelope. Informational: a receiver
+    // reports its vector after every page, and the sender pages from that.
+    val more: Boolean = false,
     // Phase 3 (BT-mule-only adoption): null means "this device's own active race" — every
     // existing delivery path (own-race progress, raceLabel-gated — see
     // MulePullClient.shouldDeliverProgress) leaves this unset and is completely unaffected. Set,
@@ -458,13 +456,12 @@ data class ProgressPayload(
     // PeripheralSyncService.handleProgressPayload); a receiver whose own deviceId DOES match
     // treats it as the "adopt this race" signal instead (see [targetRaceLabel] and
     // RaceRepository.adoptRaceIdentity), even if it arrived via one or more mule hops rather than
-    // a direct write from the racemaster web app.
+    // a direct write from the racemaster web app. Rides on every page of a delivery.
     val targetDeviceId: String? = null,
-    // The true server-side race label ([raceName]/[raceDate] alone don't carry the course suffix
-    // or exact registration date a label needs — see racemaster's own deriveRaceLabel) this
-    // payload belongs to — only ever set alongside [targetDeviceId], and only meaningful to the
-    // device whose own deviceId matches it (the adoption case above); an intermediate mule
-    // forwarding this on to someone else never reads it, just relays the whole payload verbatim.
+    // The true server-side race label this payload belongs to — only ever set alongside
+    // [targetDeviceId], and only meaningful to the device whose own deviceId matches it (the
+    // adoption case above); an intermediate mule forwarding this on to someone else never reads
+    // it, just relays the whole payload verbatim.
     val targetRaceLabel: String? = null,
     // The target's own current (pre-adoption) race label and device name, as the server knows it
     // — set by the racemaster web app on a relay-forwarded adoption so a logged-in mule can write

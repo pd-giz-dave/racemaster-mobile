@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -83,6 +84,7 @@ class SettingsRepository(
         val DRAFT_RACE_LOCATION = stringPreferencesKey("draft_race_location")
         val DRAFT_RACE_MODE = stringPreferencesKey("draft_race_mode")
         val SERVER_CREDENTIAL_HISTORY = stringPreferencesKey("server_credential_history")
+        val PEER_PROGRESS_VECTORS = stringPreferencesKey("peer_progress_vectors")
         // Key string itself is unchanged from when this was server-sync-specific (see
         // raceStaleAfterDays's own doc) — renaming it would silently reset every existing
         // install's setting back to the default on upgrade for no benefit.
@@ -220,6 +222,16 @@ class SettingsRepository(
             }
         }
         return requireNotNull(token)
+    }
+
+    // The text MuleRepository keeps of what it last knew each peer held of its race's progress (see
+    // MuleRepository.peerProgressVector): opaque here, so the format belongs to its owner. Saved so a
+    // restart does not leave the relay manifest with no vector for a peer, which makes a web app send
+    // the peer's whole log again.
+    suspend fun loadPeerProgressVectors(): String? = dataStore.data.first()[Keys.PEER_PROGRESS_VECTORS]
+
+    suspend fun savePeerProgressVectors(text: String) {
+        dataStore.edit { prefs -> prefs[Keys.PEER_PROGRESS_VECTORS] = text }
     }
 
     // "Regenerate token" setup-screen action — any laptop that had the old value saved now

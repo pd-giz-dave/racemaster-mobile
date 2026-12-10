@@ -68,6 +68,8 @@ fun ProgressDetailScreen(
                 Text(
                     listOfNotNull(
                         uiState.raceName.takeIf { it.isNotBlank() && it != uiState.raceLabel },
+                        uiState.course.takeIf { it.isNotBlank() },
+                        uiState.timingMethod.takeIf { it.isNotBlank() },
                         "generated ${formatGeneratedAt(uiState.generatedAt)}",
                     ).joinToString(" — "),
                     style = MaterialTheme.typography.labelMedium,
@@ -97,7 +99,7 @@ fun ProgressDetailScreen(
 /** Two lines per bib — matches [mobile.racemaster.entrylog.HistoryLineRow]'s own primary-
  *  row-plus-secondary-line shape (TODO.md: "progress view lines should be the same style as the
  *  other history view") rather than a multi-line [androidx.compose.material3.ListItem] card.
- *  Line 1 is this entry's own identity (bib, name, category, course); line 2, indented like
+ *  Line 1 is this entry's own identity (bib, name, category); line 2, indented like
  *  HistoryLineRow's own note/"Synced to" line, is where (if anywhere) this runner has actually
  *  been seen. */
 @Composable
@@ -105,7 +107,6 @@ private fun ProgressEntryRow(entry: ProgressEntry) {
     val identity = listOfNotNull(
         "Bib ${entry.bibNumber}" + (entry.name.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""),
         entry.category.takeIf { it.isNotBlank() },
-        entry.course.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
     val seenAt = listOfNotNull(
         // Count Mode's own beacon-at-the-pen signal (ProgressEntry.beaconCountedAt's own doc —

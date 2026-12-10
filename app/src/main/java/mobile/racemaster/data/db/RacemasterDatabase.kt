@@ -17,6 +17,7 @@ import mobile.racemaster.peersync.PeerSeenRecordDao
 import mobile.racemaster.peersync.PeerSeenRecordEntity
 import mobile.racemaster.progress.ProgressDao
 import mobile.racemaster.progress.ProgressEntity
+import mobile.racemaster.progress.ProgressLogEntity
 import mobile.racemaster.progress.TargetedProgressDao
 import mobile.racemaster.progress.TargetedProgressEntity
 import mobile.racemaster.race.RaceDao
@@ -30,15 +31,17 @@ import mobile.racemaster.race.RaceEntity
         LineSyncEntity::class,
         KnownDeviceEntity::class,
         ProgressEntity::class,
+        ProgressLogEntity::class,
         TargetedProgressEntity::class,
         PeerSeenRecordEntity::class,
     ],
-    // Bumped to carry PeerSeenRecordEntity.syncedAtMillis (see its own doc) — unlike the last
+    // 43: progress becomes per-author append-only logs (ProgressLogEntity, docs/progress-log.md) with
+    // MIGRATION_42_43; the older bump to 42 carried PeerSeenRecordEntity.syncedAtMillis (see its own doc) — unlike the last
     // several bumps, an explicit Migration (MIGRATION_41_42 below) is registered for this one
     // rather than leaning on AppContainer's fallbackToDestructiveMigration, since this version is
     // routinely reached by phones mid-field-test with hours of live race data already on them; a
     // plain ADD COLUMN costs nothing and avoids wiping it.
-    version = 42,
+    version = 43,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -60,6 +63,28 @@ val MIGRATION_41_42 = object : Migration(41, 42) {
     }
 }
 
+/** Progress moves from one snapshot per race to per-author append-only logs (see [ProgressLogEntity]).
+ *  The old snapshots carry no authors or line numbers, so they cannot be turned into logs: they are
+ *  dropped, and a race's progress is simply fetched again (the app was not yet in the field when this
+ *  changed, so nothing of value is lost). The targeted-relay inbox held the old envelope shape and is
+ *  emptied for the same reason. */
+val MIGRATION_42_43 = object : Migration(42, 43) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP TABLE IF EXISTS `progress`")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `progress` (`raceId` INTEGER NOT NULL, `raceLabel` TEXT NOT NULL, " +
+                "`generatedAt` TEXT NOT NULL, `raceName` TEXT NOT NULL, `raceDate` TEXT NOT NULL, " +
+                "`course` TEXT NOT NULL, `timingMethod` TEXT NOT NULL, `entriesJson` TEXT NOT NULL, " +
+                "`storedAtMillis` INTEGER NOT NULL, PRIMARY KEY(`raceId`))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `progress_log` (`raceId` INTEGER NOT NULL, `author` TEXT NOT NULL, " +
+                "`recordsJson` TEXT NOT NULL, `upTo` INTEGER NOT NULL, PRIMARY KEY(`raceId`, `author`))",
+        )
+        db.execSQL("DELETE FROM `targeted_progress`")
+    }
+}
+
 /** Every explicit Migration, in one list: [mobile.racemaster.di.AppContainer] registers all of them,
  *  and MigrationCoverageTest checks the latest exported schema version has one ending at it.
  *
@@ -67,4 +92,4 @@ val MIGRATION_41_42 = object : Migration(41, 42) {
  *  open it, loudly, rather than silently erasing a race's records (debug builds still wipe, which
  *  is what makes a throwaway schema bump cheap on a test phone). So a version bump that is going
  *  to reach a release build needs its Migration added here first. */
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_41_42)
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_41_42, MIGRATION_42_43)

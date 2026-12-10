@@ -1,6 +1,10 @@
 package mobile.racemaster.mule
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import mobile.racemaster.progress.ProgressPage
+import mobile.racemaster.progress.ProgressRecord
 import mobile.racemaster.settings.AppMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -301,26 +305,39 @@ class MuleGattProfileTest {
         )
     }
 
-    // ProgressPayload/ProgressEntry — the racemaster web app's progress.json wire shape, carried
-    // over both BLE (PROGRESS_CHARACTERISTIC_UUID) and HTTP (MuleSyncClient.getProgress).
+    // ProgressPayload — one envelope of progress-log pages (docs/progress-log.md), carried over
+    // BLE (PROGRESS_CHARACTERISTIC_UUID), the local WiFi server, and the targeted-relay inbox.
 
     @Test
     fun progressPayloadRoundTripsExactly() {
         val payload = ProgressPayload(
-            raceName = "Test Race",
-            raceDate = "23/08/2026",
-            generatedAt = "2026-08-23T10:00:00.000Z",
-            entries = listOf(
-                ProgressEntry(
-                    bibNumber = 1, name = "Dave", category = "MSEN", course = "Seniors",
-                    startTime = "00:00:00", finishTime = "00:45:00", cpTimes = mapOf("1" to "00:10:00"),
+            pages = listOf(
+                ProgressPage(
+                    author = "aaaa0001", from = 0, upTo = 2,
+                    records = listOf(
+                        ProgressRecord(1, 1000, 0, set = mapOf("raceName" to JsonPrimitive("Test Race"), "course" to JsonPrimitive("Seniors"))),
+                        ProgressRecord(2, 1001, 1, set = mapOf("name" to JsonPrimitive("Dave"), "beaconNumber" to JsonPrimitive(7)), clear = listOf("finishTime")),
+                    ),
                 ),
             ),
+            more = true,
         )
 
         val decoded = json.decodeFromString<ProgressPayload>(json.encodeToString(payload))
 
         assertEquals(payload, decoded)
+    }
+
+    @Test
+    fun aProgressPayloadFromTheWebAppDecodes() {
+        val decoded = json.decodeFromString<ProgressPayload>(
+            """{"pages":[{"author":"aaaa0001","from":0,"upTo":2,"records":[{"lineNumber":2,"stamp":1700000000001,"bib":5,"set":{"cp3":"10:42:17","beaconNumber":77}},{"lineNumber":2,"stamp":1700000000002,"bib":6,"remove":true}]}],"more":false}""",
+        )
+
+        val records = decoded.pages.single().records
+        assertEquals(1700000000001L, records[0].stamp)
+        assertEquals(77, records[0].set!!.getValue("beaconNumber").int)
+        assertEquals(true, records[1].remove)
     }
 
     // The adoption fields a relay-forwarded payload from the web app carries so a logged-in mule
@@ -329,7 +346,7 @@ class MuleGattProfileTest {
     @Test
     fun progressPayloadCarriesAdoptionFields() {
         val decoded = json.decodeFromString<ProgressPayload>(
-            """{"entries":[],"targetDeviceId":"d1","targetRaceLabel":"lmv-seniors","fromRaceLabel":"unknown-26-09-23","targetDeviceName":"brave-reef"}""",
+            """{"pages":[],"targetDeviceId":"d1","targetRaceLabel":"lmv-seniors","fromRaceLabel":"unknown-26-09-23","targetDeviceName":"brave-reef"}""",
         )
 
         assertEquals("unknown-26-09-23", decoded.fromRaceLabel)
@@ -342,31 +359,40 @@ class MuleGattProfileTest {
         val decoded = json.decodeFromString<ProgressPayload>("{}")
 
         assertEquals(ProgressPayload(), decoded)
-        assertEquals("", decoded.generatedAt)
-        assertTrue(decoded.entries.isEmpty())
+        assertTrue(decoded.pages.isEmpty())
+        assertEquals(false, decoded.more)
     }
 
-    // DeviceInfo.progressGeneratedAt — must default to null so an old-build requester (or an
-    // old-build responder being read by a new-build requester) still decodes fine either way.
+    // DeviceInfo.progressVector — must default to "" so an old-build requester (or an old-build
+    // responder being read by a new-build requester) still decodes fine either way.
 
     @Test
-    fun deviceInfoProgressGeneratedAtDefaultsToNullWhenMissingFromTheWire() {
+    fun deviceInfoProgressVectorDefaultsToEmptyWhenMissingFromTheWire() {
         val decoded = json.decodeFromString<DeviceInfo>(
             """{"deviceId":"dev1","raceLabel":"race-a","lastLineNumber":0}""",
         )
 
-        assertNull(decoded.progressGeneratedAt)
+        assertEquals("", decoded.progressVector)
     }
 
     @Test
-    fun deviceInfoProgressGeneratedAtRoundTripsWhenPresent() {
+    fun deviceInfoProgressVectorRoundTripsWhenPresent() {
         val info = DeviceInfo(
             deviceId = "dev1", raceLabel = "race-a", lastLineNumber = 0,
-            progressGeneratedAt = "2026-08-23T10:00:00.000Z",
+            progressVector = "aaaa0001.17,bbbb0002.3",
         )
 
         val decoded = json.decodeFromString<DeviceInfo>(json.encodeToString(info))
 
-        assertEquals("2026-08-23T10:00:00.000Z", decoded.progressGeneratedAt)
+        assertEquals("aaaa0001.17,bbbb0002.3", decoded.progressVector)
+    }
+
+    @Test
+    fun aRelayManifestEntryWithoutAVectorDecodesAsUnknownNotEmpty() {
+        val entry = json.decodeFromString<RelayManifestEntry>(
+            """{"originDeviceId":"d","originDeviceName":"n","originRaceLabel":"r","lastLineNumber":4}""",
+        )
+
+        assertNull(entry.progressVector)
     }
 }

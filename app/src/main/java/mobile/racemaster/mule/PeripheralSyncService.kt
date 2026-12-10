@@ -791,10 +791,13 @@ class PeripheralSyncService : Service() {
                 .collect {
                     servingState = it
                     recentResponses = emptyMap()
-                    // A stored progress payload for a race that's no longer active must never
-                    // leak into DeviceInfo.progressGeneratedAt/a puller for whatever race
-                    // replaces it — see ProgressRepository.clearIfRaceChanged's own doc.
+                    // Stored progress for a race that's no longer active must never leak into
+                    // DeviceInfo.progressVector/a puller for whatever race replaces it — see
+                    // ProgressRepository.clearIfRaceChanged's own doc. The new race's own logs are
+                    // loaded from disk now (an app restart leaves nothing in memory), so the first
+                    // DeviceInfo read after it reports the real cursor rather than "holds nothing".
                     container.progressRepository.clearIfRaceChanged(it.raceId)
+                    it.raceId?.let { raceId -> container.progressRepository.heldFor(raceId, it.raceLabel) }
                     refreshAdvertisedIdentity()
                 }
         }
@@ -1031,7 +1034,7 @@ class PeripheralSyncService : Service() {
                 deviceName = deviceName,
                 relayCount = freshRelayManifest().size + selfTombstones.size,
                 relayManifestVersion = relayManifestVersion,
-                progressGeneratedAt = container.progressRepository.generatedAtFor(servingState.raceId),
+                progressVector = container.progressRepository.vectorTextFor(servingState.raceId),
                 lastCountStatusLineNumber = cachedLastCountStatusLineNumber,
                 peerPickedShortDeviceId = container.peerSyncEngine.ownPickedPeerId ?: 0,
             )
@@ -1406,15 +1409,17 @@ class PeripheralSyncService : Service() {
         }
     }
 
-    // Decodes and stores a fully-reassembled progress delivery (see the PROGRESS_CHARACTERISTIC_UUID
-    // branch above). Only a cheap "does this device currently have ANY active race open at
-    // all" guard is applied here — deliberately NOT a race-label string comparison (this
-    // device's own buildRaceLabel()-equivalent and the web app's own deriveRaceLabel() are
-    // separate implementations that could in principle diverge) — the browser's own
-    // pre-delivery raceLabel match (mule-ble.js's pullFromConnectedPhone) is the sole
-    // authority for whether this delivery should have happened at all; this is
-    // defense-in-depth against storing progress for literally nothing, not a security
-    // boundary of its own.
+    // Decodes and applies a fully-reassembled progress delivery (see the PROGRESS_CHARACTERISTIC_UUID
+    // branch above): one envelope of pages of the per-author progress logs (docs/progress-log.md).
+    // Only a cheap "does this device currently have ANY active race open at all" guard is applied
+    // here — deliberately NOT a race-label string comparison (this device's own buildRaceLabel()-
+    // equivalent and the web app's own deriveRaceLabel() are separate implementations that could in
+    // principle diverge) — the sender's own pre-delivery raceLabel match (mule-ble.js's
+    // pullFromConnectedPhone, or MulePullClient's shouldDeliverProgress) is the sole authority for
+    // whether this delivery should have happened at all; this is defense-in-depth against storing
+    // progress for literally nothing, not a security boundary of its own. A page that would leave a
+    // hole is rejected by ProgressRepository.receivePages and the sender, seeing this device's vector
+    // not move, starts again from where it really is.
     private suspend fun handleProgressPayload(bytes: ByteArray) {
         val payload = runCatching { json.decodeFromString<ProgressPayload>(String(bytes, Charsets.UTF_8)) }.getOrNull()
         if (payload == null) {
@@ -1422,6 +1427,7 @@ class PeripheralSyncService : Service() {
             container.bleConnectionLog.log("gatt-server", "progress write failed to decode (${bytes.size} bytes)")
             return
         }
+        val records = payload.pages.sumOf { it.records.size }
         // Phase 3 targeting (see ProgressPayload.targetDeviceId's own doc): non-null and not
         // this device's own id means "forward this on, don't adopt it" — cached in the
         // targeted-relay inbox rather than merged into this device's own race, since this
@@ -1430,7 +1436,7 @@ class PeripheralSyncService : Service() {
         val targetDeviceId = payload.targetDeviceId
         if (targetDeviceId != null && targetDeviceId != deviceId) {
             container.progressRepository.cacheTargetedProgress(targetDeviceId, payload)
-            Log.i(TAG, "progress cached for forwarding: targetDeviceId=$targetDeviceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
+            Log.i(TAG, "progress cached for forwarding: targetDeviceId=$targetDeviceId pages=${payload.pages.size} records=$records")
             // The web app may reach this mule over Bluetooth but not the server — if this
             // mule is logged in, it records the adoption server-side too, so the target
             // phone (or another mule) can also pick it up over HTTP.
@@ -1444,13 +1450,13 @@ class PeripheralSyncService : Service() {
         }
         val raceId = servingState.raceId
         if (raceId == null) {
-            container.bleConnectionLog.log("gatt-server", "progress dropped: this phone has no active race (generatedAt=${payload.generatedAt} entries=${payload.entries.size})")
+            container.bleConnectionLog.log("gatt-server", "progress dropped: this phone has no active race (pages=${payload.pages.size} records=$records)")
             return
         }
         // Targeted at this device specifically, and naming a different race than the one
         // it's currently recording under — the adoption signal (TODO.md's phase 3: "when
         // the app receives a progress.json file via the mule, it is a signal ... that this
-        // phone should adopt the race"). Runs before storeFromBle below so the progress this
+        // phone should adopt the race"). Runs before the pages are applied so the progress this
         // same delivery carries lands under the newly-adopted identity, not the
         // about-to-be-superseded old one.
         val targetRaceLabel = payload.targetRaceLabel
@@ -1460,18 +1466,16 @@ class PeripheralSyncService : Service() {
                 .onFailure { Log.w(TAG, "adoption failed: raceId=$raceId targetRaceLabel=$targetRaceLabel", it) }
                 // observeServingState()'s own Room Flow collection updates servingState
                 // asynchronously — using targetRaceLabel here directly, rather than waiting
-                // on that emission, is what lets this same delivery's own storeFromBle call
-                // below land under the identity it was just adopted into, not the
-                // about-to-be-superseded one still cached in servingState for a few more ms.
+                // on that emission, is what lets this same delivery's own pages land under the
+                // identity it was just adopted into, not the about-to-be-superseded one still
+                // cached in servingState for a few more ms.
                 .onSuccess { effectiveRaceLabel = targetRaceLabel; Log.i(TAG, "adopted race identity: raceId=$raceId targetRaceLabel=$targetRaceLabel") }
         }
-        // An adoption-only payload (no progress cached for the target race yet) carries no
-        // entries and no generatedAt — storing it would leave an empty progress file behind.
-        // (An ordinary delta can legitimately have zero entries, but always has a generatedAt.)
-        if (payload.entries.isEmpty() && payload.generatedAt.isBlank()) return
-        container.progressRepository.storeFromBle(raceId, effectiveRaceLabel, payload)
-        Log.i(TAG, "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
-        container.bleConnectionLog.log("gatt-server", "progress stored: raceId=$raceId generatedAt=${payload.generatedAt} entries=${payload.entries.size}")
+        // An adoption-only envelope (nothing held yet for the target race) carries no pages.
+        if (payload.pages.isEmpty()) return
+        val outcome = container.progressRepository.receivePages(raceId, effectiveRaceLabel, payload.pages)
+        Log.i(TAG, "progress applied: raceId=$raceId applied=${outcome.applied} rejected=${outcome.rejected}")
+        container.bleConnectionLog.log("gatt-server", "progress applied: raceId=$raceId applied=${outcome.applied} rejected=${outcome.rejected} pages=${payload.pages.size}")
     }
 
     // --- Streaming delta records out to a connected Mule ---------------------------------
@@ -1602,7 +1606,12 @@ class PeripheralSyncService : Service() {
     // from relayManifest, same live field DEVICE_INFO's own read uses, so a manifest fetched
     // right after seeing relayCount > 0 always reflects what that count was counting.
     private fun computeRelayManifestPayload(): String {
-        val entries = freshRelayManifest().map { RelayManifestEntry(it.sourceDeviceId, it.deviceName, it.sourceRaceLabel, it.lastLineNumber) } +
+        val entries = freshRelayManifest().map {
+            RelayManifestEntry(
+                it.sourceDeviceId, it.deviceName, it.sourceRaceLabel, it.lastLineNumber,
+                progressVector = container.muleRepository.peerProgressVector(it.sourceDeviceId, it.sourceRaceLabel),
+            )
+        } +
             selfTombstones.map { RelayManifestEntry(deviceId, deviceName, it.label, it.nextLineNumber - 1) }
         return json.encodeToString(entries)
     }

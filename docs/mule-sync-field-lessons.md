@@ -30,6 +30,11 @@ minute", while rows relayed from other phones, acked over BLE by a different pat
 **Code.** The push runs on its own loop at the same jittered cadence, independent of pulling. It is a plain
 HTTP round trip with no radio contention, so it has no reason to wait.
 
+The manual "Force sync" had the same shape (pull everything, then push) and now runs the push alongside the
+pull too, with a second push pass afterwards only if the pull stored something. Peers themselves stay
+serial (`visitGate`): the phone has one connect slot, so overlapping Bluetooth visits only evict each other's
+links.
+
 ## A confirmation must reach its source
 
 **Seen.** Two mules that both relayed the same leaf's data, and also pulled from each other, never delivered a
@@ -74,3 +79,19 @@ became invisible instead of merely non-fatal.
 failure is retried on a later reconnect) and must not cost the read already in hand. It stops at the first
 failed batch, since a write that hung on this connection will hang again. `onAckFailure` reports the failure to
 the caller instead of only logging it.
+
+## A relay that is behind is not a reset race
+
+**Seen.** zingy-brook, holding about 2,500 of mighty-bunting's records pulled directly, lost all of them every few
+minutes and pulled them again, 150 at a time, from line 7051. The next time it relayed through humble-ibis the
+cycle began again.
+
+**Why.** humble-ibis's relay manifest reported a lower last line for mighty-bunting than zingy-brook already
+held, because humble-ibis copies it on its own schedule. A direct read that reports less than our cursor means the
+source's race was reset, so the relay leg used the same rule and pulled from line 0. That batch contained the
+origin's NewRace marker, which replaces everything held for the source (see `storePulledRecords`), so the rows
+pulled directly were deleted. Rows not yet pushed to a server are lost if the origin then leaves range.
+
+**Code.** A relay pull always continues from the cursor (`relaySince` in `MuleSyncEngine`); only a direct read
+resets. A reset race reached only through a relay is picked up once the relay's copy passes the cursor or the
+origin is next read directly.
