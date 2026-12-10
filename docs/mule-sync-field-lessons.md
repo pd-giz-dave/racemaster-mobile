@@ -126,3 +126,54 @@ cached, with different contents, and the web app would carry on using the old ma
 **What was already safe.** The relay manifest is read from the saved pulled records, the targeted-progress inbox
 and each peer's last-known progress vector are saved, and the web app's cursors live in the browser. None of them
 depend on a service having stayed up.
+
+## Measured: a heartbeat took 67 s to turn green
+
+**Seen.** Two Count Mode phones each recorded a heartbeat once a minute, with zingy-brook relaying to the web app over
+WiFi. Over 58 heartbeats per leaf, recording to "synced" on the leaf took a median 67 s (p90 about 100 s, worst 188 s):
+
+| Leg | Median | p90 |
+|---|---|---|
+| leaf records → mule pulls | 31–35 s | 62–66 s |
+| mule pulled → web app acks (WiFi) | 3 s | 5 s |
+| web app acks → mule delivers the confirmation | 30 s | 38 s |
+| delivered → leaf shows it | 0 s | 0 s |
+
+**Why.** Both slow legs are waiting for the mule's next visit to that leaf: visits start a median 20 s apart, and each
+takes about 12 s (a 3.5 s connect, then about 6 s for the first read). The confirmation needs a second visit, and that
+visit dialed the leaf's *new* address (it re-advertises under one after every connection) from cold, although the link
+from the pull was still open on the old one for about 20 s. The leaf had updated its advert within 0.3 s of recording,
+yet the mule dialed 38 s later while idle.
+
+**Code.** The web app's ack now wakes the engine at once (`MuleRepository.confirmationOwed` → the confirmation kick),
+which revisits that leaf on the link the pull left open (`HeldLink`, `CONFIRMATION_LINK_WINDOW`) with no interval; and
+the web app polls the phone every 2 s over WiFi. Every visit now logs what started it (`connectReason`: advert newer,
+confirmation due, backstop, ...) and how long its news waited, and the scan logs each advertised-line change, so the
+first leg can be traced to its cause from a connection log.
+
+### Follow-up: why the first leg stayed at the 60 s backstop
+
+After the confirmation revisit (below), recording to "synced" fell to a median 43–47 s (p90 65–70 s), and what was left
+was the leaf-to-mule leg: every pull was started by the 60 s backstop, none by an advert change, and the mule's stored
+view of a leaf stayed ten heartbeats stale.
+
+**Not the cause: the mule holding the leaf's link.** The link is now released once a confirmation has gone over it (or
+after `CONFIRMATION_LINK_WINDOW`), and 25 of 25 were released, with no change to the first leg.
+
+**Cause (from the logs, not yet changed in code).** The two leaves are Count Mode phones paired with each other. While
+paired, `AdvertisingRefreshCoalescer` suppresses advert refreshes on purpose (a restart gives the phone a new address and
+breaks the pair's stable address). The leaf still builds the new payload on every heartbeat (`scan response payload
+(... lastLineNumber=N)`), but the `identity updated in place` line that follows never appears: from 19:25 to 20:05, none, on
+either leaf, against one a minute (19:15–19:22) while they were not paired. So a paired Count phone's advertised line
+number is frozen, and the mule's advert-driven gate cannot see its new lines.
+
+**Open question.** `AdvertisingSet.setAdvertisingData` updates the payload in place with no new address, so the
+suppression may only need to cover the stop-and-restart fallback. Whether Count Mode pairing stays stable with in-place
+updates still allowed has not been tried.
+
+**Result of allowing in-place updates while suppressed.** `AdvertisingRefreshCoalescer.nextCheckDelayMillis` now takes
+`inPlaceUpdateAvailable`, which `BleHardwareService` sets while an advertising set is live: a suppressed phone still
+updates what it advertises in place (same address), and only the stop-and-restart path stays blocked. Over 11 heartbeats
+per leaf (about 14 minutes), recording to "synced" on a leaf took a median 15–17.5 s (p90 17–21 s), from 42–45 s; every
+pull started by "advert newer" (26 of 26) instead of the 60 s backstop. Pairing held: the paired phone still received
+17 hellos a minute from one partner address, as before.

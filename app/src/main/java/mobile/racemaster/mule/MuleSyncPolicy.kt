@@ -110,6 +110,17 @@ internal fun withFailedVisit(
 internal fun confirmedLineAfterFirstSighting(peerLastLine: Long, pulledUpTo: Long): Long =
     if (peerLastLine > pulledUpTo) pulledUpTo else peerLastLine
 
+/** Why [connectReason] says to dial a peer this tick: logged with every visit, so a connection log shows what
+ *  started each one (and so how long a peer's news waited for a visit). */
+internal enum class ConnectReason(val label: String) {
+    FORCED("forced"),
+    UNRESOLVED("not resolved yet"),
+    ADVERT_UNREADABLE("advert unreadable"),
+    ADVERT_NEWER("advert newer"),
+    CONFIRMATION_DUE("confirmation due"),
+    BACKSTOP("backstop"),
+}
+
 internal fun shouldConnect(
     device: DiscoveredDevice,
     decoded: MuleGattProfile.AdvertisedIdentity?,
@@ -118,12 +129,23 @@ internal fun shouldConnect(
     force: Boolean,
     pendingConfirmation: Boolean = false,
     confirmationRelayIntervalMillis: Long = verifyIntervalMillis,
-): Boolean {
-    if (force) return true
+): Boolean = connectReason(device, decoded, nowMillis, verifyIntervalMillis, force, pendingConfirmation, confirmationRelayIntervalMillis) != null
+
+/** The reason to dial [device] now, or null to leave it alone this tick. [shouldConnect] is just "reason != null". */
+internal fun connectReason(
+    device: DiscoveredDevice,
+    decoded: MuleGattProfile.AdvertisedIdentity?,
+    nowMillis: Long,
+    verifyIntervalMillis: Long,
+    force: Boolean,
+    pendingConfirmation: Boolean = false,
+    confirmationRelayIntervalMillis: Long = verifyIntervalMillis,
+): ConnectReason? {
+    if (force) return ConnectReason.FORCED
     val confirmedLineNumber = device.confirmedLineNumber
-    if (device.deviceId == null || confirmedLineNumber == null) return true
-    if (decoded == null) return true
-    if (decoded.lastLineNumber > confirmedLineNumber) return true
+    if (device.deviceId == null || confirmedLineNumber == null) return ConnectReason.UNRESOLVED
+    if (decoded == null) return ConnectReason.ADVERT_UNREADABLE
+    if (decoded.lastLineNumber > confirmedLineNumber) return ConnectReason.ADVERT_NEWER
     // A shorter interval than verifyIntervalMillis, not an unconditional "always true" —
     // see this parameter's own doc for why: in a mesh of several phones all independently
     // holding (and independently owing a relay for) the same source's data, forcing a
@@ -133,7 +155,8 @@ internal fun shouldConnect(
     // Still bounded well below the full backstop so a confirmation doesn't sit for up to a
     // minute either.
     val effectiveIntervalMillis = if (pendingConfirmation) confirmationRelayIntervalMillis else verifyIntervalMillis
-    return nowMillis - device.lastRealReadAtMillis >= effectiveIntervalMillis
+    if (nowMillis - device.lastRealReadAtMillis < effectiveIntervalMillis) return null
+    return if (pendingConfirmation) ConnectReason.CONFIRMATION_DUE else ConnectReason.BACKSTOP
 }
 
 /**

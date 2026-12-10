@@ -127,4 +127,29 @@ class AdvertisingRefreshCoalescerTest {
         val totalWindows = (time / window) + 1
         assertEquals(true, fireCount <= totalWindows)
     }
+
+    @Test
+    fun aSuppressedPhoneStillUpdatesInPlaceButNeverRestarts() {
+        val coalescer = AdvertisingRefreshCoalescer(window)
+        coalescer.onSuppressionChanged(true, 0L)
+        coalescer.onDirty(1_000L)
+        // A restart (new address) stays blocked while suppressed...
+        assertNull(coalescer.nextCheckDelayMillis(5_000L))
+        assertNull(coalescer.nextCheckDelayMillis(5_000L, inPlaceUpdateAvailable = false))
+        // ...an in-place update (same address) goes out on the usual window.
+        assertEquals(window, coalescer.nextCheckDelayMillis(1_000L, inPlaceUpdateAvailable = true))
+        assertEquals(0L, coalescer.nextCheckDelayMillis(3_000L, inPlaceUpdateAvailable = true))
+    }
+
+    @Test
+    fun anInPlaceUpdateDoneWhileSuppressedClearsThePendingRefresh() {
+        val coalescer = AdvertisingRefreshCoalescer(window)
+        coalescer.onSuppressionChanged(true, 0L)
+        coalescer.onDirty(1_000L)
+        coalescer.onRefreshed()
+        assertNull(coalescer.nextCheckDelayMillis(9_000L, inPlaceUpdateAvailable = true))
+        // The next change starts a fresh window.
+        coalescer.onDirty(10_000L)
+        assertEquals(window, coalescer.nextCheckDelayMillis(10_000L, inPlaceUpdateAvailable = true))
+    }
 }

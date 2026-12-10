@@ -420,7 +420,9 @@ class BleHardwareService : Service() {
         serviceScope.launch {
             val coalescer = AdvertisingRefreshCoalescer(BleHardwareTuning.IDENTITY_REFRESH_DEBOUNCE.inWholeMilliseconds)
             while (isActive) {
-                val waitMs = coalescer.nextCheckDelayMillis(System.currentTimeMillis())
+                // advertisingSet is non-null only while a live set can take an in-place update (no address change), which
+                // is the one kind of refresh a suppressed (paired) phone may still do: see nextCheckDelayMillis.
+                val waitMs = coalescer.nextCheckDelayMillis(System.currentTimeMillis(), inPlaceUpdateAvailable = isAdvertising && advertisingSet != null)
                 val command = if (waitMs == null) {
                     peripheralChannel.receive()
                 } else {

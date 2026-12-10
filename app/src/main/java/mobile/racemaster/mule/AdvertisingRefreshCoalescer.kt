@@ -108,10 +108,17 @@ internal class AdvertisingRefreshCoalescer(private val coalesceWindowMillis: Lon
 
     /** Null = nothing to do right now (nothing pending, or suppressed). Otherwise, how many
      *  milliseconds from [nowMillis] the caller should wait before re-checking — `0` meaning the
-     *  window has already elapsed and a refresh is owed immediately. */
-    fun nextCheckDelayMillis(nowMillis: Long): Long? {
+     *  window has already elapsed and a refresh is owed immediately. [inPlaceUpdateAvailable] is true when the
+     *  refresh would be an in-place update of a live advertising set rather than a restart: those are allowed
+     *  while suppressed. */
+    fun nextCheckDelayMillis(nowMillis: Long, inPlaceUpdateAvailable: Boolean = false): Long? {
         val since = pendingSinceMillis ?: return null
-        if (suppressed) return null
+        // Suppression exists to keep the phone's address stable (see this class's own doc), and an in-place
+        // update (AdvertisingSet.setAdvertisingData) never changes it: only a stop-and-restart does. So while an
+        // advertising set is up, a suppressed phone still updates what it advertises. Without this a paired
+        // Count Mode phone's advertised line number froze, and the mule that would pull from it only found
+        // its new lines on the 60 s backstop (see docs/mule-sync-field-lessons.md).
+        if (suppressed && !inPlaceUpdateAvailable) return null
         return (since + coalesceWindowMillis - nowMillis).coerceAtLeast(0)
     }
 }

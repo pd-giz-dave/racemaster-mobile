@@ -172,6 +172,13 @@ internal object MuleTuning {
     // unconditional every-tick force was a field-confirmed regression in a multi-phone mesh.
     val CONFIRMATION_RELAY_INTERVAL = 15.seconds
 
+    // How long after a visit to a peer the link it left open is still worth reusing to hand it a sink
+    // confirmation the moment the web app's ack arrives (see MuleSyncEngine's confirmation kick). The
+    // peer's link was measured surviving ~20 s after a pull; the ack normally lands 1-5 s after it. Past
+    // this the revisit dials the peer's current address like any other visit. Longer than
+    // SPENT_ADDRESS_REUSE_WINDOW on purpose: that is the default for visits that carry no such hint.
+    val CONFIRMATION_LINK_WINDOW = 15.seconds
+
     // See refreshDeviceInfo's own doc for why first-sighting connects need to be spread
     // out even with MulePullClient.sharedConnectSemaphore already bounding how many run at
     // once, app-wide.

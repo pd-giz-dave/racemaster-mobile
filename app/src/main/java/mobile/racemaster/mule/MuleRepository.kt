@@ -418,7 +418,17 @@ class MuleRepository(
     suspend fun markRelayedRecordsSynced(sourceDeviceId: String, sourceRaceLabel: String, lineNumbers: List<Long>, targetName: String) {
         if (lineNumbers.isEmpty()) return
         pulledRecordDao.markSynced(sourceDeviceId, sourceRaceLabel, lineNumbers, System.currentTimeMillis(), targetName)
+        _confirmationOwed.tryEmit(Unit)
     }
+
+    private val _confirmationOwed = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Emits when a sink (the web app) has just confirmed relayed rows, so a confirmation is now owed to the
+     *  phone they came from. [MuleSyncEngine] revisits that phone at once instead of waiting for its timer. */
+    val confirmationOwed: kotlinx.coroutines.flow.SharedFlow<Unit> = _confirmationOwed
 
     // See PeripheralSyncService.backfillSinkAck's own doc. Inclusive of sinceLineNumber itself.
     suspend fun unsyncedPulledLineNumbersUpTo(sourceDeviceId: String, sourceRaceLabel: String, sinceLineNumber: Long): List<Long> =
@@ -1043,9 +1053,14 @@ class MuleRepository(
                 // a bare color. Grouped by sourceDeviceId — pulledForRace can span more than one
                 // genuinely different source device for this one race label (see this class's
                 // own doc), and markSynced is itself scoped to a single source.
+                val newlyConfirmed = confirmedPulledRows.any { it.syncedAtMillis == null }
                 for ((sourceDeviceId, rows) in confirmedPulledRows.groupBy { it.sourceDeviceId }) {
                     pulledRecordDao.markSynced(sourceDeviceId, raceLabel, rows.map { it.lineNumber }, now, targetName = baseUrl)
                 }
+                // Rows that were unconfirmed a moment ago now are: the phones they came from are owed a
+                // confirmation, so wake the revisit (see confirmationOwed). Only on a change; every push
+                // re-marks the rows it already confirmed.
+                if (newlyConfirmed) _confirmationOwed.tryEmit(Unit)
             }
 
             if (localRace != null) {

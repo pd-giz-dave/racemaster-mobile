@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -20,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mobile.racemaster.bibsmode.BibsModeRepository
 import mobile.racemaster.ble.AdvertisementDto
 import mobile.racemaster.ble.BleTuning
@@ -264,6 +266,8 @@ class MuleSyncEngine(
         if (!lifecycle.start()) return
         startScan()
         startAutoSyncLoop()
+        startConfirmationKickCollector()
+        startPushKickLoop()
         startPushLoop()
         startBluetoothStateLoop()
         startProgressPollLoop()
@@ -411,6 +415,11 @@ class MuleSyncEngine(
                         // the *first-ever* sighting (the else branch) triggers a real connect —
                         // deviceId/relayCount/pollIntervalMs only ever come from an actual
                         // DeviceInfo read, never the scan-response payload.
+                        val advertisedBefore = muleRepository.decodeAdvertisedIdentity(tracked.requiredAdvertisement)?.lastLineNumber
+                        if (tracked.deviceId != null && decoded != null && advertisedBefore != null && decoded.lastLineNumber != advertisedBefore) {
+                            advertChangedAtMillis[existingKey] = System.currentTimeMillis()
+                            bleConnectionLog.log("scan", "advert changed: ${tracked.deviceName.ifBlank { tracked.deviceId }} line $advertisedBefore -> ${decoded.lastLineNumber}")
+                        }
                         discoveredFlow.value = discoveredFlow.value +
                             (existingKey to discoveredFlow.value.getValue(existingKey).copy(advertisement = advertisement))
                         return@collect
@@ -462,11 +471,58 @@ class MuleSyncEngine(
         engineScope.launch {
             while (isActive) {
                 val jitter = Random.nextDouble(-1.0, 1.0) * MuleTuning.AUTO_SYNC_JITTER_FRACTION
-                delay(AUTO_SYNC_INTERVAL * (1.0 + jitter))
-                autoPullIfArmed()
+                // Woken early by a confirmation kick (see confirmationKick), which then also lets a peer owed
+                // a confirmation be revisited without waiting out CONFIRMATION_RELAY_INTERVAL.
+                val kicked = withTimeoutOrNull(AUTO_SYNC_INTERVAL * (1.0 + jitter)) { confirmationKick.receive(); true } ?: false
+                if (kicked && busyFlow.value) {
+                    // A pull is still running: try again shortly rather than lose the kick.
+                    delay(500.milliseconds)
+                    confirmationKick.trySend(Unit)
+                    continue
+                }
+                autoPullIfArmed(confirmationKicked = kicked)
             }
         }
     }
+
+    // Set when the web app's ack makes a confirmation owed to a phone (MuleRepository.confirmationOwed). Without
+    // it that confirmation waited for the next visit, 30 s later in the field, to reach a leaf that had
+    // long since handed over its data; with it the revisit follows the ack within seconds, on the link the
+    // pull left open. Conflated: any number of acks before the next pass are one kick.
+    private val confirmationKick = Channel<Unit>(Channel.CONFLATED)
+
+    private fun startConfirmationKickCollector() {
+        engineScope.launch { muleRepository.confirmationOwed.collect { confirmationKick.trySend(Unit) } }
+    }
+
+    // The address each peer was last dialed on and when that visit ended, so a confirmation kick can reuse
+    // the link that visit left open instead of dialing the peer's rotated address from cold (~3.5 s connect
+    // plus ~6 s first read, against ~0.3 s on the held link).
+    private data class HeldLink(val advertisement: AdvertisementDto, val atMillis: Long)
+    private val heldLinks = java.util.concurrent.ConcurrentHashMap<String, HeldLink>()
+
+    // A link left open to a peer is more than a convenience for the revisit above: a phone with a central
+    // connected to it does not refresh what it advertises, and the mule's visits are driven by that advert. The
+    // field log showed the mule holding a leaf's link for 45 s of every minute, its stored view of the leaf ten
+    // heartbeats stale, and every pull started by the 60 s backstop instead. So the link is kept only as long as
+    // the revisit can use it: dropped as soon as a confirmation has been delivered over it, and otherwise once
+    // CONFIRMATION_LINK_WINDOW has passed with nobody coming back for it.
+    private fun releaseHeldLinkSoon(key: String, link: HeldLink) {
+        engineScope.launch {
+            delay(MuleTuning.CONFIRMATION_LINK_WINDOW)
+            // A newer visit took (or replaced) the entry: it is in charge of the link now.
+            if (heldLinks.remove(key, link)) releaseLink(link, "unused for ${MuleTuning.CONFIRMATION_LINK_WINDOW.inWholeSeconds}s")
+        }
+    }
+
+    private suspend fun releaseLink(link: HeldLink, why: String) {
+        runCatching { muleRepository.releaseHeldLink(link.advertisement.address) }
+        bleConnectionLog.log("visit", "released link to ${link.advertisement.address} ($why)")
+    }
+
+    // When the scan last showed each peer's advertised line number change, to report how long a peer's news
+    // waited before the visit it triggered (see the "visit" log line).
+    private val advertChangedAtMillis = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // This device's own push to the server, on its own loop and deliberately NOT chained after the pull
     // loop: with several peers visible a pull can run for tens of seconds, which left this device's own new
@@ -963,7 +1019,7 @@ class MuleSyncEngine(
 
     // Pull-only now — see startPushLoop's own doc for why push was split out into its own,
     // independent loop rather than always running as this function's own last step.
-    private suspend fun autoPullIfArmed() {
+    private suspend fun autoPullIfArmed(confirmationKicked: Boolean = false) {
         if (busyFlow.value) return
         // Deliberately *not* gated on bluetoothOff or login here — pulling from another device
         // over BLE is a purely local operation into Mule's own inbox, and every such device
@@ -997,7 +1053,7 @@ class MuleSyncEngine(
             // permit pool, a legitimate tick can take a while without that being a bug — which is exactly
             // why push no longer waits behind this (see startPushLoop's own doc).
             try {
-                withTimeout(MuleTuning.OVERALL_TICK_TIMEOUT) { pullAllVisibleDevices() }
+                withTimeout(MuleTuning.OVERALL_TICK_TIMEOUT) { pullAllVisibleDevices(confirmationKicked = confirmationKicked) }
             } catch (e: TimeoutCancellationException) {
                 "Auto-sync timed out this cycle — will retry"
             }
@@ -1069,7 +1125,7 @@ class MuleSyncEngine(
      *  [shouldConnect]'s own doc). [force] (from [forceSyncNow]) bypasses that gate entirely,
      *  unconditionally re-checking every visible device right now — exactly matching this
      *  function's pre-existing behavior and [forceSyncNow]'s own "do it right now" contract. */
-    private suspend fun pullAllVisibleDevices(force: Boolean = false): String? {
+    private suspend fun pullAllVisibleDevices(force: Boolean = false, confirmationKicked: Boolean = false): String? {
         var tickFailure: String? = null
         val myDeviceId = muleRepository.myDeviceId()
         // Resolved once for the whole tick (not per-device) — see refreshDeviceInfo's own
@@ -1110,13 +1166,12 @@ class MuleSyncEngine(
             // full MuleTuning.VERIFY_INTERVAL before ever finding out its data reached a real sink.
             val pendingConfirmation = device.deviceId != null &&
                 muleRepository.hasSinkConfirmationToRelay(device.deviceId, device.raceLabel)
-            if (!shouldConnect(
-                    device, decoded, now, MuleTuning.VERIFY_INTERVAL.inWholeMilliseconds, force,
-                    pendingConfirmation, MuleTuning.CONFIRMATION_RELAY_INTERVAL.inWholeMilliseconds,
-                )
-            ) {
-                continue
-            }
+            val reason = connectReason(
+                device, decoded, now, MuleTuning.VERIFY_INTERVAL.inWholeMilliseconds, force,
+                pendingConfirmation,
+                // A kick means the confirmation is owed right now (the ack just arrived), so no interval.
+                if (confirmationKicked) 0L else MuleTuning.CONFIRMATION_RELAY_INTERVAL.inWholeMilliseconds,
+            ) ?: continue
             // Concurrent connects app-wide (across this engine and PeerSyncEngine) are now
             // bounded inside MulePullClient itself (see its sharedConnectSemaphore doc) — every
             // muleRepository call below routes through one of its gated primitives, so nothing
@@ -1145,10 +1200,31 @@ class MuleSyncEngine(
                 // watching that source regardless of which specific connection carried it.
                 // Where readDeviceInfo really connected (see its onDialed doc): every follow-up dial below
                 // goes there, not to a snapshot address the peer may have already abandoned.
-                var dialed = device.requiredAdvertisement
+                // A confirmation kick reuses the link the last visit left open (see HeldLink) when it is
+                // recent enough; anything else dials the peer's current address.
+                // Taken out of the map for the duration of the visit, so a pending release timer for it cannot cut
+                // the link while this visit is using it.
+                val previousLink = heldLinks.remove(key)
+                val held = if (reason == ConnectReason.CONFIRMATION_DUE && confirmationKicked) {
+                    previousLink?.takeIf { System.currentTimeMillis() - it.atMillis <= MuleTuning.CONFIRMATION_LINK_WINDOW.inWholeMilliseconds }
+                } else {
+                    null
+                }
+                // A link this visit is not going to reuse (a normal visit dials the peer's current address) is dropped now.
+                if (held == null && previousLink != null) releaseLink(previousLink, "visit started on a newer address")
+                val visitAdvertisement = held?.advertisement ?: device.requiredAdvertisement
+                val visitNow = System.currentTimeMillis()
+                bleConnectionLog.log(
+                    "visit",
+                    "$peerLabel: reason=${reason.label} advertised=${decoded?.lastLineNumber} confirmed=${device.confirmedLineNumber} " +
+                        "sinceLastRead=${(visitNow - device.lastRealReadAtMillis) / 1000}s " +
+                        "advertChangedAgo=${advertChangedAtMillis.remove(key)?.let { "${(visitNow - it) / 1000}s" } ?: "-"} " +
+                        "kick=$confirmationKicked heldLink=${held?.let { "${(visitNow - it.atMillis) / 1000}s old" } ?: "no"}",
+                )
+                var dialed = visitAdvertisement
                 val periodicResult = runCatching {
                     muleRepository.readDeviceInfo(
-                        device.requiredAdvertisement, device.deviceId, device.raceLabel,
+                        visitAdvertisement, device.deviceId, device.raceLabel,
                         progressToDeliver = heldProgress,
                         // The read itself can succeed (this device stays green/reachable) even
                         // while its piggybacked sink-confirmation ack keeps failing underneath —
@@ -1166,6 +1242,7 @@ class MuleSyncEngine(
                         onProgressSending = { sent, total -> showPeerTransfer(TransferKind.SEND_PROGRESS, sent.toLong(), total.toLong()) },
                         freshAdvertisement = { discoveredFlow.value[key]?.advertisement },
                         onDialed = { dialed = it },
+                        reuseWindow = if (held != null) MuleTuning.CONFIRMATION_LINK_WINDOW else MuleTuning.SPENT_ADDRESS_REUSE_WINDOW,
                     )
                 }
                     .recordingAttempt(peerLabel)
@@ -1207,7 +1284,7 @@ class MuleSyncEngine(
                         }
                     }.recordingAttempt(peerLabel)
                     showPeerTransfer(TransferKind.VISIT)
-                    result.getOrNull()?.let { pulledRecordsCounter.addAndGet(it) }
+                    result.getOrNull()?.let { if (it > 0) { pulledRecordsCounter.addAndGet(it); pushKick.trySend(Unit) } }
                     result.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
                     result.onSuccess {
                         // Reflects the drop in outstanding lines immediately rather than waiting for
@@ -1305,13 +1382,21 @@ class MuleSyncEngine(
                         }
                     }.recordingAttempt(peerLabel)
                     showPeerTransfer(TransferKind.VISIT)
-                    relayResult.getOrNull()?.let { pulledRecordsCounter.addAndGet(it) }
+                    relayResult.getOrNull()?.let { if (it > 0) { pulledRecordsCounter.addAndGet(it); pushKick.trySend(Unit) } }
                     relayResult.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
                     relayResult.onSuccess {
                         val newSince = muleRepository.lastPulledLineNumber(entry.originDeviceId, entry.originRaceLabel)
                         val newOutstanding = (entry.lastLineNumber - newSince).coerceAtLeast(0).toInt()
                         relayRows[relayKey] = relayRows.getValue(relayKey).copy(unsyncedCount = newOutstanding)
                     }
+                }
+                val link = HeldLink(dialed, System.currentTimeMillis())
+                if (reason == ConnectReason.CONFIRMATION_DUE && confirmationKicked) {
+                    // The confirmation has gone over this link: nothing left to hold it for.
+                    releaseLink(link, "confirmation delivered")
+                } else {
+                    heldLinks[key] = link
+                    releaseHeldLinkSoon(key, link)
                 }
             }
         }
@@ -1369,14 +1454,14 @@ class MuleSyncEngine(
     // deliberate trade of a bit of extra network chatter (a status check per distinct race
     // label this device has ever held, every ~10s) for self-healing against server data loss
     // without needing an operator to notice and hit Force Sync.
-    private suspend fun pushIfNeeded(auto: Boolean) {
+    private suspend fun pushIfNeeded(auto: Boolean): Int = pushMutex.withLock {
         if (muleRepository.serverSyncOff.first()) {
             if (!auto) statusMessageFlow.value = "Can't push while server sync is off"
-            return
+            return@withLock 0
         }
         if (!muleRepository.isLoggedIn.first()) {
             if (!auto) statusMessageFlow.value = "Push failed: not logged in"
-            return
+            return@withLock 0
         }
         // try/finally, same reasoning as the pull-phase callers above — pushBusyFlow (not
         // busyFlow), see its own doc for why the two are separate now.
@@ -1395,6 +1480,28 @@ class MuleSyncEngine(
             transferTracker.clear(SERVER_PUSH_SLOT)
         }
         pushResultMessage(auto, result)?.let { statusMessageFlow.value = it }
+        result.getOrNull() ?: 0
+    }
+
+    // One push at a time: the timer loop, a manual Force Sync and the push kick below can all arrive together,
+    // and two overlapping pushes would each send what the other is still sending.
+    private val pushMutex = kotlinx.coroutines.sync.Mutex()
+
+    // Set when a pull has just stored new records, so they reach the server now rather than on the push loop's
+    // next tick (up to AUTO_SYNC_INTERVAL later). Conflated: pulls landing while a push runs are one more push.
+    private val pushKick = Channel<Unit>(Channel.CONFLATED)
+
+    // Rows a push sends are only marked confirmed by the NEXT push, whose status check shows the server holds them
+    // (see MuleRepository.pushToServer's doc: `added` is a bare count). Waiting for the timer for that second push
+    // doubled the delay before the leaf could be told; when a push added anything, the confirming one follows
+    // straight away. Its confirmation then wakes the revisit to the leaf (MuleRepository.confirmationOwed).
+    private fun startPushKickLoop() {
+        engineScope.launch {
+            for (ignored in pushKick) {
+                val added = pushIfNeeded(auto = true)
+                if (added > 0) pushIfNeeded(auto = true)
+            }
+        }
     }
 
     fun dismissStatusMessage() {

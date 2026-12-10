@@ -249,6 +249,57 @@ class MuleSyncEngineTest {
     private fun identity(lastLineNumber: Long, name: String = "phone-a") =
         MuleGattProfile.AdvertisedIdentity(lastLineNumber, MuleGattProfile.shortDeviceId(name), name)
 
+    // connectReason — what started a visit, logged with it.
+
+    private fun reason(
+        d: DiscoveredDevice,
+        advertised: Long? = d.confirmedLineNumber,
+        now: Long = 1_000L,
+        force: Boolean = false,
+        pendingConfirmation: Boolean = false,
+        confirmationIntervalMillis: Long = 15_000L,
+    ) = connectReason(
+        d, advertised?.let { identity(it) }, now, verifyIntervalMillis = 60_000L, force = force,
+        pendingConfirmation = pendingConfirmation, confirmationRelayIntervalMillis = confirmationIntervalMillis,
+    )
+
+    @Test
+    fun `each way of being dialed names its reason`() {
+        val d = device(confirmedLineNumber = 10L, lastRealReadAtMillis = 0L)
+        assertEquals(ConnectReason.FORCED, reason(d, force = true))
+        assertEquals(ConnectReason.UNRESOLVED, reason(device(deviceId = null)))
+        assertEquals(ConnectReason.UNRESOLVED, reason(device(confirmedLineNumber = null)))
+        assertEquals(ConnectReason.ADVERT_UNREADABLE, reason(d, advertised = null))
+        assertEquals(ConnectReason.ADVERT_NEWER, reason(d, advertised = 11L))
+        assertEquals(ConnectReason.BACKSTOP, reason(d, now = 60_000L))
+        assertEquals(ConnectReason.CONFIRMATION_DUE, reason(d, now = 15_000L, pendingConfirmation = true))
+    }
+
+    @Test
+    fun `a quiet peer is left alone until a deadline`() {
+        val d = device(confirmedLineNumber = 10L, lastRealReadAtMillis = 0L)
+        assertNull(reason(d, now = 59_999L))
+        assertNull(reason(d, now = 14_999L, pendingConfirmation = true))
+    }
+
+    @Test
+    fun `a kicked confirmation needs no interval`() {
+        val d = device(confirmedLineNumber = 10L, lastRealReadAtMillis = 999L)
+        assertNull(reason(d, now = 1_000L, pendingConfirmation = true))
+        assertEquals(ConnectReason.CONFIRMATION_DUE, reason(d, now = 1_000L, pendingConfirmation = true, confirmationIntervalMillis = 0L))
+    }
+
+    @Test
+    fun `shouldConnect is exactly whether there is a reason`() {
+        val d = device(confirmedLineNumber = 10L, lastRealReadAtMillis = 0L)
+        for (advertised in listOf(9L, 10L, 11L)) for (now in listOf(1_000L, 20_000L, 70_000L)) for (pending in listOf(false, true)) {
+            assertEquals(
+                reason(d, advertised, now, pendingConfirmation = pending) != null,
+                shouldConnect(d, identity(advertised), now, 60_000L, force = false, pendingConfirmation = pending, confirmationRelayIntervalMillis = 15_000L),
+            )
+        }
+    }
+
     @Test
     fun forceAlwaysConnectsRegardlessOfAnythingElse() {
         val unchanged = device(confirmedLineNumber = 10L, lastRealReadAtMillis = 1_000L)
