@@ -102,13 +102,9 @@ class PeripheralSyncService : Service() {
     // treated as "not stale yet" rather than potentially the most stale case of all.
     private val serviceStartedAtMillis = System.currentTimeMillis()
     // encodeDefaults = true — kotlinx.serialization otherwise omits a field entirely from the
-    // wire JSON whenever its value equals its Kotlin default, e.g. DeviceInfo.pollIntervalMs
-    // when this device is running the stock RECOMMENDED_POLL_INTERVAL_MS value. That's harmless
-    // for a same-codebase decoder (it just falls back to the identical Kotlin default), but the
-    // racemaster web app's own JS decoder has its own, independently-hardcoded fallback
-    // (mule-ble.js's DEFAULT_POLL_INTERVAL_MS) that can silently drift out of sync with this
-    // one — confirmed in the field: the phone's actual interval was never reaching the web app
-    // at all, it was just always using its own stale local default instead.
+    // wire JSON whenever its value equals its Kotlin default. That's harmless for a same-codebase
+    // decoder (it just falls back to the identical Kotlin default), but keeping every field on the
+    // wire means a peer build whose own default has drifted still sees this device's real value.
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     // gattServer/advertiser/advertisingSet/isAdvertising, and every function that used to touch
@@ -1015,20 +1011,7 @@ class PeripheralSyncService : Service() {
             bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
             return
         }
-        // isSink=false — exactly the same "only bumps lastWebAppSeenAtMillis if this
-        // address was already identified as the web app's own" no-op-for-an-ordinary-Mule
-        // behavior recordWebAppSeen's own doc already describes for a phone-to-phone
-        // CONTROL write. Needed here too: mule-ble.js's pullFromConnectedPhone always reads
-        // DeviceInfo on every poll, but deliberately skips the CONTROL write entirely
-        // (isSink:true never sent) once this device has both no race of its own and nothing
-        // left to relay — the exact state a Mule is in right after its held history is
-        // cleared. Without this, "web app last seen" freezes there forever even while the
-        // web app keeps successfully reading this device fine every few seconds — confirmed
-        // live in the field as a real, currently-connected browser session whose reads kept
-        // succeeding the whole time this stayed stuck on "never".
-        container.bluetoothStateRepository.recordWebAppSeen(address, isSink = false)
-        // Unconditional, unlike recordWebAppSeen above — every central (an ordinary Mule
-        // phone or the web app alike) always reads DEVICE_INFO on every poll tick, so this
+        // Every central (an ordinary Mule phone) reads DEVICE_INFO on every poll tick, so this
         // is the one hook point that lets a leaf device (which otherwise never sees who's
         // connecting to it) show its own operator a plain "last polled" timestamp. See
         // BluetoothStateRepository.lastPolledAtMillis's own doc.
@@ -1136,31 +1119,12 @@ class PeripheralSyncService : Service() {
     private fun handleControlWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
         val bleSubprocessConnection = container.bleSubprocessConnection
         val request = runCatching { json.decodeFromString<PullRequest>(String(value, Charsets.UTF_8)) }.getOrNull()
-        // Every CONTROL write's address/isSink/decode outcome: tells a write that never reaches
-        // here at all apart from one that reaches here but decodes wrong (first used chasing a
-        // "web app last seen" that stayed stuck while the web app was still polling).
-        container.bleConnectionLog.log("gatt-server", "CONTROL write: address=$address isSink=${request?.isSink} decodedOk=${request != null} rawLen=${value.size}")
-        // request?.isSink defaults to false on a decode failure — a no-op unless
-        // this address was already identified as the web app's own by an earlier
-        // call (see recordWebAppSeen's own doc), same as an ordinary phone-to-phone
-        // Mule's request (isSink always false) is treated.
-        container.bluetoothStateRepository.recordWebAppSeen(address, request?.isSink == true)
+        // Every CONTROL write's address/decode outcome: tells a write that never reaches here at
+        // all apart from one that reaches here but decodes wrong.
+        container.bleConnectionLog.log("gatt-server", "CONTROL write: address=$address decodedOk=${request != null} rawLen=${value.size}")
         if (request != null) {
             val originDeviceId = request.originDeviceId
             serviceScope.launch {
-                // A genuine sink's own sinceLineNumber is proof it already has
-                // everything below it, even if this device's own ack-bookkeeping
-                // never heard back — see backfillSinkAck's own doc. Run ahead of
-                // the data response below (not raced against it) so a browser that
-                // reconnected after silently missing an earlier ack gets its
-                // "Synced to" state caught up before this same tick's new delta
-                // arrives, not one tick later. Its own runCatching, separate from
-                // the data-response one below — a failure here must never cost the
-                // puller its actual data response.
-                if (request.isSink && !request.requestRelayManifest) {
-                    runCatching { backfillSinkAck(originDeviceId, request.originRaceLabel, request.sinceLineNumber) }
-                        .onFailure { Log.e(TAG, "backfillSinkAck failed for $address", it) }
-                }
                 // try/catch + timeout, not a bare call — the CONTROL write's own
                 // GATT response is sent unconditionally below regardless of what
                 // happens here, so the puller has no idea whether a data response
@@ -1206,16 +1170,8 @@ class PeripheralSyncService : Service() {
         container.bleConnectionLog.log(
             "gatt-server",
             "ACK write: address=$address decodedOk=${ack != null} rawLen=${value.size} " +
-                "ackedOrigins=${ack?.ackedOrigins?.size} sinkConfirmed=${ack?.sinkConfirmedOrigins?.size} isSink=${ack?.isSink}",
+                "ackedOrigins=${ack?.ackedOrigins?.size} sinkConfirmed=${ack?.sinkConfirmedOrigins?.size}",
         )
-        // Recorded synchronously, ahead of markSynced's own (deferred, timeout-guarded)
-        // DB work below — an ack write reaching this far already proves this
-        // device's own data just reached a genuine sink (see AckPayload.isSink's own
-        // doc — currently only ever the racemaster web app's BLE client), regardless
-        // of whether markSynced itself later succeeds, times out, or throws.
-        if (ack != null && ack.isSink) {
-            container.bluetoothStateRepository.recordWebAppPush(address)
-        }
         // Waits for markSynced to finish before sending the GATT write-response: the central treats a successful
         // write as licence to stop re-offering this ack's sinkConfirmedOrigins, so responding first could lose a
         // confirmation on a crash or disconnect. Nothing blocks; the response is simply sent later, which is
@@ -1697,47 +1653,6 @@ class PeripheralSyncService : Service() {
         }
     }
 
-    // A genuine sink's own PullRequest.sinceLineNumber is proof it already durably has
-    // everything up to and including it for this leg — same inclusive meaning this protocol's
-    // own delta-sync query already gives it (HistoryLineDao.getSinceLineNumber's own
-    // "lineNumber > :sinceLineNumber": X itself is never re-sent, exactly because the requester
-    // is trusted to already have it). mule-ble.js only ever advances its locally-persisted
-    // cursor after a pull's DATA stream is fully received and stored (see
-    // advanceLastPulledLineNumber's own call site), strictly before it writes the matching ack
-    // — so a request for sinceLineNumber=X is exactly as strong a signal as an explicit ack for
-    // everything up to and including X would have been. What it's proof *against* is
-    // specifically a dropped-ack, not a dropped-anything-else: the browser reconnecting after
-    // silently losing just the ack write (data safely received and stored, only the "you can
-    // mark this synced" confirmation lost) previously left those lines stuck red/orange
-    // forever, since a fresh connection's next request only ever asks for what's still missing
-    // (past X), never re-requests X's own lineNumbers for this to key an explicit ack off of.
-    // [originDeviceId]/
-    // [originRaceLabel] null means this device's own race; non-null means a relayed leg for
-    // that true origin, matching markSynced's own two-table split just below. Deliberately
-    // gated by callers to isSink requests only (never an ordinary phone-to-phone Mule's own
-    // PullRequest, whose sinceLineNumber says nothing about anything reaching a genuine sink)
-    // — see this function's own call site.
-    private suspend fun backfillSinkAck(originDeviceId: String?, originRaceLabel: String?, sinceLineNumber: Long) {
-        if (sinceLineNumber <= 0) return
-        selfTombstoneFor(originDeviceId, originRaceLabel)?.let { race ->
-            val lineNumbers = container.raceRepository.unsyncedLineNumbersUpTo(race.id, sinceLineNumber)
-            if (lineNumbers.isEmpty()) return
-            container.raceRepository.markHistorySyncedByLineNumber(race.id, lineNumbers)
-            container.raceRepository.recordLineSyncs(race.id, lineNumbers, WEB_APP_TARGET_ID, targetName = WEB_APP_TARGET_NAME, isSink = true)
-            return
-        }
-        if (originDeviceId == null) {
-            val raceId = servingState.raceId ?: return
-            val lineNumbers = container.raceRepository.unsyncedLineNumbersUpTo(raceId, sinceLineNumber)
-            if (lineNumbers.isEmpty()) return
-            container.raceRepository.markHistorySyncedByLineNumber(raceId, lineNumbers)
-            container.raceRepository.recordLineSyncs(raceId, lineNumbers, WEB_APP_TARGET_ID, targetName = WEB_APP_TARGET_NAME, isSink = true)
-        } else {
-            val lineNumbers = container.muleRepository.unsyncedPulledLineNumbersUpTo(originDeviceId, originRaceLabel.orEmpty(), sinceLineNumber)
-            container.muleRepository.markRelayedRecordsSynced(originDeviceId, originRaceLabel.orEmpty(), lineNumbers, WEB_APP_TARGET_NAME)
-        }
-    }
-
     // [ack] identifies the puller that just took these records and — critically — whether that
     // puller is itself a genuine data sink, and what it separately already knows is
     // sink-confirmed further up an N-hop mule chain (see AckPayload's own doc).
@@ -1874,13 +1789,6 @@ class PeripheralSyncService : Service() {
         private const val TAG = "PeripheralSyncService"
         private const val CHANNEL_ID = "mule_sync"
         private const val NOTIFICATION_ID = 1
-
-        // Mirrors mule-ble.js's own WEB_DEVICE_ID/deviceName exactly (see sendSinkAck there) —
-        // used only for backfillSinkAck's own inferred LineSyncEntity rows, so a "Synced to"
-        // entry looks identical in Race History regardless of whether it came from an explicit
-        // ack or was backfilled from a reconnect's own sinceLineNumber.
-        private const val WEB_APP_TARGET_ID = "racemaster-web"
-        private const val WEB_APP_TARGET_NAME = "RaceMaster (web)"
 
         // Mirrors BleHardwareService's own SERVICE_ADD_TIMED_OUT_STATUS sentinel — reported
         // through AdvertisingEvent.ServiceAddProblem.status when addService() never confirmed

@@ -187,12 +187,7 @@ class MuleSyncEngine(
     // already sources every other Mule Mode warning from here, so it's exposed here too rather
     // than adding a second repository reference to the ViewModel just for this one field.
     val advertisingWarning: StateFlow<String?> = bluetoothStateRepository.advertisingWarning
-    // Forwarded the same way advertisingWarning just above is, for the same reason — recorded by
-    // PeripheralSyncService (the only thing with visibility into incoming GATT connections/acks),
-    // exposed here purely so MuleModeViewModel doesn't need a second repository reference.
-    val lastWebAppSeenAtMillis: StateFlow<Long?> = bluetoothStateRepository.lastWebAppSeenAtMillis
-    val lastWebAppPushedAtMillis: StateFlow<Long?> = bluetoothStateRepository.lastWebAppPushedAtMillis
-    // Forwarded the same way advertisingWarning/lastWebAppSeenAtMillis above are — this engine
+    // Forwarded the same way advertisingWarning just above is — this engine
     // is what actually records every attempt (see its own recordConnectAttempt call sites), but
     // the aggregation itself lives on bluetoothStateRepository since that's the one thing every
     // BLE-attempting part of this app (PeripheralSyncService included) already shares.
@@ -413,7 +408,7 @@ class MuleSyncEngine(
                         // below is always deciding off the latest advertised hint, not
                         // whatever this device's very first sighting happened to carry. Only
                         // the *first-ever* sighting (the else branch) triggers a real connect —
-                        // deviceId/relayCount/pollIntervalMs only ever come from an actual
+                        // deviceId/relayCount only ever come from an actual
                         // DeviceInfo read, never the scan-response payload.
                         val advertisedBefore = muleRepository.decodeAdvertisedIdentity(tracked.requiredAdvertisement)?.lastLineNumber
                         if (tracked.deviceId != null && decoded != null && advertisedBefore != null && decoded.lastLineNumber != advertisedBefore) {
@@ -1513,8 +1508,7 @@ class MuleSyncEngine(
         // Centralised in MuleGattProfile so every puller on this protocol (this engine's own
         // auto-sync loop included) shares one cadence rather than each hardcoding its own copy —
         // see MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS's own doc. This is the *reported*
-        // value (also what DeviceInfo.pollIntervalMs advertises to every puller) — never jittered
-        // itself; see startAutoSyncLoop's own doc for why the actual delay used internally below
+        // value — never jittered itself; see startAutoSyncLoop's own doc for why the actual delay used internally below
         // is a randomized variant of this, not this constant directly.
         private val AUTO_SYNC_INTERVAL = MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS.milliseconds
 

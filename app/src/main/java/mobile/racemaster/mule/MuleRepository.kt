@@ -46,10 +46,10 @@ import mobile.racemaster.settings.SettingsRepository
 private const val TAG = "MuleRepository"
 
 // See MuleRepository.storeRecordsFromLocalPush's own doc. Distinct from
-// PeripheralSyncService's own WEB_APP_TARGET_ID ("racemaster-web") — that one names the web app
-// as a SINK (something an ack confirms data reached); this names it as a pulled-records SOURCE
-// (something that pushed new data in), a different PulledRecordEntity identity even though both
-// ultimately mean "the racemaster web app, talking to this exact phone."
+// LocalHttpServer's WEB_APP_WIFI_TARGET_ID — that one names the web app as a SINK (something an
+// ack confirms data reached); this names it as a pulled-records SOURCE (something that pushed new
+// data in), a different PulledRecordEntity identity even though both ultimately mean "the
+// racemaster web app, talking to this exact phone."
 private const val LOCAL_PUSH_SOURCE_DEVICE_ID = "racemaster-web-local"
 
 // deviceName comes from the entity's own column, not the decoded record — SyncRecord itself
@@ -430,7 +430,7 @@ class MuleRepository(
      *  phone they came from. [MuleSyncEngine] revisits that phone at once instead of waiting for its timer. */
     val confirmationOwed: kotlinx.coroutines.flow.SharedFlow<Unit> = _confirmationOwed
 
-    // See PeripheralSyncService.backfillSinkAck's own doc. Inclusive of sinceLineNumber itself.
+    // Used by LocalHttpServer's own backfillRelayAck. Inclusive of sinceLineNumber itself.
     suspend fun unsyncedPulledLineNumbersUpTo(sourceDeviceId: String, sourceRaceLabel: String, sinceLineNumber: Long): List<Long> =
         pulledRecordDao.getUnsyncedLineNumbersUpTo(sourceDeviceId, sourceRaceLabel, sinceLineNumber)
 

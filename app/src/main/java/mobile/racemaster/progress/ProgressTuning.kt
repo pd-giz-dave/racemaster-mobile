@@ -1,11 +1,10 @@
 package mobile.racemaster.progress
 
 /** Tuning for how progress logs are paged between devices; see docs/progress-log.md. The web app's
- *  js/progress-delivery.js has the matching numbers for its own deliveries. */
+ *  js/progress-delivery.js has its own numbers for its WiFi deliveries (it uses bigger pages). */
 internal object ProgressTuning {
     // Records in one page written to a phone over Bluetooth. A record is ~150 bytes, so a page is ~3 KB:
-    // about 8 writes of MAX_SAFE_CHUNK_SIZE_BYTES, and the most a dropped link can cost. Matches the
-    // web app's BLE_PAGE_RECORDS.
+    // about 8 writes of MAX_SAFE_CHUNK_SIZE_BYTES, and the most a dropped link can cost.
     const val BLE_PAGE_RECORDS = 20
 
     // Pages one visit to a peer sends (25 x 20 = 500 records, ~75 KB). Every page is acknowledged by

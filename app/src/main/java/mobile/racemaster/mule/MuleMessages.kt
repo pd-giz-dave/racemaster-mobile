@@ -66,12 +66,6 @@ data class DeviceInfo(
     // its DeviceInfo fine and just falls back to relayCount-only comparison, same as before this
     // field existed.
     val relayManifestVersion: Int = 0,
-    // How often (in ms) a puller should re-poll this device — see
-    // MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS's own doc for why this is reported rather
-    // than left for every puller to hardcode independently. Defaulted (rather than required) so
-    // a puller running newer code than an old, already-installed peripheral still deserializes
-    // its DeviceInfo fine and just falls back to this same default.
-    val pollIntervalMs: Long = MuleGattProfile.RECOMMENDED_POLL_INTERVAL_MS,
     // The progress-log cursor this device holds for its OWN active race (see ProgressRepository and
     // docs/progress-log.md): `author.line` pairs, comma-separated, e.g. "a1b2c3d4.17,e5f6a7b8.3" —
     // "" if it holds none. A sender pages from exactly this, so a link that drops costs only the page
@@ -85,7 +79,7 @@ data class DeviceInfo(
     // has no use for. 0 if this device isn't running Count Mode on its active race, or has none.
     // Defaulted so an old-build responder (pre-dating this field) still deserializes fine for a
     // puller running newer code — that puller just falls back to never seeing anything new from
-    // it via the countStatusOnly path, same graceful-degradation precedent as pollIntervalMs.
+    // it via the countStatusOnly path, same graceful-degradation precedent as relayManifestVersion.
     val lastCountStatusLineNumber: Long = 0,
     // This device's own currently-picked same-mode peer-sync partner (Part 1's "exactly one
     // mutually-agreed pair, everyone else excluded" model — see
@@ -125,23 +119,12 @@ data class DeviceInfo(
  *  `computeRequestKey`), not a fresh random value per call — a random key would never collide
  *  with itself and so could never actually get deduped. Left null (rather than required) so an
  *  old-build requester talking to a new-build responder still decodes fine and simply gets no
- *  dedup benefit — same graceful-degradation precedent as [DeviceInfo.pollIntervalMs].
+ *  dedup benefit — same graceful-degradation precedent as [DeviceInfo.relayManifestVersion].
  *
- *  [isSink] mirrors [AckPayload.isSink] — the racemaster web app's own BLE client always sets
- *  it — but present here, on every single request, rather than only on an ack: the web app's
- *  own `pullFromConnectedPhone` writes one of these on every poll tick regardless of whether
- *  anything ends up being pulled (see its own doc — no shouldConnect-style skip-if-unchanged
- *  gate on that side), while it only ever sends an ack when it actually has new lines to
- *  report (an empty batch never reaches the wire — see `sendSinkAck`'s own doc). Without this
- *  field, a sink with nothing new to fetch for a while (a perfectly ordinary, healthy state)
- *  would never self-identify on the wire at all, leaving PeripheralSyncService with no way to
- *  attribute its CONTROL writes to it specifically until the next time it actually had
- *  something to ack — confirmed in the field as Mule Mode's "web app last seen" feedback
- *  staying stuck on "never" the entire time a phone had nothing new to push, even while the
- *  web app's own BT log showed it polling every few seconds. Left false (rather than required)
- *  so an old-build requester still decodes fine, simply without contributing to that
- *  feedback — the same graceful-degradation precedent as [requestKey] above; always false for
- *  an ordinary racemaster-mobile phone acting as Mule, exactly like [AckPayload.isSink]. */
+ *  (There used to be an `isSink` flag here, which the web app's own Bluetooth client set on every
+ *  request. The web app now reaches a phone over WiFi only — see localserver/LocalHttpServer — so it
+ *  was removed; an old requester that still sends it is ignored, every `Json` instance here sets
+ *  `ignoreUnknownKeys = true`.) */
 @Serializable
 data class PullRequest(
     val sinceLineNumber: Long,
@@ -149,7 +132,6 @@ data class PullRequest(
     val originRaceLabel: String? = null,
     val requestRelayManifest: Boolean = false,
     val requestKey: String? = null,
-    val isSink: Boolean = false,
     // Caps how many records a single response carries, starting from sinceLineNumber — the
     // responder returns at most this many of its own earliest not-yet-sent lines, never a
     // scattered sample. A requester whose own backlog against this origin is large (first
@@ -205,28 +187,24 @@ data class AckedOrigin(
  *  scoped to that exact `sourceDeviceId`/`sourceRaceLabel` otherwise) instead of trying both
  *  tables blindly the way a flat, un-scoped identifier used to require.
  *
- *  [isSink] and [sinkConfirmedOrigins] are what turn a plain "somebody took a copy" ack
- *  into "this data has genuinely reached a sink" — a real destination (the racemaster server,
- *  or a Bluetooth device that identifies as one, e.g. the racemaster web app's own BLE client),
- *  as opposed to just another relay mule. [isSink] is the acker's own identity: true only for
- *  a genuine sink, always false for an ordinary racemaster-mobile phone acting as Mule.
- *  [ackedOrigins] alone (isSink false) means "relayed to a mule, not yet sink-confirmed" — the
- *  new intermediate (orange) state; [ackedOrigins] with isSink true means those lines are fully
- *  confirmed (green) right now. [sinkConfirmedOrigins] is the separate back-channel that
+ *  [sinkConfirmedOrigins] is what turns a plain "somebody took a copy" ack into "this data has
+ *  genuinely reached a sink" — a real destination (the racemaster server, or the web app, which
+ *  acks over WiFi instead, see LocalHttpServer), as opposed to just another relay mule.
+ *  [ackedOrigins] means "relayed to a mule, not yet sink-confirmed" — the intermediate (orange)
+ *  state. [sinkConfirmedOrigins] is the back-channel that
  *  lets that confirmation climb back through however many mule hops separate a sink from the
  *  device that originally recorded a line: a mule piggybacks every line it has separately
  *  learned is sink-confirmed (via its own successful server push, or a downstream device's own
  *  ack) onto its next routine ack to whoever it pulls from — see PeripheralSyncService.markSynced
- *  and MuleRepository.pullFrom for the two ends of this. Both new fields default so an ack from
- *  an unmodified older build still decodes fine (every `Json` instance in this codebase already
- *  sets `ignoreUnknownKeys = true`), just without ever reaching the new green state via that
- *  path. */
+ *  and MuleRepository.pullFrom for the two ends of this. The field defaults so an ack from an
+ *  unmodified older build still decodes fine (every `Json` instance in this codebase already sets
+ *  `ignoreUnknownKeys = true`), just without ever reaching the green state via that path. An old
+ *  web build's `isSink` key is ignored the same way. */
 @Serializable
 data class AckPayload(
     val deviceId: String,
     val ackedOrigins: List<AckedOrigin>,
     val deviceName: String = "",
-    val isSink: Boolean = false,
     val sinkConfirmedOrigins: List<AckedOrigin> = emptyList(),
 )
 

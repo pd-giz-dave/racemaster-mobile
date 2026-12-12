@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.Json
 import org.junit.Test
 
 class PeripheralSyncServiceTest {
@@ -15,40 +16,40 @@ class PeripheralSyncServiceTest {
     // the correct table/source afterward; see AckedOrigin's own doc.
 
     @Test
-    fun aNonSinkAckConfirmsNothingFromItsOwnAckedOrigins() {
-        val ack = AckPayload(deviceId = "mule-a", ackedOrigins = listOf(AckedOrigin(lineNumbers = listOf(1L, 2L))), isSink = false)
+    fun anAckConfirmsNothingFromItsOwnAckedOrigins() {
+        // "Somebody took a copy" is only the orange relayed-to-a-mule state; no Bluetooth acker is a sink.
+        val ack = AckPayload(deviceId = "mule-a", ackedOrigins = listOf(AckedOrigin(lineNumbers = listOf(1L, 2L))))
 
         assertEquals(emptyList<AckedOrigin>(), sinkConfirmedOrigins(ack))
     }
 
     @Test
-    fun aSinkAckConfirmsEveryLineItJustPulled() {
-        val ack = AckPayload(deviceId = "racemaster-web", ackedOrigins = listOf(AckedOrigin(lineNumbers = listOf(1L, 2L))), isSink = true)
-
-        assertEquals(listOf(AckedOrigin(lineNumbers = listOf(1L, 2L))), sinkConfirmedOrigins(ack))
-    }
-
-    @Test
-    fun sinkConfirmedOriginsAlwaysCountRegardlessOfIsSink() {
+    fun sinkConfirmedOriginsAlwaysCount() {
         // These are already confirmed by definition — relayed here from further along an N-hop
-        // mule chain — so they count whether or not the immediate acker is itself a sink.
-        val nonSinkAck = AckPayload(deviceId = "mule-a", ackedOrigins = emptyList(), isSink = false, sinkConfirmedOrigins = listOf(AckedOrigin(lineNumbers = listOf(99L))))
-        assertEquals(listOf(AckedOrigin(lineNumbers = listOf(99L))), sinkConfirmedOrigins(nonSinkAck))
-
-        val sinkAck = AckPayload(deviceId = "racemaster-web", ackedOrigins = emptyList(), isSink = true, sinkConfirmedOrigins = listOf(AckedOrigin(lineNumbers = listOf(99L))))
-        assertEquals(listOf(AckedOrigin(lineNumbers = listOf(99L))), sinkConfirmedOrigins(sinkAck))
+        // mule chain.
+        val ack = AckPayload(deviceId = "mule-a", ackedOrigins = emptyList(), sinkConfirmedOrigins = listOf(AckedOrigin(lineNumbers = listOf(99L))))
+        assertEquals(listOf(AckedOrigin(lineNumbers = listOf(99L))), sinkConfirmedOrigins(ack))
     }
 
     @Test
-    fun combinesBothSourcesIntoOneDedupedGroupForTheSameOrigin() {
+    fun onlyTheConfirmedLinesCountWhenAnAckAlsoCarriesPlainRelayedOnes() {
         val ack = AckPayload(
-            deviceId = "racemaster-web",
+            deviceId = "mule-a",
             ackedOrigins = listOf(AckedOrigin(lineNumbers = listOf(1L, 5L))),
-            isSink = true,
             sinkConfirmedOrigins = listOf(AckedOrigin(lineNumbers = listOf(99L, 5L))),
         )
 
-        assertEquals(listOf(AckedOrigin(lineNumbers = listOf(1L, 5L, 99L))), sinkConfirmedOrigins(ack))
+        assertEquals(listOf(AckedOrigin(lineNumbers = listOf(99L, 5L))), sinkConfirmedOrigins(ack))
+    }
+
+    @Test
+    fun anOldWebBuildsIsSinkKeyIsIgnoredNotAnError() {
+        // The web app used to send "isSink":true on its Bluetooth acks; an old cached copy still might.
+        val ack = Json { ignoreUnknownKeys = true }.decodeFromString<AckPayload>(
+            """{"deviceId":"racemaster-web","ackedOrigins":[{"lineNumbers":[1,2]}],"isSink":true}""",
+        )
+
+        assertEquals(emptyList<AckedOrigin>(), sinkConfirmedOrigins(ack))
     }
 
     @Test
@@ -66,11 +67,11 @@ class PeripheralSyncServiceTest {
     fun keepsDifferentOriginsAsSeparateGroupsRatherThanMergingThem() {
         val ack = AckPayload(
             deviceId = "mule-a",
-            ackedOrigins = listOf(
+            ackedOrigins = emptyList(),
+            sinkConfirmedOrigins = listOf(
                 AckedOrigin(originDeviceId = null, originRaceLabel = null, lineNumbers = listOf(5L)),
                 AckedOrigin(originDeviceId = "cp2-phone", originRaceLabel = "race-a", lineNumbers = listOf(5L)),
             ),
-            isSink = true,
         )
 
         val confirmed = sinkConfirmedOrigins(ack)

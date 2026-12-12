@@ -385,14 +385,13 @@ internal fun LastPushLine(uiState: MuleModeUiState) {
     )
 }
 
-// A Bluetooth-connected sink (currently only ever the racemaster web app's own BLE client — see
-// AckPayload.isSink's own doc) reading from THIS device — separate from NearbyDevicesSection's
+// The racemaster web app, which reaches this device over WiFi, reading from THIS device — separate from NearbyDevicesSection's
 // own per-row "Last seen"/"Last pulled" pair, which is about this device pulling from others.
 // "Last seen" here mirrors that same pair's own naming (any contact, not necessarily new data);
 // "Last pushed" — not "pulled" — since named from this device's own point of view, that's this
 // device's data actually reaching the web app, the same direction LastPushLine names for the
 // server. Plain timestamps, no separate connected/stopped tracking of their own — see
-// BluetoothStateRepository.lastWebAppSeenAtMillis/lastWebAppPushedAtMillis's own docs for why.
+// WifiWebAppStatusRepository's own doc for why.
 @Composable
 internal fun WebAppStatusLines(uiState: MuleModeUiState) {
     Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {

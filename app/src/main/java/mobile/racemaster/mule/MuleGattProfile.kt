@@ -242,11 +242,10 @@ object MuleGattProfile {
     fun missingPeerChunkSeqs(totalChunks: Int, receivedSeqs: Set<Int>): List<Int> =
         (0 until totalChunks).filterNot { it in receivedSeqs }
 
-    // Single source of truth for how often anything pulling from a device on this protocol
-    // should re-poll it — this device's own [MuleSyncEngine] auto-sync loop uses it directly,
-    // and it's also reported to every puller via [DeviceInfo.pollIntervalMs] so a puller (e.g.
-    // the racemaster web app acting as a Mule) never has to hardcode/guess a cadence of its
-    // own that could drift out of step with this one.
+    // Single source of truth for how often this device's own [MuleSyncEngine] auto-sync loop
+    // re-polls the peers it pulls from, so every puller on this protocol shares one cadence rather
+    // than each hardcoding its own copy. (The web app no longer pulls over Bluetooth, so this is no
+    // longer reported to it; its own WiFi poll is the "Poll servers every" setting.)
     //
     // Deliberately NOT the basis for MulePullClient's own BleTuning.NATIVE_CONNECT_TIMEOUT/MuleTuning.PULL_TIMEOUT (they
     // used to scale off this 1:1) — a low poll interval is safe to tune on its own for latency

@@ -48,7 +48,7 @@ data class ServerStatusState(
     val checkedAtMillis: Long?,
     // Distinct from checkedAtMillis, which advances on every poll attempt regardless of
     // outcome — this is the "Last seen" equivalent for the server (mirroring
-    // DiscoveredDevice.lastReachableAtMillis/BluetoothStateRepository.lastWebAppSeenAtMillis):
+    // DiscoveredDevice.lastReachableAtMillis/WifiWebAppStatusRepository.lastSeenAtMillis):
     // only bumped when a check actually succeeds (status == ServerStatus.ONLINE that tick), so
     // an ongoing outage doesn't misleadingly look "just checked fine" from checkedAtMillis
     // alone advancing every 15s regardless. Null until the very first successful check against

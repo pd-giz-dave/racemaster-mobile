@@ -126,9 +126,9 @@ interface PulledRecordDao {
 
     // Everything held for [sourceDeviceId]/[sourceRaceLabel] up to and including
     // [sinceLineNumber] that's never been confirmed reaching a sink — the relay-leg counterpart
-    // to HistoryLineDao's own getUnsyncedLineNumbersUpTo; see
-    // PeripheralSyncService.backfillSinkAck's own doc for why a relay pull's own sinceLineNumber
-    // is itself proof of this, inclusive.
+    // to HistoryLineDao's own getUnsyncedLineNumbersUpTo; used by
+    // LocalHttpServer's own backfillRelayAck, where the web app's own sinceLineNumber is proof it
+    // already holds everything up to it, inclusive.
     @Query(
         "SELECT lineNumber FROM pulled_records WHERE sourceDeviceId = :sourceDeviceId AND sourceRaceLabel = :sourceRaceLabel " +
             "AND lineNumber <= :sinceLineNumber AND syncedAtMillis IS NULL",

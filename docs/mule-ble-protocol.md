@@ -22,7 +22,7 @@ below, and `mule/MuleMessages.kt` the message types (`DeviceInfo`, `PullRequest`
 
 | Characteristic | Direction | Carries |
 |---|---|---|
-| `DEVICE_INFO` | central reads | One JSON `DeviceInfo` — this device's own `deviceId`/`raceLabel`/`lastLineNumber`/`deviceName`, plus `relayCount` (see below) and `pollIntervalMs` |
+| `DEVICE_INFO` | central reads | One JSON `DeviceInfo` — this device's own `deviceId`/`raceLabel`/`lastLineNumber`/`deviceName`, plus `relayCount` (see below) |
 | `CONTROL` | central writes | One JSON `PullRequest` — what to stream back over `DATA` next |
 | `DATA` | peripheral notifies | A chunked, notified JSON array (`SyncRecord[]` or `RelayManifestEntry[]`, depending on the `PullRequest` that triggered it) |
 | `ACK` | central writes | One JSON `AckPayload` per batch — which `recordUuid`s were received, and whether this puller is itself a genuine sink |
@@ -48,7 +48,7 @@ to decide *whether* a real connect is worth attempting this tick (skipped only w
 counter is unchanged from what was last actually confirmed, and even then only until a periodic
 `VERIFY_INTERVAL` backstop forces a real check regardless — see that gate's own doc for why: a
 relay manifest change is never reflected in this payload at all). Every other field
-(`deviceId`/`relayCount`/`pollIntervalMs`, and `lastLineNumber` itself once actually used) still
+(`deviceId`/`relayCount`, and `lastLineNumber` itself once actually used) still
 only ever comes from a genuine `DEVICE_INFO` read.
 
 Replacing the old "connect and read `DEVICE_INFO` from every visible device, every
@@ -98,9 +98,10 @@ cursor) and stays that way regardless of `requestKey`.
 **Acking** happens after a `DATA` pull completes: the puller writes one or more `AckPayload`s to
 `ACK`, split across as many separate writes as needed to stay under the same 512-byte cap
 (`ackBatches` (`mule/MulePullPolicy.kt`) — the write-side analogue of `DATA`'s own notify-side chunking,
-since a GATT write has no chunking mechanism of its own to lean on). `AckPayload.isSink` is what
+since a GATT write has no chunking mechanism of its own to lean on). `AckPayload.sinkConfirmedOrigins` is what
 turns a plain "relayed to a mule" (orange) into a genuine "reached a sink" (green) confirmation
-— see `LineSyncState`/`PeripheralSyncService.markSynced` for how that tri-state is decided and
+(the web app acks over WiFi instead, see `localserver/README.md`; it no longer uses this
+characteristic, and an old `isSink` key is ignored) — see `LineSyncState`/`PeripheralSyncService.markSynced` for how that tri-state is decided and
 surfaced.
 
 ### One connection, start to finish
@@ -137,7 +138,7 @@ write CONTROL{PullRequest} ───────────────▶
                                   ◀───────── notify DATA (END_OF_STREAM_MARKER)
   concatenate chunks, decode → SyncRecord[]
 
-write ACK{recordUuids, isSink} ───────────▶
+write ACK{ackedOrigins, sinkConfirmedOrigins} ──▶
                                              markSynced() — tri-state sync colour updates
   (repeat the previous three steps for the next race to pull, if any)
 

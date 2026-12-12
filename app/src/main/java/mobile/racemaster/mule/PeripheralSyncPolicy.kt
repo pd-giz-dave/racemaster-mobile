@@ -16,10 +16,11 @@ internal fun isOwnOrigin(originDeviceId: String?, ownDeviceId: String): Boolean 
  * Which lines an [AckPayload] confirms as fully synced (reached a genuine sink) as opposed to
  * merely relayed to a mule, grouped by origin (see [AckedOrigin]'s own doc for why a flat,
  * un-scoped list can't safely represent this once more than one origin is in play).
- * [AckPayload.ackedOrigins] (what the acker just pulled) only counts once the acker's own
- * [AckPayload.isSink] says it's a real destination; [AckPayload.sinkConfirmedOrigins] always
- * counts — those are already confirmed by definition, relayed here from further along an N-hop
- * mule chain. Origin groups present in both are merged (lineNumbers unioned, not duplicated).
+ * Only [AckPayload.sinkConfirmedOrigins] counts — those are already confirmed by definition,
+ * relayed here from further along an N-hop mule chain; [AckPayload.ackedOrigins] (what the acker
+ * just pulled) is merely "relayed to a mule" now that no Bluetooth client acts as a sink (the web
+ * app acks over WiFi, see LocalHttpServer). Origin groups are merged (lineNumbers unioned, not
+ * duplicated).
  * Pulled out as a top-level pure function (matching MuleSyncEngine's own
  * `relevantRelayEntries`/`dedupRelayRows` precedent) so this decision is directly testable
  * without PeripheralSyncService's live BLE/Service dependencies.
@@ -31,7 +32,6 @@ internal fun sinkConfirmedOrigins(ack: AckPayload): List<AckedOrigin> {
             merged.getOrPut(origin.originDeviceId to origin.originRaceLabel) { mutableSetOf() }.addAll(origin.lineNumbers)
         }
     }
-    if (ack.isSink) add(ack.ackedOrigins)
     add(ack.sinkConfirmedOrigins)
     return merged.map { (key, lineNumbers) -> AckedOrigin(key.first, key.second, lineNumbers.toList()) }
 }

@@ -20,8 +20,8 @@ import mobile.racemaster.util.formatTimeOfDay
  *  not a bare elapsed time — takes over the whole line when present, since a device that isn't
  *  even advertising couldn't be polled by anyone regardless of what
  *  [BtPollingStatus.lastPolledAtMillis] last said. Otherwise plain, uncoloured text, same
- *  "operator judges staleness by eye" reasoning [BluetoothStateRepository.lastWebAppSeenAtMillis]'s
- *  own doc already establishes for the equivalent Mule Mode signal — deliberately no computed
+ *  "operator judges staleness by eye" reasoning [mobile.racemaster.localserver.WifiWebAppStatusRepository]'s
+ *  own doc establishes for the equivalent Mule Mode signal — deliberately no computed
  *  live "stopped" threshold here, which would need its own ticker to actually update once
  *  minutes pass with no further transaction, unlike this line, which already recomposes
  *  whenever a fresh one bumps the timestamp it's reading.

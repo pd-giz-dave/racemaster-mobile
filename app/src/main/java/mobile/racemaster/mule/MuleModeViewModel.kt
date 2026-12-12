@@ -72,11 +72,11 @@ data class MuleModeUiState(
     // times live on each discoveredDevices row instead (see DiscoveredDevice.lastPulledAtMillis).
     val lastPushAttemptAtMillis: Long? = null,
     // The web app equivalent of a nearby device row's own "Last seen"/"Last pulled" pair (see
-    // DiscoveredDevice's own doc): lastWebAppSeenAtMillis bumps on any contact from it, whether
-    // or not it turned up new data; lastWebAppPushedAtMillis only bumps when this device's own
-    // data actually reached it (named from this device's own point of view, like
-    // lastPushAttemptAtMillis above — see BluetoothStateRepository.lastWebAppPushedAtMillis's
-    // own doc for why "pushed", not "pulled").
+    // DiscoveredDevice's own doc): lastWebAppSeenAtMillis bumps on any contact from it over WiFi,
+    // whether or not it turned up new data; lastWebAppPushedAtMillis only bumps when this device's
+    // own data actually reached it (named from this device's own point of view, like
+    // lastPushAttemptAtMillis above — see WifiWebAppStatusRepository's own doc for why
+    // "pushed", not "pulled").
     val lastWebAppSeenAtMillis: Long? = null,
     val lastWebAppPushedAtMillis: Long? = null,
     // Shown directly above lastPushAttemptAtMillis's own line (see ui/components/
@@ -219,8 +219,6 @@ class MuleModeViewModel(
         settingsRepository.muleSyncEnabled,
         muleRepository.sourceSummaries,
         muleRepository.lastPushAttemptAtMillis,
-        muleSyncEngine.lastWebAppSeenAtMillis,
-        muleSyncEngine.lastWebAppPushedAtMillis,
         serverStatusRepository.state,
         muleSyncEngine.connectHealth,
         muleRepository.peerSyncOff,
@@ -245,17 +243,15 @@ class MuleModeViewModel(
         val muleSyncEnabled = values[15] as Boolean
         val sourceSummaries = values[16] as List<PulledSourceSummary>
         val lastPushAttemptAtMillis = values[17] as Long?
-        // Merged across both transports — see WifiWebAppStatusRepository's own doc for why the
-        // BLE-only pair at [18]/[19] can't see a phone the web app only ever reaches over WiFi.
-        val lastWebAppSeenAtMillis = listOfNotNull(values[18] as Long?, values[27] as Long?).maxOrNull()
-        val lastWebAppPushedAtMillis = listOfNotNull(values[19] as Long?, values[28] as Long?).maxOrNull()
-        val serverStatus = values[20] as ServerStatusState
-        val connectHealth = values[21] as ConnectHealth
-        val peerSyncOff = values[22] as Boolean
-        val radioEnabled = values[23] as Boolean
-        val activeRaceName = values[24] as String?
-        val serverUrl = values[25] as String?
-        val loggedInUsername = values[26] as String?
+        val lastWebAppSeenAtMillis = values[25] as Long?
+        val lastWebAppPushedAtMillis = values[26] as Long?
+        val serverStatus = values[18] as ServerStatusState
+        val connectHealth = values[19] as ConnectHealth
+        val peerSyncOff = values[20] as Boolean
+        val radioEnabled = values[21] as Boolean
+        val activeRaceName = values[22] as String?
+        val serverUrl = values[23] as String?
+        val loggedInUsername = values[24] as String?
         val directDevices = values[0] as Map<String, DiscoveredDevice>
         val liveDeviceIds = (directDevices.values + relayDevices.values).mapNotNull { it.deviceId }.toSet()
         // Stale rows: a device this phone has resolved before but can't currently see, given
@@ -286,9 +282,9 @@ class MuleModeViewModel(
             autoWarning = values[5] as String?,
             bluetoothWarning = values[8] as String?,
             isBusy = values[6] as Boolean,
-            transfers = values[29] as List<MuleTransfer>,
-            dataTransfers = values[30] as DataTransferState,
-            wifiActive = values[31] as List<String>,
+            transfers = values[27] as List<MuleTransfer>,
+            dataTransfers = values[28] as DataTransferState,
+            wifiActive = values[29] as List<String>,
             autoSyncStopped = autoSyncStopped,
             // Armed once logged in, auto-sync hasn't been explicitly stopped, and server sync
             // hasn't been explicitly turned off — no longer gated on any particular device

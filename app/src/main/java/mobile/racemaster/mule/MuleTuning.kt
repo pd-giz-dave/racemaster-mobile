@@ -244,7 +244,7 @@ internal object MuleTuning {
     // Defensive cap on pendingProgressBytes — a progress delivery that never sends its
     // terminator (a stalled/aborted write sequence, still connected) can't grow this buffer
     // unboundedly. One delivery is one page of the race's progress log (~3 KB for the 20 records
-    // ProgressTuning.BLE_PAGE_RECORDS sends; the web app's own page size is the same), so this leaves
+    // ProgressTuning.BLE_PAGE_RECORDS sends), so this leaves
     // generous headroom above that without having to hold a whole race in memory.
     //
     // Increment 5: lowered from 2_000_000 (and again once progress moved to pages) — re-examined as part of the plan's own flagged

@@ -106,7 +106,7 @@ them, so it never asked for them again, and an ack that never arrives is never r
 confirmation clears them, and the web app only confirms the lines it newly pulls.
 
 **Code.** The web app's `since` on `GET /api/local/{race}/history` and `/relay/history` is proof it holds everything
-up to that line (the same reasoning as `PeripheralSyncService.backfillSinkAck` over Bluetooth), so the phone marks
+up to that line (the Bluetooth path used to do the same from a sink's `sinceLineNumber`; that went when the web app stopped using Bluetooth), so the phone marks
 those rows confirmed on that request (`LocalHttpServer.backfillOwnRaceAck` / `backfillRelayAck`). Nothing extra is
 sent, and it heals on the web app's next poll. The WiFi ack of the phone's own lines also sets each line's synced
 mark now, as the Bluetooth ack always did.

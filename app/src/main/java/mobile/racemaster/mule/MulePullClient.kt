@@ -58,7 +58,7 @@ class MulePullClient(
     private val bleSubprocessConnection: BleSubprocessConnection,
 ) {
     // encodeDefaults = true — see PeripheralSyncService's own doc on its identically-configured
-    // Json instance for why a default-valued field (e.g. AckPayload.isSink, PullRequest's null
+    // Json instance for why a default-valued field (e.g. PullRequest's null
     // origin fields) must not be silently omitted from the wire payload just because it
     // happens to equal its Kotlin default.
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -822,10 +822,7 @@ class MulePullClient(
      *  told-but-not-actually-sent. This is now trustworthy end-to-end because
      *  PeripheralSyncService defers its own GATT write-response until it's genuinely finished
      *  applying the ack (see that class's own doc) — a successful write here means the
-     *  peripheral durably processed it, not just that the bytes arrived. This device's own
-     *  `isSink` is always false here (an ordinary racemaster-mobile phone acting as Mule is
-     *  never itself a sink — see AckPayload's own default), left to AckPayload's default rather
-     *  than a parameter this call site would always pass the same value for. */
+     *  peripheral durably processed it, not just that the bytes arrived. */
     suspend fun pull(
         advertisement: AdvertisementDto,
         pullerDeviceId: String,
