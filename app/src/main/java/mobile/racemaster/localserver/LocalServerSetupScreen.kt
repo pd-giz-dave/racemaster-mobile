@@ -56,8 +56,10 @@ fun LocalServerSetupScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                "On the laptop, in the racemaster web app's Mobile Files page, choose " +
-                    "\"Connect to Phone (WiFi)\" and enter the details below.",
+                "Join this phone to the laptop's WiFi dongle network and leave RaceMaster open. " +
+                    "On the laptop, in the racemaster web app's Mobile Files page, choose " +
+                    "\"Scan for phones (WiFi)…\" — it finds this phone by itself, so there is " +
+                    "nothing to type. The details below are only for reference.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -77,7 +79,6 @@ fun LocalServerSetupScreen(
                         PairingField("Address", info.address ?: "unknown — check Settings > WiFi on this phone")
                         PairingField("Port", info.port.toString())
                         info.mdnsName?.let { PairingField("Network name (try this first)", "$it.local") }
-                        PairingField("Token", info.token)
                     }
                 }
             }
@@ -91,17 +92,6 @@ fun LocalServerSetupScreen(
                     Text("Turn off WiFi connection")
                 }
             }
-            OutlinedButton(
-                onClick = withClickSound(viewModel::regenerateToken),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Regenerate token")
-            }
-            Text(
-                "Regenerating invalidates the current token — any laptop already connected will " +
-                    "need to reconnect with the new one.",
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }

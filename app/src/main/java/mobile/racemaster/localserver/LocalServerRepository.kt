@@ -96,11 +96,10 @@ class LocalServerRepository(
     suspend fun start() {
         if (started) return
         started = true
-        val token = settingsRepository.getOrCreateLocalPairingToken()
-        server.start(token)
+        server.start()
         val deviceName = settingsRepository.getOrCreateDeviceName()
         val confirmedName = nsdAdvertiser.advertise(deviceName, LOCAL_SERVER_PORT)
-        _pairingInfo.value = PairingInfo(token, currentWifiIpAddress(), LOCAL_SERVER_PORT, confirmedName)
+        _pairingInfo.value = PairingInfo(localPairingTokenFor(deviceName), currentWifiIpAddress(), LOCAL_SERVER_PORT, confirmedName)
     }
 
     fun stop() {
@@ -109,19 +108,6 @@ class LocalServerRepository(
         nsdAdvertiser.unregister()
         server.stop()
         _pairingInfo.value = null
-    }
-
-    /** "Regenerate token" action on the setup screen — see [SettingsRepository.regenerateLocalPairingToken]'s
-     *  own doc for why any laptop that had the old one saved now needs re-pairing (an accepted,
-     *  deliberate consequence of an operator-initiated action, not something this tries to
-     *  smooth over). */
-    suspend fun regenerateToken() {
-        val token = settingsRepository.regenerateLocalPairingToken()
-        if (started) {
-            server.stop()
-            server.start(token)
-        }
-        _pairingInfo.value = _pairingInfo.value?.copy(token = token)
     }
 
     // Plain NetworkInterface scan rather than WifiManager.connectionInfo.ipAddress (deprecated,

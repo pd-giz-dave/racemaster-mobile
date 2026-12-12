@@ -68,9 +68,9 @@ data class LocalErrorResponse(val error: String)
 data class LocalSyncPullResponse(val records: List<SyncRecord>, val more: Boolean)
 
 /** `POST /api/local/{raceLabel}/ack` body — the web app confirming it has durably received and
- *  stored up to [lineNumbers], the HTTP twin of
- *  [mobile.racemaster.mule.MuleGattProfile.ACK_CHARACTERISTIC_UUID]'s own `isSink = true`
- *  BLE ack from the exact same web app over Bluetooth. */
+ *  stored up to [lineNumbers] — the same confirmation a
+ *  sink gives a Bluetooth pull through [mobile.racemaster.mule.MuleGattProfile.ACK_CHARACTERISTIC_UUID]'s
+ *  `sinkConfirmedOrigins`, here from the web app over WiFi. */
 @Serializable
 data class LocalAckRequest(val lineNumbers: List<Long>)
 
@@ -119,8 +119,19 @@ data class LocalAnnouncedRace(
 @Serializable
 data class LocalAnnounceRaceRequest(val races: List<LocalAnnouncedRace>)
 
-/** What the Setup screen shows the operator to type into the web app once, and what
- *  `GET /api/local/pair` re-displays to an already-paired caller. [address] is this device's
+/** `GET /api/local/ping` — unauthenticated, so it can say nothing secret. [deviceName] is what lets
+ *  the web app's subnet scan name this phone and derive its pairing token ([localPairingTokenFor])
+ *  before it has any token to present; [deviceId] is the stable identity. A build that predates these
+ *  fields answered just `{"ok":true}`, which the web app reads as "an older build, name unknown". */
+@Serializable
+data class LocalPingResponse(
+    val ok: Boolean,
+    val deviceName: String,
+    val deviceId: String,
+)
+
+/** What the Setup screen shows the operator, and what `GET /api/local/pair` re-displays to an
+ *  already-paired caller. [address] is this device's
  *  best-known current WiFi IP — null if it can't be determined (no WiFi connection right now).
  *  [mdnsName] is the name actually confirmed by [NsdAdvertiser] — may differ from what was
  *  requested if Android renamed it to avoid a collision — null while advertising hasn't

@@ -74,7 +74,6 @@ class SettingsRepository(
         val PEER_SYNC_OFF = booleanPreferencesKey("peer_sync_off")
         val BLUETOOTH_LOGGING_ENABLED = booleanPreferencesKey("bluetooth_logging_enabled")
         val LOCAL_SERVER_OFF = booleanPreferencesKey("local_server_off")
-        val LOCAL_SERVER_TOKEN = stringPreferencesKey("local_server_token")
         val DRAFT_SERVER_URL = stringPreferencesKey("draft_server_url")
         val DRAFT_USERNAME = stringPreferencesKey("draft_username")
         val DRAFT_PASSWORD = stringPreferencesKey("draft_password")
@@ -208,22 +207,6 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[Keys.DEVICE_NAME] = name }
     }
 
-    // See LocalServerRepository/LocalHttpServer's own doc — a SEPARATE token from authToken
-    // below (the remote server's own login session): this one gates the new local HTTP server
-    // anyone on the same dongle-provided WiFi can otherwise reach, and must never double as (or
-    // leak) this phone's real server credentials. Short and typeable (base32-ish, no 0/O/1/I/L
-    // to avoid misreads) rather than a raw UUID, since the operator may have to read it off this
-    // phone's screen and type it into a laptop by hand with no internet to paste it over.
-    suspend fun getOrCreateLocalPairingToken(): String {
-        var token: String? = null
-        dataStore.edit { prefs ->
-            token = prefs[Keys.LOCAL_SERVER_TOKEN] ?: generateLocalPairingToken().also {
-                prefs[Keys.LOCAL_SERVER_TOKEN] = it
-            }
-        }
-        return requireNotNull(token)
-    }
-
     // The text MuleRepository keeps of what it last knew each peer held of its race's progress (see
     // MuleRepository.peerProgressVector): opaque here, so the format belongs to its owner. Saved so a
     // restart does not leave the relay manifest with no vector for a peer, which makes a web app send
@@ -232,14 +215,6 @@ class SettingsRepository(
 
     suspend fun savePeerProgressVectors(text: String) {
         dataStore.edit { prefs -> prefs[Keys.PEER_PROGRESS_VECTORS] = text }
-    }
-
-    // "Regenerate token" setup-screen action — any laptop that had the old value saved now
-    // needs re-pairing, an accepted, deliberate consequence of this operator-initiated action.
-    suspend fun regenerateLocalPairingToken(): String {
-        val fresh = generateLocalPairingToken()
-        dataStore.edit { prefs -> prefs[Keys.LOCAL_SERVER_TOKEN] = fresh }
-        return fresh
     }
 
     // Independent kill switch for the local WiFi server, same bluetoothOff/serverSyncOff
@@ -564,13 +539,3 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[Keys.BEACON_IDENTIFY_DISTANCE_METERS] = meters }
     }
 }
-
-// Excludes 0/O/1/I/L — see getOrCreateLocalPairingToken's own doc for why this needs to survive
-// being read off a phone screen and hand-typed, with no clipboard to paste it over once there's
-// no internet to sync one. 8 characters from this 31-symbol alphabet is ~39 bits of entropy —
-// not cryptographic, but enough that casual guessing by someone else on the same dongle WiFi
-// isn't feasible within a single race's timeframe, which is all this needs to resist.
-private const val LOCAL_PAIRING_TOKEN_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
-
-private fun generateLocalPairingToken(): String =
-    (1..8).map { LOCAL_PAIRING_TOKEN_ALPHABET.random() }.joinToString("")

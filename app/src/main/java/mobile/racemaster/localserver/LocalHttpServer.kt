@@ -43,9 +43,10 @@ private const val TAG = "LocalHttpServer"
  *
  * Route table (bearer-gated via [requireLocalToken] except the first three):
  *  - `GET /`, `GET /bridge.html` — the bridge page a laptop opens in a popup (see
- *    `app/src/main/assets/bridge/bridge.html`); must be reachable before the operator has ever
- *    typed the pairing token anywhere.
- *  - `GET /api/local/ping` — no-auth reachability probe.
+ *    `app/src/main/assets/bridge/bridge.html`); must be reachable before the web app has any
+ *    token (it derives one from the name `ping` reports — see [localPairingTokenFor]).
+ *  - `GET /api/local/ping` — no-auth reachability probe that also names this device ([LocalPingResponse]),
+ *    which is how the web app's subnet scan finds a phone and derives its token ([localPairingTokenFor]).
  *  - `GET /api/local/pair` — re-displays [PairingInfo] to an already-paired caller.
  *  - `GET /api/local/status` — [LocalDeviceStatus] for this device's own active race.
  *  - `GET /api/local/{raceLabel}/history?since=` — this device's own history past `since`
@@ -81,9 +82,8 @@ private const val TAG = "LocalHttpServer"
  * this app's own layering rule (see STRUCTURE.md).
  *
  * Every bearer-gated route (i.e. every one but `/api/local/ping`) also bumps
- * [wifiWebAppStatusRepository], the WiFi twin of the BLE side's own recordWebAppSeen/
- * recordWebAppPush — see its own doc for why `ping` itself is deliberately excluded (no-auth,
- * too weak a signal to count as "the web app talked to me").
+ * [wifiWebAppStatusRepository] — see its own doc for why `ping` itself is deliberately excluded
+ * (no-auth, too weak a signal to count as "the web app talked to me").
  */
 class LocalHttpServer(
     private val context: Context,
@@ -102,13 +102,23 @@ class LocalHttpServer(
     // [DataTransferLog]). Memory only, so the first reply after a restart is never called a repeat.
     private val servedHigh = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    // The web app may reach this phone over WiFi but not the server — when the envelope carries the adoption
+    // fields, this phone (if logged in) records the adoption server-side too, so the target phone, or another
+    // mule, can also pick it up over HTTP. The WiFi twin of the same step in PeripheralSyncService.handleProgressPayload.
+    private suspend fun recordAdoptionOnBehalf(payload: mobile.racemaster.mule.ProgressPayload) {
+        val from = payload.fromRaceLabel
+        val name = payload.targetDeviceName
+        val target = payload.targetRaceLabel
+        if (from != null && name != null && target != null) muleRepository.writeAdoptionOnBehalf(from, name, target)
+    }
+
     // The web app asking for history past [since] is itself proof it already holds everything up to
     // and including [since] (the same inclusive line the query's "lineNumber > since" already treats
     // as possessed), even if the ack for those lines never arrived: a dropped ack, or rows re-created
     // after a wipe, leave the phone calling lines unsynced that the web app long has. Marks them
     // confirmed, so the phone heals itself on the web app's next poll with nothing extra sent. Only
-    // the web app makes these requests (they are bearer-gated, unlike a phone's Bluetooth pull), so
-    // this is the WiFi twin of PeripheralSyncService.backfillSinkAck. Own race first, relayed second.
+    // the web app makes these requests (they are bearer-gated), so a sinceLineNumber on one is proof
+    // the web app already holds everything up to it. Own race first, relayed second.
     private suspend fun backfillOwnRaceAck(raceId: Long, raceLabel: String, since: Long) {
         if (since <= 0) return
         val lineNumbers = raceRepository.unsyncedLineNumbersUpTo(raceId, since)
@@ -143,8 +153,12 @@ class LocalHttpServer(
     private suspend fun activeRace(): RaceEntity? =
         settingsRepository.activeRaceId.first()?.let { raceRepository.getRace(it) }
 
-    /** Starts the server on [LOCAL_SERVER_PORT], gated by [token]. No-op if already running. */
-    fun start(token: String) {
+    /** The token every gated route expects right now — derived from the CURRENT device name on each
+     *  request, so renaming the phone takes effect at once (see [localPairingTokenFor]). */
+    private suspend fun currentToken(): String = localPairingTokenFor(settingsRepository.getOrCreateDeviceName())
+
+    /** Starts the server on [LOCAL_SERVER_PORT], gated by [currentToken]. No-op if already running. */
+    fun start() {
         if (server != null) return
         server = embeddedServer(CIO, port = LOCAL_SERVER_PORT, host = "0.0.0.0") {
             install(ContentNegotiation) {
@@ -155,18 +169,24 @@ class LocalHttpServer(
                 get("/bridge.html") { call.respondBridgePage() }
 
                 get("/api/local/ping") {
-                    call.respond(mapOf("ok" to true))
+                    call.respond(
+                        LocalPingResponse(
+                            ok = true,
+                            deviceName = settingsRepository.getOrCreateDeviceName(),
+                            deviceId = settingsRepository.getOrCreateDeviceId(),
+                        ),
+                    )
                 }
 
                 get("/api/local/pair") {
-                    if (!call.requireLocalToken(token)) return@get
+                    if (!call.requireLocalToken(currentToken())) return@get
                     wifiWebAppStatusRepository.recordSeen()
                     val deviceName = settingsRepository.getOrCreateDeviceName()
-                    call.respond(PairingInfo(token = token, address = null, port = LOCAL_SERVER_PORT, mdnsName = deviceName))
+                    call.respond(PairingInfo(token = currentToken(), address = null, port = LOCAL_SERVER_PORT, mdnsName = deviceName))
                 }
 
                 get("/api/local/status") {
-                    if (!call.requireLocalToken(token)) return@get
+                    if (!call.requireLocalToken(currentToken())) return@get
                     wifiWebAppStatusRepository.recordSeen()
                     val deviceId = settingsRepository.getOrCreateDeviceId()
                     val deviceName = settingsRepository.getOrCreateDeviceName()
@@ -188,7 +208,7 @@ class LocalHttpServer(
                 }
 
                 get("/api/local/{raceLabel}/history") {
-                    if (!call.requireLocalToken(token)) return@get
+                    if (!call.requireLocalToken(currentToken())) return@get
                     wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
@@ -211,7 +231,7 @@ class LocalHttpServer(
                 }
 
                 get("/api/local/relay/manifest") {
-                    if (!call.requireLocalToken(token)) return@get
+                    if (!call.requireLocalToken(currentToken())) return@get
                     wifiWebAppStatusRepository.recordSeen()
                     val entries = muleRepository.sourceSummaries.first().map {
                         RelayManifestEntry(
@@ -223,7 +243,7 @@ class LocalHttpServer(
                 }
 
                 get("/api/local/relay/history") {
-                    if (!call.requireLocalToken(token)) return@get
+                    if (!call.requireLocalToken(currentToken())) return@get
                     wifiWebAppStatusRepository.recordSeen()
                     val sourceDeviceId = call.request.queryParameters["sourceDeviceId"].orEmpty()
                     val sourceRaceLabel = call.request.queryParameters["sourceRaceLabel"].orEmpty()
@@ -240,7 +260,7 @@ class LocalHttpServer(
                 }
 
                 post("/api/local/relay/ack") {
-                    if (!call.requireLocalToken(token)) return@post
+                    if (!call.requireLocalToken(currentToken())) return@post
                     wifiWebAppStatusRepository.recordPush()
                     val body = call.receive<LocalRelayAckRequest>()
                     muleRepository.markRelayedRecordsSynced(
@@ -250,7 +270,7 @@ class LocalHttpServer(
                 }
 
                 post("/api/local/announce-race") {
-                    if (!call.requireLocalToken(token)) return@post
+                    if (!call.requireLocalToken(currentToken())) return@post
                     wifiWebAppStatusRepository.recordSeen()
                     val body = call.receive<LocalAnnounceRaceRequest>()
                     val now = formatServerTimestamp(System.currentTimeMillis())
@@ -262,7 +282,7 @@ class LocalHttpServer(
                 }
 
                 post("/api/local/{raceLabel}") {
-                    if (!call.requireLocalToken(token)) return@post
+                    if (!call.requireLocalToken(currentToken())) return@post
                     wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val body = call.receive<LocalSyncPushRequest>()
@@ -275,7 +295,7 @@ class LocalHttpServer(
                 }
 
                 post("/api/local/{raceLabel}/ack") {
-                    if (!call.requireLocalToken(token)) return@post
+                    if (!call.requireLocalToken(currentToken())) return@post
                     wifiWebAppStatusRepository.recordPush()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val body = call.receive<LocalAckRequest>()
@@ -293,7 +313,7 @@ class LocalHttpServer(
                 }
 
                 post("/api/local/relay/progress") {
-                    if (!call.requireLocalToken(token)) return@post
+                    if (!call.requireLocalToken(currentToken())) return@post
                     wifiWebAppStatusRepository.recordSeen()
                     val payload = call.receive<LocalProgressRequest>().payload
                     val targetDeviceId = payload.targetDeviceId
@@ -308,22 +328,42 @@ class LocalHttpServer(
                         val known = muleRepository.peerProgressVectorFor(targetDeviceId)
                         val fresh = if (known == null) offered else pagesNotYetHeld(payload.pages, known).sumOf { it.records.size }
                         progressRepository.cacheTargetedProgress(targetDeviceId, payload)
+                        recordAdoptionOnBehalf(payload)
                         dataTransfers.record(DataChannel.WIFI, offered, fresh)
                         call.respond(HttpStatusCode.OK)
                     }
                 }
 
                 post("/api/local/{raceLabel}/progress") {
-                    if (!call.requireLocalToken(token)) return@post
+                    if (!call.requireLocalToken(currentToken())) return@post
                     wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
-                    val body = call.receive<LocalProgressRequest>()
-                    val race = raceRepository.getRaceByLabel(raceLabel)
-                    val offered = body.payload.pages.sumOf { it.records.size }
+                    val payload = call.receive<LocalProgressRequest>().payload
+                    val offered = payload.pages.sumOf { it.records.size }
                     dataTransfers.whileActive("Web app (WiFi): receiving $offered progress records") {
-                        if (race != null) {
-                            val outcome = progressRepository.receivePages(race.id, raceLabel, body.payload.pages)
-                            dataTransfers.record(DataChannel.WIFI, offered, outcome.applied)
+                        val race = raceRepository.getRaceByLabel(raceLabel)
+                        // The same decision PeripheralSyncService.handleProgressPayload makes for an envelope
+                        // written over Bluetooth: addressed at another device -> cache it to forward on; naming
+                        // this device and a different race -> adopt that race identity first, so the pages in
+                        // this same envelope land under it.
+                        when (val route = routeProgressPayload(payload, settingsRepository.getOrCreateDeviceId(), race?.label)) {
+                            is LocalProgressRoute.Forward -> {
+                                progressRepository.cacheTargetedProgress(route.targetDeviceId, payload)
+                                recordAdoptionOnBehalf(payload)
+                            }
+                            is LocalProgressRoute.Own -> if (race != null) {
+                                var effectiveLabel = raceLabel
+                                if (route.adoptInto != null) {
+                                    runCatching { raceRepository.adoptRaceIdentity(race.id, route.adoptInto) }
+                                        .onSuccess { effectiveLabel = route.adoptInto }
+                                        .onFailure { Log.w(TAG, "adoption failed: raceId=${race.id} adoptInto=${route.adoptInto}", it) }
+                                }
+                                // An adoption-only envelope (nothing held yet for the target race) carries no pages.
+                                if (payload.pages.isNotEmpty()) {
+                                    val outcome = progressRepository.receivePages(race.id, effectiveLabel, payload.pages)
+                                    dataTransfers.record(DataChannel.WIFI, offered, outcome.applied)
+                                }
+                            }
                         }
                         call.respond(HttpStatusCode.OK)
                     }
@@ -355,10 +395,8 @@ class LocalHttpServer(
     }
 
     companion object {
-        // Mirrors PeripheralSyncService's own WEB_APP_TARGET_NAME convention (a human-readable
-        // "synced to" label), but a distinct id — this ack travels over WiFi, not Bluetooth, and
-        // the two transports' own sink confirmations should never be conflated when Race History
-        // shows which route actually confirmed a line.
+        // The web app as a sink: a human-readable "synced to" label shown in Race History plus an
+        // id that is stable across a phone's sessions.
         private const val WEB_APP_WIFI_TARGET_ID = "racemaster-web-wifi"
         private const val WEB_APP_WIFI_TARGET_NAME = "RaceMaster (web, WiFi)"
     }

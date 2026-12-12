@@ -14,7 +14,7 @@ import mobile.racemaster.serversync.MuleServerSetupScreen
 import mobile.racemaster.serversync.MuleServerSetupViewModel
 import mobile.racemaster.settings.SettingsRepository
 
-/** Pairing token/address for the web app's WiFi connection — see TODO.md's "Mule mode tweak"
+/** Address/status for the web app's WiFi connection — see TODO.md's "Mule mode tweak"
  *  and [LocalServerRepository]'s own doc. Deliberately a separate ViewModel/screen from
  *  [MuleServerSetupViewModel]/[MuleServerSetupScreen]: that one is the unrelated *remote*
  *  server login, a different credential entirely. */
@@ -31,10 +31,6 @@ class LocalServerSetupViewModel(
 
     fun setLocalServerOff(off: Boolean) {
         viewModelScope.launch { settingsRepository.setLocalServerOff(off) }
-    }
-
-    fun regenerateToken() {
-        viewModelScope.launch { localServerRepository.regenerateToken() }
     }
 
     companion object {

@@ -50,10 +50,10 @@ object HelpTopics {
             "Options: Mule Mode on/off, Bluetooth on/off, server sync on/off, and more — see " +
                 "\"Options\" below.",
             "Connect to Web App via WiFi: lets the Racemaster web app on a laptop reach this " +
-                "phone over WiFi — for a laptop on a dongle network with no internet. It shows " +
-                "the network name and a pairing token to enter once in the web app's Mobile " +
-                "Files page (\"Connect to Phone (WiFi)\"); Regenerate token cuts off any laptop " +
-                "already connected, and the connection can be turned off here too.",
+                "phone over WiFi — for a laptop on a dongle network with no internet. Join " +
+                "this phone to the dongle's WiFi and leave Racemaster open: the web app's " +
+                "Mobile Files page (\"Scan for phones (WiFi)…\") finds it by itself, with " +
+                "nothing to type. The connection can be turned off here too.",
             "Once a server's set up, every mode screen shows its own \"Server: …\" status line " +
                 "— now naming which account it's logged in as (\"Online — name\"), or \"Not " +
                 "logged in\" / \"Login expired\" if it isn't; if the last-seen time looks " +
