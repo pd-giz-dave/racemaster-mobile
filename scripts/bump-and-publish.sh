@@ -7,11 +7,14 @@
 #   scripts/bump-and-publish.sh              # bump patch (0.0.2 -> 0.0.3), the default
 #   scripts/bump-and-publish.sh patch|minor|major
 #   scripts/bump-and-publish.sh 1.2.0        # set versionName exactly
+#   scripts/bump-and-publish.sh --no-bump    # publish only: rebuild and republish the current version
 #
-# Not idempotent by design — each run always advances the version, since re-publishing the
-# same version would leave testers unable to tell whether they're on the latest build (a
-# sideloaded APK has no update-check of its own; the version bump is what makes "did I get the
-# new build" answerable at all — see the in-app Help screen's own v-number caption).
+# Not idempotent by default — each run advances the version, since re-publishing the same
+# version would leave testers unable to tell whether they're on the latest build (a sideloaded
+# APK has no update-check of its own; the version bump is what makes "did I get the new build"
+# answerable at all — see the in-app Help screen's own v-number caption). --no-bump is for when
+# the version was already bumped (or you deliberately want the same version republished, e.g.
+# after a failed publish); it leaves app/build.gradle.kts untouched.
 #
 # Leaves the version bump as an uncommitted change in app/build.gradle.kts for you to review
 # and commit yourself — this script never commits.
@@ -21,7 +24,28 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 GRADLE_FILE="${REPO_ROOT}/app/build.gradle.kts"
 
-BUMP="${1:-patch}"
+USAGE="Usage: $0 [--no-bump | major|minor|patch|X.Y.Z]  (default: patch)"
+NO_BUMP=0
+BUMP=""
+for arg in "$@"; do
+    case "$arg" in
+        --no-bump) NO_BUMP=1 ;;
+        -h|--help) echo "$USAGE"; exit 0 ;;
+        -*) echo "Unknown option: $arg" >&2; echo "$USAGE" >&2; exit 1 ;;
+        *)
+            if [ -n "$BUMP" ]; then
+                echo "$USAGE" >&2
+                exit 1
+            fi
+            BUMP="$arg"
+            ;;
+    esac
+done
+if [ "$NO_BUMP" = 1 ] && [ -n "$BUMP" ]; then
+    echo "--no-bump can't be combined with a bump argument ('$BUMP')." >&2
+    exit 1
+fi
+BUMP="${BUMP:-patch}"
 
 CURRENT_VERSION_NAME=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' "$GRADLE_FILE" | head -1)
 CURRENT_VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' "$GRADLE_FILE" | head -1)
@@ -31,31 +55,38 @@ if [ -z "$CURRENT_VERSION_NAME" ] || [ -z "$CURRENT_VERSION_CODE" ]; then
     exit 1
 fi
 
-if [[ "$BUMP" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    NEW_VERSION_NAME="$BUMP"
+if [ "$NO_BUMP" = 1 ]; then
+    NEW_VERSION_NAME="$CURRENT_VERSION_NAME"
+    echo "versionName ${CURRENT_VERSION_NAME} (versionCode ${CURRENT_VERSION_CODE}) — not bumping"
 else
-    IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION_NAME"
-    case "$BUMP" in
-        major) NEW_VERSION_NAME="$((MAJOR + 1)).0.0" ;;
-        minor) NEW_VERSION_NAME="${MAJOR}.$((MINOR + 1)).0" ;;
-        patch) NEW_VERSION_NAME="${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
-        *)
-            echo "Usage: $0 [major|minor|patch|X.Y.Z]  (default: patch)" >&2
-            exit 1
-            ;;
-    esac
+    if [[ "$BUMP" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        NEW_VERSION_NAME="$BUMP"
+    else
+        IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION_NAME"
+        case "$BUMP" in
+            major) NEW_VERSION_NAME="$((MAJOR + 1)).0.0" ;;
+            minor) NEW_VERSION_NAME="${MAJOR}.$((MINOR + 1)).0" ;;
+            patch) NEW_VERSION_NAME="${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
+            *)
+                echo "$USAGE" >&2
+                exit 1
+                ;;
+        esac
+    fi
+    NEW_VERSION_CODE=$((CURRENT_VERSION_CODE + 1))
+
+    sed -i \
+        -e "s/versionCode = ${CURRENT_VERSION_CODE}/versionCode = ${NEW_VERSION_CODE}/" \
+        -e "s/versionName = \"${CURRENT_VERSION_NAME}\"/versionName = \"${NEW_VERSION_NAME}\"/" \
+        "$GRADLE_FILE"
+
+    echo "versionName ${CURRENT_VERSION_NAME} -> ${NEW_VERSION_NAME}  (versionCode ${CURRENT_VERSION_CODE} -> ${NEW_VERSION_CODE})"
 fi
-NEW_VERSION_CODE=$((CURRENT_VERSION_CODE + 1))
-
-sed -i \
-    -e "s/versionCode = ${CURRENT_VERSION_CODE}/versionCode = ${NEW_VERSION_CODE}/" \
-    -e "s/versionName = \"${CURRENT_VERSION_NAME}\"/versionName = \"${NEW_VERSION_NAME}\"/" \
-    "$GRADLE_FILE"
-
-echo "versionName ${CURRENT_VERSION_NAME} -> ${NEW_VERSION_NAME}  (versionCode ${CURRENT_VERSION_CODE} -> ${NEW_VERSION_CODE})"
 
 cd "$REPO_ROOT"
 ./gradlew publishApkToWebApp
 
 echo "Published racemaster-mobile-debug.apk at v${NEW_VERSION_NAME} to ~racemaster/downloads."
-echo "Review and commit the version bump in app/build.gradle.kts when ready — not committed automatically."
+if [ "$NO_BUMP" = 0 ]; then
+    echo "Review and commit the version bump in app/build.gradle.kts when ready — not committed automatically."
+fi
