@@ -382,6 +382,24 @@ chipset capability, not an OS one.
       registration for beacons is a cheaper first step. Revisit if the `scan-health` logs show
       scans dying in ways only a process kill cures, or watchdog kills start dropping peer links.
       Not tested: whether two concurrent scanners interfere on these Broadcom phones.
+- [x] Deleting an active race from the races page: choosing Reset in the "Reset before deleting?"
+      dialog now re-shows the delete confirmation once the reset has finished, instead of dropping
+      back to the list (RaceHistoryViewModel.forceResetActiveModes takes an onDone callback).
+- [x] The back icon (<-) is only shown when its destination differs from home (Mode Picker);
+      otherwise just home is shown. RacemasterNavHost provides LocalBackIsHome from the back stack
+      and ScreenTopBar drops Back when it is set.
+- [x] Mode Picker has an Exit button on the Progress/Help row. After the same confirm as pressing
+      Back it stops every service and ends the app's process (util/AppExit.kt exitApp), which also
+      takes down the separate :ble process that a plain finish() left running.
+- [x] re-factor the app to be "package by feature", the objective is to localise everything to do
+      with one feature (rather than the current "package by layer" which I find difficult to
+      follow), where something crosses feature boundaries create 'virtual' features, if I want
+      to change some behaviour I do not want to go hunting all over the place to find code that
+      needs tweaking, make the features as small as possible,
+- [x] review the code looking for risks/bugs/redundances/re-factoring opportunities
+      (DRY - do not repeat yourself) alternative architectures, alternative code structures, et al,
+      the objective is to make the code easier to read/navigate by a human, e.g. all tuning
+      constants in one place
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -952,211 +970,6 @@ In outline the 'beacon plan' consists of:
       this judgement before it starts scanning for beacons (because it will be unaware of
       ejections) if a paired phone goes out of range the pairing must implicitly be broken
 
-# ToDo
-
-## More Tweaks
-
-- [ ] resolve the linting issues
-- [ ] re-factor the app to be "package by feature", the objective is to localise everything to do
-      with one feature (rather than the current "package by layer" which I find difficult to
-      follow), where something crosses feature boundaries create 'virtual' features, if I want
-      to change some behaviour I do not want to go hunting all over the place to find code that
-      needs tweaking, make the features as small as possible, 
-- [ ] when attempt to delete a race from the races page that is active and it asks to reset first,
-      if the user selects reset instead of returning to the race list re-show the delete dialog
-      so the user can go on to do the actual delete as it is now not blocked by the active mode
-- [ ] only show the back icon (<-) if its destination differs from home, otherwise just show home
-- [ ] add an exit button on the mode picker screen that after a confirm exits the app with all
-      services stopped, add it on the same row as progress and help
-- [ ] review the code looking for risks/bugs/redundances/re-factoring opportunities
-      (DRY - do not repeat yourself) alternative architectures, alternative code structures, et al
-
-## Factor out all the BLe stuff so there is a single source of truth
-
-- [ ] Mule mode uses BLE to transport data when there is no mobile signal or no wifi,
-      Other modes use BLE to detect nearby peers and to update the mule,
-      Document how all this hangs together so a niaive code reader can work out what is going on
-- [ ] when not in beacon timing mode only 1 phone is allowed to be active in bibs mode at the
-      start or finish and only 1 in time mode
-- [ ] any phone starting in any mode must first determine it has no nearby peers before beginning
-      to perform its function, any phone starting in any mode with a nearby peer must either
-      do the pairing rig-ma-role (if in beacon timing mode) or abandon the mode start (if not in
-      beacon timing mode) and tell the user why
-
-## Count mode
-
-- [ ] a beacon that has not been counted should not be expected to be seen on-course anywhere,
-      this only applies when the timing method is beacons, so the mobile app needs to know the
-      race timing method being used - that is now a field in progress.json put there by the
-      web app, beacons not counted can be determined from the progress.json file
-- [ ] bibs retired at CPn should not be expected to be seen at CPn+ or the finish, but should
-      be expected at the close station, this is irrespective of the timing method
-
-## Start line
-
-- [ ] implement the 2 nearby peer sync system
-- [ ] mobile app needs to be able to record the mass start time as well as individual start times
-      (bibs mode at a start location)
-- [ ] at the start location the mass start time is a manual action
-- [ ] at the start location an individual start time is also a manual action
-- [ ] this is the same as the current bibs mode at the start location with the addition that it
-        knows the runners beacon number, the operator needs feedback that the beacon is visible
-        for the runner being started, it not being visible could mean the runner is not wearing
-        the beacon and if so should not be allowed to start
-- [ ] when bibs mode is at the start location the operator needs to be able to 'prepare' a
-        bib for starting by entering it's number, but it must not be committed until the operator
-        confirms it, this is so the actual start time can be recorded with sub-second accuracy
-- [ ] also, the operator needs to be able to 'prepare' for the mass start - by selecting the
-        'seniors' event - but it must not be committed until the operator confirms it, for the
-        same reason as above
-- [ ] the confirm action should be available by volume up/down, et al, like time mode
-- [ ] this behaviour change needs to be gated against an option in Setup Race - "Using beacons"
-
-## At a CP
-
-- [ ] implement the 2 nearby peer sync system
-
-## Finish line
-
-- [ ] mobile app detects, records and times beacons crossing the finish line
-      (bibs mode at the finish location)
-- [ ] timing is critical so two co-ordinated phones are required, one either side of the finish line
-- [ ] finish time needs to be set when the strongest signal is seen (on either phone)
-- [ ] runners will mill about in-range after finishing so a means of knowing they have finished
-      is required - how? the finish line will typically be 3 metres wide, the finish funnel
-      typically 5 metres long, with a phone either side of the finish line the runner will pass
-      within 1.5 metres of a phone, 3 times nearer than the end of the finish funnel, this
-      should create a characteristic and detectable power curve (bell curve?), but false local
-      peaks need to be allowed for
-- [ ] there is some benefit to have 2 time mode phones at the finish, they both attempt to record
-      every finish line crossing but can fill-in gaps should one phone die and be re-started,
-      they can be consolidated by comparing times, if one has a big gap in time that is filled
-      by the other it can be assumed that the phone died and was re-started in that gap, this can
-      compensate for unreliable phones as its unlikely both would fail at the same time, they
-      should be able to fill each others gaps and re-sync the split number using the peer-to-peer
-      comms system developed for count mode
-
-## Sweep
-
-- [ ] whenever seen, beacon number 000 is a sweep, a sweep is a runner that follows on behind the
-      pack for the purposes of ensuring nobody goes off-course, they do not count as competitors,
-      they are a safety feature, so count mode should ignore them, other modes should record them
-      but not give them a split number, their nominal bib number is always 000
-      — **count mode's own half done**: `CountModeViewModel` ignores beacon 000 outright. The
-      "other modes should record but not split-number it" half is still open — unrelated to the
-      Count/Close mode rework, a separate item.
-
-## Some issues with the Trigs race
-
-- [ ] some CP's are visited twice (railway bridge and road crossing there)
-- [ ] some CP's are unmanned (railway bridge)
-- [ ] need to mimic SI's ability to have a time allowance between CP's (that road crossing)
-      (that's a web-app issue - see ToDo.md there)
-
-## Samsung XCover 4 setup
-
-Need a script/checklist of everything that can be turned off to 'lock-down' the phone to be as
-specific as possible to just running this app. In particular to minimise network and BLE traffic
-and minimise battery drain from 'irrelevant' services.
-
-## Network issue question
-
-In the context of a weak mobile signal where connections can drop out, how is a re-send handled?
-If a message is long the probability of a drop-out is much higher than for a short message.
-Should we mitigate for this by breaking up long messages into shorter ones that can be
-re-constructed at the destination as pieces arrive? Or is this auto by the TCP/IP protocol?
-
-## Do a range calibration test (when got new beacons)
-
-- [ ] indoors, cluttered
-- [ ] outdoors, open space
-- [ ] use results to work out a better range estimation algorithm
-- [ ] do tests an XCover 4 and 7
-
-## Update help
-
-- [ ] The Claude.AI generated help is confusing, re-do it manually.
-
-## Location Maps
-
-Modify all modes to relay their physical location, via GPS, back to the server/racemaster app.
-Modify the racemaster web-app to show mobile locations on a map tagging the location with the
-location code reported by the phone. The best place for the map is another tab on the Mobile
-Files page. Ideally an OS map if available for free, else the best OpenStreetMap variant.
-
-## Beacon options
-
-Buy bare DX-CP27 beacons, plus 25mm wide hook-and-loop velcro cable strap and use a clear 
-heat-shrink tube (30mm flat) over the strap and beacon. Rinse in a bucket of soapy water 
-after use and air dry.
-
-Velcro straps can be bought in 10m rolls by 25mm wide with 50 buckles for ~£14 from Amazon.
-Each beacon would need ~300mm (to allow for folding both ends around the buckle), so ~40p per band.
-
-Heat-shrink clear 30mm tubing can be bought in 5m rolls for ~£9 from Amazon, ~60mm per beacon
-so ~12p per band.
-
-No cost advantage over the 'other' beacons on order (£3.50 each).
-
-## Mule mode tweaks
-
-To facilitate phone to browser connection over (dongle provided) WiFi, implement a small server
-on the phone that the web-app can connect to. Do this in preference to a bluetooth connection
-from the browser (as that is not universally available). This is two-way, so the web-app can
-send data to the phone via its server and the other modes in the phone can pick it up from there.
-
-In fact, make this local server always the way other modes send/receive data, and when the phone
-is online it just relays to/from the remote server from/to the local one. The web-app
-bluetooth stuff can then be dropped.
-
-An auto way to detect the phone when it connects to the dongle Wifi would be nice,
-if not it can show its address and that be entered into the web-app manually.
-
-For more detail see the "Phone access via laptop dongle" in my Claude conversation web history.
-This is a public link to that conversation: https://claude.ai/share/9ead4b0f-51fd-4868-a001-eeb45b49c042
-
-- [x] Mule Mode's own "Web app last seen"/"Web app last pushed to" lines (WebAppStatusLines in
-      MuleModeScreen.kt) used to be a pure BLE-only signal — PeripheralSyncService's GATT handlers
-      were the only writers of BluetoothStateRepository.lastWebAppSeenAtMillis/
-      lastWebAppPushedAtMillis, so a phone the web app only ever reached over the WiFi bridge
-      looked permanently "never seen" even while actively serving it every poll tick. Added
-      WifiWebAppStatusRepository, a dependency-free leaf LocalHttpServer's own routes now bump
-      (every bearer-gated route counts as "seen"; the two `/ack` routes additionally count as
-      "pushed to"), and MuleModeViewModel now takes the max of both transports' timestamps.
-- [x] Mode Picker now shows "Mule visible: <name>" whenever a nearby phone is advertising with
-      Mule syncing on (MULE_MODE_MARKER_SERVICE_UUID), regardless of whether this phone's own
-      Mule syncing is on — a cheap scan-only signal (MuleRepository.scanForMules, no GATT
-      connect), unlike MuleSyncEngine.discoveredDevices which only populates once a real pull has
-      happened. Lets an operator confirm a Mule is in range before relying on it for offline
-      race-list/data sync.
-
-### 3-way data source/sink
-
-There are 3 ways a phone can get/put data:
-
-- [ ] direct from the server when it is reachable
-- [ ] from the web-app when that connects to this phone
-- [ ] via a mule when neither of the above are available
-      (and the mule may have all 3 options available to it)
-
-Behaviour should be identical no matter how the data is accessed.
-
-### a 4th way
-
-A likely scenario in the finish area is this:
-
-- [ ] two phones are co-ordinating to record finishers via beacons,
-      they sync to each other via the peer-to-peer sync mechanism
-- [ ] the web-app laptop is nearby (ie. the phones are within its dongle WiFi range) 
-      and connects to one of the finish phones
-- [ ] the web-app pulls finish records from the connected phone and relies on the 2 phones sync'ing
-      with each (as the web-app can only connect to 1 phone)
-- [ ] no mule involved
-
-### hmmm...
-
-What is to stop the web-app connecting to multiple phones?
-
 ## Isolate raw BLE hardware I/O into its own process
 
 Confirmed live on the connected Xcover4 devices (zingy-brook as Mule, mighty-bunting/humble-ibis
@@ -1185,359 +998,359 @@ recovery has happened, since the recovery itself is no longer disruptive enough 
 confirming. `DxCp27Client`/Beacon Programmer stays untouched (confirmed already-separate stack).
 
 - [x] **Increment 0 — plumbing only, no behavior change.** Added `BleHardwareService` (manifest-
-      declared `android:process=":ble"`, bound only), the `IBleHardwareCommands`/
-      `IBleHardwareCallback` AIDL contract (every method `oneway`, correlated by `requestId`),
-      `AdvertisementDto`/`ConnectResultDto`/`ChunkListDto` (`kotlin-parcelize`, newly added to the
-      project), and `BleSubprocessConnection` (bind lifecycle + `ping`/`selfDestruct` only so far —
-      the rest of its typed suspend-function API gets built out alongside whichever increment
-      moves that surface's real implementation). `buildFeatures.aidl = true` added to
-      `app/build.gradle.kts` (off by default on AGP 8+). Confirmed live on mighty-bunting: the
-      subprocess gets its own PID (`adb shell ps` shows `mobile.racemaster:ble` alongside
-      `mobile.racemaster`), and a `ping`/`onPong` round trip over the AIDL connection succeeds.
-      Caught and fixed a real bug in the process: `Application.onCreate()` runs once per OS
-      process, so the `:ble` subprocess was *also* constructing the full `AppContainer` and
-      starting `PeripheralSyncService`/`LocalServerService`/TTS inside itself — exactly the
-      business-logic access this whole plan exists to keep it away from. Fixed with
-      `Context.isMainProcess()` (`util/ProcessName.kt`, reading the app's own
-      `ActivityManager.runningAppProcesses` list rather than `Application.getProcessName()`, which
-      needs API 28+ and this app's `minSdk` is 26) guarding `RacemasterApplication.onCreate()`'s
-      main-process-only setup — confirmed live afterward that every `PeripheralSyncService` log
-      line comes from the main process's PID only, never the subprocess's.
+  declared `android:process=":ble"`, bound only), the `IBleHardwareCommands`/
+  `IBleHardwareCallback` AIDL contract (every method `oneway`, correlated by `requestId`),
+  `AdvertisementDto`/`ConnectResultDto`/`ChunkListDto` (`kotlin-parcelize`, newly added to the
+  project), and `BleSubprocessConnection` (bind lifecycle + `ping`/`selfDestruct` only so far —
+  the rest of its typed suspend-function API gets built out alongside whichever increment
+  moves that surface's real implementation). `buildFeatures.aidl = true` added to
+  `app/build.gradle.kts` (off by default on AGP 8+). Confirmed live on mighty-bunting: the
+  subprocess gets its own PID (`adb shell ps` shows `mobile.racemaster:ble` alongside
+  `mobile.racemaster`), and a `ping`/`onPong` round trip over the AIDL connection succeeds.
+  Caught and fixed a real bug in the process: `Application.onCreate()` runs once per OS
+  process, so the `:ble` subprocess was *also* constructing the full `AppContainer` and
+  starting `PeripheralSyncService`/`LocalServerService`/TTS inside itself — exactly the
+  business-logic access this whole plan exists to keep it away from. Fixed with
+  `Context.isMainProcess()` (`util/ProcessName.kt`, reading the app's own
+  `ActivityManager.runningAppProcesses` list rather than `Application.getProcessName()`, which
+  needs API 28+ and this app's `minSdk` is 26) guarding `RacemasterApplication.onCreate()`'s
+  main-process-only setup — confirmed live afterward that every `PeripheralSyncService` log
+  line comes from the main process's PID only, never the subprocess's.
 - [x] **Increment 1 — central scan surface only.** Moved the two Kable `Scanner`s +
-      `desiredLowLatencyScanning`'s own `flatMapLatest`/`retryWhen` into `BleHardwareService`
-      (real `scanStart`/`scanStop`/`setLowLatencyScanning`, an `Advertisement.toDto()` using
-      `MuleGattProfile.ADVERTISING_MANUFACTURER_ID` — the only manufacturer ID this app's shared
-      scan ever decodes); `BleSubprocessConnection` grew a `scanEvents(lowLatency)` cross-process
-      `Flow<AdvertisementDto>` (one shared `scanResults`/`scanFailures` `SharedFlow` fed by the
-      callback, closing with an exception on a matching `onScanFailed` or the subprocess dying);
-      `MulePullClient`'s own `sharedAdvertisements` now wraps that instead of a direct Kable
-      collect, keeping its `shareIn(WhileSubscribed(2s))` multiplexing (several engines, one
-      scan) exactly as before, with its own `retryWhen` now covering "the IPC connection itself
-      broke" rather than "the native scan blipped" (that retry is now internal to
-      `BleHardwareService`, invisible to the main process, exactly matching the old in-process
-      behavior). Did the `Advertisement`→`AdvertisementDto` type-swap across `MuleRepository.kt`/
-      `MuleSyncEngine.kt`/`PeerSyncEngine.kt`/`CloseModeViewModel.kt`/`CloseModeScreen.kt`/
-      `BeaconScanDecoder.kt`/`BeaconScanEngine.kt` (`.identifier` → `.address` throughout) plus one
-      file the plan hadn't flagged, `ModePickerViewModel.kt` (one `.identifier` reference it
-      missed). Left connect/read/write/the GATT server in-process on both sides, per plan
-      (`peripheralFor` now builds `Peripheral(address)` — Kable's MAC-only constructor — instead
-      of `Peripheral(advertisement)`, so it needs no real Kable `Advertisement` at all now).
-      **Found and fixed a second cross-wiring gap the plan's consumer-file audit missed**:
-      `CloseModeViewModel` detects nearby beacons off the shared (now DTO-only) scan but then
-      hands that same reference straight to the fully-independent `BeaconRepository`/
-      `DxCp27Client` stack to actually connect and close one — which still needs a real Kable
-      `Advertisement` (or, as confirmed by reading Kable's own source, just the address — Kable's
-      `Peripheral(address)` resolves the identical `BluetoothDevice` `Peripheral(advertisement)`
-      would have). Added address-only overloads (`DxCp27Client.connect(address)`,
-      `BeaconRepository.connectAndAuthenticate(address, ...)`/`connectLocked(address)`) alongside
-      the existing `Advertisement`-based ones rather than changing any existing signature —
-      `BeaconProgrammerViewModel`'s own calls (real Advertisements from *its own* independent
-      scan, used far more richly — raw manufacturer/service data, frame merging) are completely
-      untouched. **Found and fixed a real bug via live field testing, not caught by
-      compile/unit-test/lint (all green throughout)**: Kable reads its own captured
-      `applicationContext` from an androidx.startup `Initializer` (`KableInitializer`) — a
-      manifest `<provider>` with no `android:process`, so (like any such component) it only ever
-      runs in the app's *default* process, never `:ble`. Every scan attempt there threw
-      `UninitializedPropertyAccessException` immediately, confirmed live via `adb logcat` on
-      mighty-bunting. Fixed by calling `KableInitializer().create(applicationContext)` by hand
-      from `BleHardwareService.onCreate()` — the same public method androidx.startup would have
-      called automatically, had it run there — which needed `androidx.startup:startup-runtime`
-      added as an explicit (previously only transitive, via `kable-core`) dependency so this
-      module's own code could reference the type. **Live-verified on mighty-bunting after both
-      fixes**: fresh launch → `:ble` subprocess starts, binds (~6-8s cold-start, matching
-      `SCAN_RETRY_DELAY`'s own 3s backoff retrying 2-3 times meanwhile, exactly as designed) →
-      real scan results stream across the process boundary into `MulePullClient`'s own
-      first-sighting log, including two devices correctly flagged `hasServiceUuid=true` (this
-      session's other two connected phones). Stable for 20+s of continued observation after that,
-      no retries, no crashes. `./gradlew testDebugUnitTest lint` stayed green throughout.
+  `desiredLowLatencyScanning`'s own `flatMapLatest`/`retryWhen` into `BleHardwareService`
+  (real `scanStart`/`scanStop`/`setLowLatencyScanning`, an `Advertisement.toDto()` using
+  `MuleGattProfile.ADVERTISING_MANUFACTURER_ID` — the only manufacturer ID this app's shared
+  scan ever decodes); `BleSubprocessConnection` grew a `scanEvents(lowLatency)` cross-process
+  `Flow<AdvertisementDto>` (one shared `scanResults`/`scanFailures` `SharedFlow` fed by the
+  callback, closing with an exception on a matching `onScanFailed` or the subprocess dying);
+  `MulePullClient`'s own `sharedAdvertisements` now wraps that instead of a direct Kable
+  collect, keeping its `shareIn(WhileSubscribed(2s))` multiplexing (several engines, one
+  scan) exactly as before, with its own `retryWhen` now covering "the IPC connection itself
+  broke" rather than "the native scan blipped" (that retry is now internal to
+  `BleHardwareService`, invisible to the main process, exactly matching the old in-process
+  behavior). Did the `Advertisement`→`AdvertisementDto` type-swap across `MuleRepository.kt`/
+  `MuleSyncEngine.kt`/`PeerSyncEngine.kt`/`CloseModeViewModel.kt`/`CloseModeScreen.kt`/
+  `BeaconScanDecoder.kt`/`BeaconScanEngine.kt` (`.identifier` → `.address` throughout) plus one
+  file the plan hadn't flagged, `ModePickerViewModel.kt` (one `.identifier` reference it
+  missed). Left connect/read/write/the GATT server in-process on both sides, per plan
+  (`peripheralFor` now builds `Peripheral(address)` — Kable's MAC-only constructor — instead
+  of `Peripheral(advertisement)`, so it needs no real Kable `Advertisement` at all now).
+  **Found and fixed a second cross-wiring gap the plan's consumer-file audit missed**:
+  `CloseModeViewModel` detects nearby beacons off the shared (now DTO-only) scan but then
+  hands that same reference straight to the fully-independent `BeaconRepository`/
+  `DxCp27Client` stack to actually connect and close one — which still needs a real Kable
+  `Advertisement` (or, as confirmed by reading Kable's own source, just the address — Kable's
+  `Peripheral(address)` resolves the identical `BluetoothDevice` `Peripheral(advertisement)`
+  would have). Added address-only overloads (`DxCp27Client.connect(address)`,
+  `BeaconRepository.connectAndAuthenticate(address, ...)`/`connectLocked(address)`) alongside
+  the existing `Advertisement`-based ones rather than changing any existing signature —
+  `BeaconProgrammerViewModel`'s own calls (real Advertisements from *its own* independent
+  scan, used far more richly — raw manufacturer/service data, frame merging) are completely
+  untouched. **Found and fixed a real bug via live field testing, not caught by
+  compile/unit-test/lint (all green throughout)**: Kable reads its own captured
+  `applicationContext` from an androidx.startup `Initializer` (`KableInitializer`) — a
+  manifest `<provider>` with no `android:process`, so (like any such component) it only ever
+  runs in the app's *default* process, never `:ble`. Every scan attempt there threw
+  `UninitializedPropertyAccessException` immediately, confirmed live via `adb logcat` on
+  mighty-bunting. Fixed by calling `KableInitializer().create(applicationContext)` by hand
+  from `BleHardwareService.onCreate()` — the same public method androidx.startup would have
+  called automatically, had it run there — which needed `androidx.startup:startup-runtime`
+  added as an explicit (previously only transitive, via `kable-core`) dependency so this
+  module's own code could reference the type. **Live-verified on mighty-bunting after both
+  fixes**: fresh launch → `:ble` subprocess starts, binds (~6-8s cold-start, matching
+  `SCAN_RETRY_DELAY`'s own 3s backoff retrying 2-3 times meanwhile, exactly as designed) →
+  real scan results stream across the process boundary into `MulePullClient`'s own
+  first-sighting log, including two devices correctly flagged `hasServiceUuid=true` (this
+  session's other two connected phones). Stable for 20+s of continued observation after that,
+  no retries, no crashes. `./gradlew testDebugUnitTest lint` stayed green throughout.
 - [x] **Increment 2 — central connect/read/write/observe.** Moved `heldConnection`/the per-address
-      `Mutex`es/the connect `Semaphore`/`connectOrEvict` into `BleHardwareService`, spanning
-      multiple separate `oneway` IPC calls by having `connect()` acquire the lock/semaphore and
-      deliberately *not* release them on success — release happens later, in `disconnect()`
-      (held-connection-reuse path, "succeeded") or `cancelConnection()` (evict-and-really-disconnect
-      path, "failed"). Added the composite `readCharacteristic`/`writeCharacteristic`/
-      `writeChunksPaced`/`observeUntilMarker`/`observeUntilQuiet` commands (one IPC call per
-      transfer, not per physical BLE packet — the main process pre-frames the whole chunk list
-      first; `observeUntilMarker`/`observeUntilQuiet` return an unawaited `Deferred` so the caller
-      can start observing, `delay`, issue its own triggering write, and only then `await()` —
-      preserving the original subscribe-before-write ordering without blocking the write). MTU
-      negotiation moved into `connect()` itself (once per fresh connect, cached per-address,
-      reused by the held-connection fast path) rather than re-negotiated by every call site, a
-      minor deliberate behavior change (`exchangePeerData`'s connections now get MTU negotiation
-      for free, where they never did before). Finishes `MulePullClient`'s migration — every
-      remaining call site (`readDeviceInfo(Once)`, `deliverTargetedProgress`/
-      `deliverAnnouncedRaces`, `pull`, `pullRelayManifest`, `exchangePeerData`,
-      `deliverProgressPayload`, `writeAnnouncedRaces`, `collectChunkedResponse`) now orchestrates
-      via `BleSubprocessConnection`'s suspend/`Deferred` API instead of a direct Kable
-      `Peripheral`. `./gradlew testDebugUnitTest lint` stayed green throughout, no new findings.
-      **Found and fixed a second instance of Increment 1's own Kable-`applicationContext` bug,
-      one library down**: Kable depends internally on `com.juul.tuulbox`'s own coroutines library
-      (its `broadcastReceiverFlow`, used to watch Bluetooth-adapter-state broadcasts from
-      `connect()`'s own requirement-checking) — confirmed live as a second, independent
-      `UninitializedPropertyAccessException`, this time from
-      `TuulboxCoroutinesInitializerKt.getApplicationContext`, crashing the `:ble` subprocess
-      repeatedly (a tight disconnect/rebind loop visible from the main process's side) every time
-      a connect first touched that flow after a cold start. Same fix, by hand:
-      `TuulboxCoroutinesInitializer().create(applicationContext)` alongside `KableInitializer`'s
-      own call in `BleHardwareService.onCreate()`. Needed `com.juul.tuulbox:coroutines-android`
-      added as a `compileOnly` (not `implementation`) dependency — `implementation` resolves a
-      second, differently-classified variant of the same artifact that Kable already pulls in
-      transitively for the debug build type, which fails the manifest merge
-      ("Namespace 'com.juul.tuulbox.coroutines' is used in multiple modules and/or libraries");
-      `compileOnly` only needs the type visible at compile time, since the one real copy is
-      already on the runtime classpath via `kable-core`. **Live-verified three-way on the
-      session's three connected phones** after that fix: zero crashes across ~5 minutes of
-      continuous operation on all three (confirmed via `adb logcat`, including `AndroidRuntime:E`).
-      One phone successfully completed real, repeated end-to-end central connects (MTU
-      negotiation → `DeviceInfo` read → announced-races write) against both other phones by name
-      over several `MuleSyncEngine` periodic-connect cycles, each advancing `lastLineNumber`/
-      `since` correctly — confirming connect/read/write all work genuinely across the process
-      boundary, not just in unit tests. The other two phones saw a mix of the same successes and
-      real BLE-level `NotConnectedException("Disconnect detected")` failures (Kable's own
-      field-realistic exception, cleanly retried via the existing `READ_DEVICE_INFO_ATTEMPTS`
-      loop and reported up as an ordinary "periodic connect failed" with no crash or subprocess
-      death) — consistent with this codebase's already-documented BLE flakiness with several
-      phones in close proximity, not a new regression, though not independently isolated from one
-      given the session's time constraints; worth a closer look if it recurs.
+  `Mutex`es/the connect `Semaphore`/`connectOrEvict` into `BleHardwareService`, spanning
+  multiple separate `oneway` IPC calls by having `connect()` acquire the lock/semaphore and
+  deliberately *not* release them on success — release happens later, in `disconnect()`
+  (held-connection-reuse path, "succeeded") or `cancelConnection()` (evict-and-really-disconnect
+  path, "failed"). Added the composite `readCharacteristic`/`writeCharacteristic`/
+  `writeChunksPaced`/`observeUntilMarker`/`observeUntilQuiet` commands (one IPC call per
+  transfer, not per physical BLE packet — the main process pre-frames the whole chunk list
+  first; `observeUntilMarker`/`observeUntilQuiet` return an unawaited `Deferred` so the caller
+  can start observing, `delay`, issue its own triggering write, and only then `await()` —
+  preserving the original subscribe-before-write ordering without blocking the write). MTU
+  negotiation moved into `connect()` itself (once per fresh connect, cached per-address,
+  reused by the held-connection fast path) rather than re-negotiated by every call site, a
+  minor deliberate behavior change (`exchangePeerData`'s connections now get MTU negotiation
+  for free, where they never did before). Finishes `MulePullClient`'s migration — every
+  remaining call site (`readDeviceInfo(Once)`, `deliverTargetedProgress`/
+  `deliverAnnouncedRaces`, `pull`, `pullRelayManifest`, `exchangePeerData`,
+  `deliverProgressPayload`, `writeAnnouncedRaces`, `collectChunkedResponse`) now orchestrates
+  via `BleSubprocessConnection`'s suspend/`Deferred` API instead of a direct Kable
+  `Peripheral`. `./gradlew testDebugUnitTest lint` stayed green throughout, no new findings.
+  **Found and fixed a second instance of Increment 1's own Kable-`applicationContext` bug,
+  one library down**: Kable depends internally on `com.juul.tuulbox`'s own coroutines library
+  (its `broadcastReceiverFlow`, used to watch Bluetooth-adapter-state broadcasts from
+  `connect()`'s own requirement-checking) — confirmed live as a second, independent
+  `UninitializedPropertyAccessException`, this time from
+  `TuulboxCoroutinesInitializerKt.getApplicationContext`, crashing the `:ble` subprocess
+  repeatedly (a tight disconnect/rebind loop visible from the main process's side) every time
+  a connect first touched that flow after a cold start. Same fix, by hand:
+  `TuulboxCoroutinesInitializer().create(applicationContext)` alongside `KableInitializer`'s
+  own call in `BleHardwareService.onCreate()`. Needed `com.juul.tuulbox:coroutines-android`
+  added as a `compileOnly` (not `implementation`) dependency — `implementation` resolves a
+  second, differently-classified variant of the same artifact that Kable already pulls in
+  transitively for the debug build type, which fails the manifest merge
+  ("Namespace 'com.juul.tuulbox.coroutines' is used in multiple modules and/or libraries");
+  `compileOnly` only needs the type visible at compile time, since the one real copy is
+  already on the runtime classpath via `kable-core`. **Live-verified three-way on the
+  session's three connected phones** after that fix: zero crashes across ~5 minutes of
+  continuous operation on all three (confirmed via `adb logcat`, including `AndroidRuntime:E`).
+  One phone successfully completed real, repeated end-to-end central connects (MTU
+  negotiation → `DeviceInfo` read → announced-races write) against both other phones by name
+  over several `MuleSyncEngine` periodic-connect cycles, each advancing `lastLineNumber`/
+  `since` correctly — confirming connect/read/write all work genuinely across the process
+  boundary, not just in unit tests. The other two phones saw a mix of the same successes and
+  real BLE-level `NotConnectedException("Disconnect detected")` failures (Kable's own
+  field-realistic exception, cleanly retried via the existing `READ_DEVICE_INFO_ATTEMPTS`
+  loop and reported up as an ordinary "periodic connect failed" with no crash or subprocess
+  death) — consistent with this codebase's already-documented BLE flakiness with several
+  phones in close proximity, not a new regression, though not independently isolated from one
+  given the session's time constraints; worth a closer look if it recurs.
 - [x] **Increment 3 — peripheral GATT server + advertiser.** Moved `gattServer`/`advertiser`/
-      `advertisingSet`/`isAdvertising`, the `txChannel`/actor loop (now `peripheralChannel`/
-      `startPeripheralActorLoop`, same `AdvertisingRefreshCoalescer` reused unchanged — it's pure
-      Kotlin, module-scoped `internal` so importing it cross-package from `BleHardwareService` is
-      legal), the advertise callbacks, and the raw GATT-server-callback object itself into
-      `BleHardwareService`. `PeripheralSyncService.handleWrite`'s 8-branch dispatch and
-      `onCharacteristicReadRequest`'s PEER_SINCE/PEER_PUSH_STATUS/DEVICE_INFO branches stay exactly
-      as-is — same `container.*` business calls, same per-connection bookkeeping maps
-      (`deviceMtus`/`pendingProgressBytes`/`peerHelloByAddress`/`deviceInfoSnapshots`/
-      `peerSinceByAddress`/`peerPushChunksByAddress`/`lastSentPeerPullChunks`, now cleared from a
-      relayed `connectionStateChangeEvents` collector instead of a direct
-      `BluetoothGattServerCallback.onConnectionStateChange` override) — only
-      `gattServer.sendResponse(device, ...)` became `bleSubprocessConnection.sendGattResponse(address,
+  `advertisingSet`/`isAdvertising`, the `txChannel`/actor loop (now `peripheralChannel`/
+  `startPeripheralActorLoop`, same `AdvertisingRefreshCoalescer` reused unchanged — it's pure
+  Kotlin, module-scoped `internal` so importing it cross-package from `BleHardwareService` is
+  legal), the advertise callbacks, and the raw GATT-server-callback object itself into
+  `BleHardwareService`. `PeripheralSyncService.handleWrite`'s 8-branch dispatch and
+  `onCharacteristicReadRequest`'s PEER_SINCE/PEER_PUSH_STATUS/DEVICE_INFO branches stay exactly
+  as-is — same `container.*` business calls, same per-connection bookkeeping maps
+  (`deviceMtus`/`pendingProgressBytes`/`peerHelloByAddress`/`deviceInfoSnapshots`/
+  `peerSinceByAddress`/`peerPushChunksByAddress`/`lastSentPeerPullChunks`, now cleared from a
+  relayed `connectionStateChangeEvents` collector instead of a direct
+  `BluetoothGattServerCallback.onConnectionStateChange` override) — only
+  `gattServer.sendResponse(device, ...)` became `bleSubprocessConnection.sendGattResponse(address,
       ...)`, preserving ACK/PEER_HELLO's deferred-response timing exactly (the response still only
-      goes out after `markSynced`/`peerSinceByAddress` population finishes). `buildPrimaryAdvertiseData`/
-      `buildScanResponseData` stay in the main process unchanged (pure byte-builders reading
-      business state the subprocess must never have), feeding `ensureGattServerAndAdvertisingUp`/
-      `updateAdvertisedIdentity` IPC calls instead of touching `advertiser`/`advertisingSet`
-      directly. `ensureGattServerAndAdvertisingUp`'s AIDL signature grew from Increment 0's stub
-      `(requestId, freshActivation)` to `(requestId, freshActivation, lowLatency, primary:
+  goes out after `markSynced`/`peerSinceByAddress` population finishes). `buildPrimaryAdvertiseData`/
+  `buildScanResponseData` stay in the main process unchanged (pure byte-builders reading
+  business state the subprocess must never have), feeding `ensureGattServerAndAdvertisingUp`/
+  `updateAdvertisedIdentity` IPC calls instead of touching `advertiser`/`advertisingSet`
+  directly. `ensureGattServerAndAdvertisingUp`'s AIDL signature grew from Increment 0's stub
+  `(requestId, freshActivation)` to `(requestId, freshActivation, lowLatency, primary:
       AdvertiseData, scanResponse: AdvertiseData?)` — a fresh advertising start can't wait on a
-      later, separate `updateAdvertisedIdentity` call to supply the first bytes, and nothing yet
-      exercised the Increment 0 stub so changing it was safe. `DATA_TOO_LARGE`'s retry-with-smaller-
-      payload logic stays in the main process (only it can shrink `buildScanResponseData()`'s
-      output via `advertisingAttempt`) — reported up through a stable string sentinel
-      (`BleSubprocessConnection.ADVERTISE_FAILED_DATA_TOO_LARGE_REASON`) via the existing
-      `onAdvertisingFailure(requestId, reason: String)` callback rather than extending its own
-      signature with a numeric code. **Deliberate simplification**: collapsed `sendChunked`/
-      `sendNextChunk` and `sendPeerPullData`/`sendNextPeerChunk`'s pacing (driven by
-      `onNotificationSent`, a native callback the main process can no longer receive directly)
-      into one composite `sendNotifyChunksPaced` IPC call per transfer, mirroring
-      `writeChunksPaced`'s shape on the central side — this also eliminates the former
-      `startChunkWatchdogLoop`/`checkStalledChunkStreams` polling loop entirely: a per-chunk
-      `CHUNK_SEND_TIMEOUT` bound now applies inline inside `BleHardwareService`, force-disconnecting
-      a stalled stream (`gattServer.cancelConnection`) the moment it stalls rather than waiting for
-      the next 3s watchdog tick. Prepared-write (long-write) reassembly moves fully into
-      `BleHardwareService` as pure ATT mechanics (`pendingPreparedWrites`/`PendingWrite` local to
-      that class) — only the fully-reassembled write crosses back to the main process, via the same
-      `onGattWriteRequest` relay event an ordinary write uses. Two foreground services, two
-      notification channels (`PeripheralSyncService` keeps `mule_sync`/id 1;
-      `BleHardwareService` gets its own minimal `ble_hardware`/id 2, `IMPORTANCE_MIN`, no content
-      intent). `./gradlew compileDebugKotlin` clean; `testDebugUnitTest lint` clean
-      (`PeripheralSyncServiceTest` 16/16, `MuleGattProfileTest` 29/29,
-      `MuleGattProfileChunkFramingTest` 6/6 — required two `@SuppressLint("MissingPermission")`
-      additions in `BleHardwareService`'s relocated `onCharacteristicWriteRequest`/`onExecuteWrite`/
-      `onDescriptorWriteRequest`/`sendGattResponse`/`sendNotifyChunksPaced`, lint's only complaint);
-      `assembleDebug` clean. **Field-tested on all three of the session's connected phones**: fresh
-      install/launch on each, `:ble` subprocess starts and stays up (confirmed via `adb shell ps`),
-      zero crashes/ANRs across several minutes on all three, no third androidx.startup-initializer
-      bug (Kable's/Tuulbox's own calls from Increments 1/2 carried over verbatim and still fire
-      correctly in `onCreate()`). GATT server registration succeeds (`addService()`/`onServiceAdded`
-      status=0) on all three; the primary/scan-response advertisement is confirmed over the air
-      (every other phone's own scan sees `hasServiceUuid=true` for this service's UUID); an inbound
-      central connection against this service's own GATT server negotiates MTU successfully
-      (`onMtuChanged`, mtu=517, status=0) at least once, confirming the relocated GATT-server
-      lifecycle itself works end-to-end as far as the native stack is concerned. **Could not
-      directly observe a full CONTROL-write → chunked-DATA → ACK pull cycle complete in this
-      session**: the one phone acting as a dedicated Mule (`muleSyncEnabled=true`) repeatedly hit
-      `peripheral.connect()`'s own `CONNECT_TIMEOUT` (10s, unchanged Increment 1/2 code) before
-      service discovery finished (confirmed via `adb logcat` timestamps: native
-      `onSearchComplete`/MTU negotiation succeeded, but ~1s *after* the 10s timeout had already
-      fired and torn the attempt down) — traced with temporary diagnostic logging (added, verified,
-      then reverted before this commit) to Kable's own `connect()` call in the untouched central
-      `connect` binder function, never reaching `readCharacteristic`/my new peripheral-side relay
-      at all. Matches Increment 2's own already-documented field flakiness with these three phones
-      in close proximity, not a new regression — but genuinely not independently isolated from one
-      given this session's RF environment (several dozen unrelated nearby BLE devices in every
-      scan), so the peripheral-side read/write relay path itself (as opposed to GATT-server
-      registration/advertising/inbound-connect, which are directly confirmed above) is verified by
-      code review and the unit suite, not by a live end-to-end pull in this session. Worth
-      re-running this field test in a quieter RF environment, or with `CONNECT_TIMEOUT` temporarily
-      raised, before trusting it fully.
+  later, separate `updateAdvertisedIdentity` call to supply the first bytes, and nothing yet
+  exercised the Increment 0 stub so changing it was safe. `DATA_TOO_LARGE`'s retry-with-smaller-
+  payload logic stays in the main process (only it can shrink `buildScanResponseData()`'s
+  output via `advertisingAttempt`) — reported up through a stable string sentinel
+  (`BleSubprocessConnection.ADVERTISE_FAILED_DATA_TOO_LARGE_REASON`) via the existing
+  `onAdvertisingFailure(requestId, reason: String)` callback rather than extending its own
+  signature with a numeric code. **Deliberate simplification**: collapsed `sendChunked`/
+  `sendNextChunk` and `sendPeerPullData`/`sendNextPeerChunk`'s pacing (driven by
+  `onNotificationSent`, a native callback the main process can no longer receive directly)
+  into one composite `sendNotifyChunksPaced` IPC call per transfer, mirroring
+  `writeChunksPaced`'s shape on the central side — this also eliminates the former
+  `startChunkWatchdogLoop`/`checkStalledChunkStreams` polling loop entirely: a per-chunk
+  `CHUNK_SEND_TIMEOUT` bound now applies inline inside `BleHardwareService`, force-disconnecting
+  a stalled stream (`gattServer.cancelConnection`) the moment it stalls rather than waiting for
+  the next 3s watchdog tick. Prepared-write (long-write) reassembly moves fully into
+  `BleHardwareService` as pure ATT mechanics (`pendingPreparedWrites`/`PendingWrite` local to
+  that class) — only the fully-reassembled write crosses back to the main process, via the same
+  `onGattWriteRequest` relay event an ordinary write uses. Two foreground services, two
+  notification channels (`PeripheralSyncService` keeps `mule_sync`/id 1;
+  `BleHardwareService` gets its own minimal `ble_hardware`/id 2, `IMPORTANCE_MIN`, no content
+  intent). `./gradlew compileDebugKotlin` clean; `testDebugUnitTest lint` clean
+  (`PeripheralSyncServiceTest` 16/16, `MuleGattProfileTest` 29/29,
+  `MuleGattProfileChunkFramingTest` 6/6 — required two `@SuppressLint("MissingPermission")`
+  additions in `BleHardwareService`'s relocated `onCharacteristicWriteRequest`/`onExecuteWrite`/
+  `onDescriptorWriteRequest`/`sendGattResponse`/`sendNotifyChunksPaced`, lint's only complaint);
+  `assembleDebug` clean. **Field-tested on all three of the session's connected phones**: fresh
+  install/launch on each, `:ble` subprocess starts and stays up (confirmed via `adb shell ps`),
+  zero crashes/ANRs across several minutes on all three, no third androidx.startup-initializer
+  bug (Kable's/Tuulbox's own calls from Increments 1/2 carried over verbatim and still fire
+  correctly in `onCreate()`). GATT server registration succeeds (`addService()`/`onServiceAdded`
+  status=0) on all three; the primary/scan-response advertisement is confirmed over the air
+  (every other phone's own scan sees `hasServiceUuid=true` for this service's UUID); an inbound
+  central connection against this service's own GATT server negotiates MTU successfully
+  (`onMtuChanged`, mtu=517, status=0) at least once, confirming the relocated GATT-server
+  lifecycle itself works end-to-end as far as the native stack is concerned. **Could not
+  directly observe a full CONTROL-write → chunked-DATA → ACK pull cycle complete in this
+  session**: the one phone acting as a dedicated Mule (`muleSyncEnabled=true`) repeatedly hit
+  `peripheral.connect()`'s own `CONNECT_TIMEOUT` (10s, unchanged Increment 1/2 code) before
+  service discovery finished (confirmed via `adb logcat` timestamps: native
+  `onSearchComplete`/MTU negotiation succeeded, but ~1s *after* the 10s timeout had already
+  fired and torn the attempt down) — traced with temporary diagnostic logging (added, verified,
+  then reverted before this commit) to Kable's own `connect()` call in the untouched central
+  `connect` binder function, never reaching `readCharacteristic`/my new peripheral-side relay
+  at all. Matches Increment 2's own already-documented field flakiness with these three phones
+  in close proximity, not a new regression — but genuinely not independently isolated from one
+  given this session's RF environment (several dozen unrelated nearby BLE devices in every
+  scan), so the peripheral-side read/write relay path itself (as opposed to GATT-server
+  registration/advertising/inbound-connect, which are directly confirmed above) is verified by
+  code review and the unit suite, not by a live end-to-end pull in this session. Worth
+  re-running this field test in a quieter RF environment, or with `CONNECT_TIMEOUT` temporarily
+  raised, before trusting it fully.
 - [x] **Increment 4 — automatic self-destruct + rebind.** Triggered by a live bug report this
-      session ("Mule mode reports mighty-bunting unreachable, isn't resolving humble-ibis") that
-      turned out to be the plan's own core empirical bet playing out for real, not RF noise: each
-      phone's own `ble-connection-log.txt` (pulled via `adb shell run-as mobile.racemaster cat
+  session ("Mule mode reports mighty-bunting unreachable, isn't resolving humble-ibis") that
+  turned out to be the plan's own core empirical bet playing out for real, not RF noise: each
+  phone's own `ble-connection-log.txt` (pulled via `adb shell run-as mobile.racemaster cat
       files/ble-connection-log.txt` — far more reliable than logcat, which a crowded-RF
-      environment's raw system BT scan spam was flooding out of the ring buffer within seconds)
-      showed the Mule-dedicated phone ("zingy-brook") hitting `connect()`'s own `CONNECT_TIMEOUT`
-      (10s) on *every single attempt*, against dozens of different peer addresses, for 17+ minutes
-      straight with zero intervening successes — a central-connect semaphore/mutex inside
-      `BleHardwareService` stuck forever, never reaching the point where its own catch block would
-      release and report back. Manually confirmed the fix live: `adb shell run-as
+  environment's raw system BT scan spam was flooding out of the ring buffer within seconds)
+  showed the Mule-dedicated phone ("zingy-brook") hitting `connect()`'s own `CONNECT_TIMEOUT`
+  (10s) on *every single attempt*, against dozens of different peer addresses, for 17+ minutes
+  straight with zero intervening successes — a central-connect semaphore/mutex inside
+  `BleHardwareService` stuck forever, never reaching the point where its own catch block would
+  release and report back. Manually confirmed the fix live: `adb shell run-as
       mobile.racemaster kill -9 <the :ble pid>` on the stuck phone, `BleSubprocessConnection`
-      auto-rebound a fresh subprocess on its own, and connects to the real peers started
-      succeeding again within seconds (4-6ms). This increment automates that exact manual fix.
-      **Found already built, from Increments 1-3, needing no new code**: `BleHardwareService`'s
-      `selfDestruct` (`Process.killProcess(Process.myPid())`, reached via a `oneway` call even
-      while otherwise wedged) was already fully implemented, not stubbed;
-      `BleSubprocessConnection`'s `onBindingDied`/`onServiceDisconnected` already detect the death,
-      fail every pending request, and rebind; `PeripheralSyncService.startAdvertisingRetryLoop`
-      already re-establishes the GATT server/advertiser on the next tick regardless of
-      `freshActivation`'s value, since a brand-new subprocess instance always starts with its own
-      `gattServer == null`, which `handleEnsureUp`'s existing branch already treats as "build it
-      fresh"; `MulePullClient.sharedAdvertisements`'s own `retryWhen` already re-subscribes
-      `scanEvents()` once the subprocess rebinds (its own doc comment already named this exact
-      case). So the only genuinely new wiring needed was the *detection signal* and the *decision
-      to act automatically*. **Critical gap found and fixed**: the watchdog's original design
-      (`lastScanResultAtMillis`/`lastPolledAtMillis` staleness) would **never** have caught this
-      specific wedge — zingy-brook's own scan stayed perfectly healthy the entire time its connect
-      path was stuck (that's literally why fresh `[connect] attempt` lines kept appearing against
-      new addresses, each queuing up and timing out behind the stuck semaphore). Added a second,
-      independent signal: `BluetoothStateRepository.connectWedgeStreak`, a strict consecutive-
-      failure counter (`nextConnectWedgeStreak` — 0 after any success, +1 after a failure; unit
-      tested in `ConnectWedgeStreakTest`, including that ordinary field-realistic flakiness like
-      mighty-bunting's own 76%-success-rate session never builds a streak past 1-2) fed from the
-      same `BluetoothStateRepository.recordConnectAttempt` call `MuleSyncEngine` already makes on
-      every connect, against any peer. `startBleWedgeWatchdogLoop` now ORs this (past
-      `CONNECT_WEDGE_STREAK_THRESHOLD = 8`, chosen as 80s+ of zero progress at
-      `CONNECT_TIMEOUT`'s 10s — confirmed in the field as already far past ordinary flakiness,
-      while still well under the original `BLE_WEDGE_THRESHOLD`'s 180s) with the original
-      scan-staleness check, and either condition now calls
-      `bleSubprocessConnection.selfDestructSubprocess()` directly and automatically — no dialog,
-      no operator confirmation, since it only ever affects the isolated subprocess — then resets
-      the streak and bumps a new `BluetoothStateRepository.bleAutoRecoveryCount` session counter.
-      Switched this watchdog's own log call from `.log` to `.warn` while here: it now triggers a
-      real action, not just a heuristic inference, so (per `BleConnectionLog.warn`'s own doc) it's
-      worth having on record regardless of whether Setup Options' logging toggle happens to be on
-      — this actually mattered: the toggle happened to already be on this session, which is the
-      only reason the live diagnosis above was possible from the log file at all. Removed
-      `BleWedgedWarningDialog`/`BleWedgedWarningViewModel` and
-      `BluetoothStateRepository.bleWedgedWarning`/`recordBleWedged`/`recordBleHealthy` entirely
-      (nothing left to confirm once recovery is automatic) and replaced them with
-      `BleAutoRecoveryStatusLine`, composed once in `MainActivity`'s own `Scaffold` `bottomBar` —
-      the same spot the dialog used to occupy — reading `bleAutoRecoveryCount` and rendering
-      nothing at all while it's 0. `./gradlew compileDebugKotlin testDebugUnitTest lint` clean
-      (503 tests); `assembleDebug` clean. **Field-tested on all three of this session's connected
-      phones**: fresh install/launch on each, zero crashes across the check (`AndroidRuntime:E`
-      clean), both processes (`mobile.racemaster` and `mobile.racemaster:ble`) up on all three,
-      a screenshot confirmed the new bottom status line renders nothing when the count is 0 (no
-      layout break, no wasted space), and zingy-brook's own post-reinstall log showed real,
-      fast (41-67ms) successful connects to a live peer, confirming no regression. **Could not
-      observe the new watchdog logic's own trigger-and-act path fire live in this session**: the
-      fresh install/relaunch needed to confirm "no regressions" also cleared the specific wedged
-      subprocess state that prompted this work, and the wedge is inherently intermittent — it
-      didn't recur in the time available afterward. Deliberately did not add a debug-only
-      simulated-hang command to rehearse this on demand (the one other increment-4 field-test
-      approach the plan suggested): this codebase has no existing precedent for a
-      `BuildConfig.DEBUG`-gated test hook, and adding new permanent AIDL/production surface purely
-      to rehearse a mechanism whose two halves (the kill-and-rebind mechanics, confirmed live by
-      hand above; the pure streak-counting decision function, unit tested above) were each already
-      independently verified felt like more permanent complexity than the gap actually justified.
-      So: the automatic trigger path is verified by code review + the two tests above, not by
-      watching it fire unprompted against a real wedge. Worth confirming for real the next time a
-      Mule phone's connects start timing out in the field — the `ble-connection-log.txt` "watchdog"
-      tag (now `.warn`, always captured) will show whether it fired and recovered on its own.
+  auto-rebound a fresh subprocess on its own, and connects to the real peers started
+  succeeding again within seconds (4-6ms). This increment automates that exact manual fix.
+  **Found already built, from Increments 1-3, needing no new code**: `BleHardwareService`'s
+  `selfDestruct` (`Process.killProcess(Process.myPid())`, reached via a `oneway` call even
+  while otherwise wedged) was already fully implemented, not stubbed;
+  `BleSubprocessConnection`'s `onBindingDied`/`onServiceDisconnected` already detect the death,
+  fail every pending request, and rebind; `PeripheralSyncService.startAdvertisingRetryLoop`
+  already re-establishes the GATT server/advertiser on the next tick regardless of
+  `freshActivation`'s value, since a brand-new subprocess instance always starts with its own
+  `gattServer == null`, which `handleEnsureUp`'s existing branch already treats as "build it
+  fresh"; `MulePullClient.sharedAdvertisements`'s own `retryWhen` already re-subscribes
+  `scanEvents()` once the subprocess rebinds (its own doc comment already named this exact
+  case). So the only genuinely new wiring needed was the *detection signal* and the *decision
+  to act automatically*. **Critical gap found and fixed**: the watchdog's original design
+  (`lastScanResultAtMillis`/`lastPolledAtMillis` staleness) would **never** have caught this
+  specific wedge — zingy-brook's own scan stayed perfectly healthy the entire time its connect
+  path was stuck (that's literally why fresh `[connect] attempt` lines kept appearing against
+  new addresses, each queuing up and timing out behind the stuck semaphore). Added a second,
+  independent signal: `BluetoothStateRepository.connectWedgeStreak`, a strict consecutive-
+  failure counter (`nextConnectWedgeStreak` — 0 after any success, +1 after a failure; unit
+  tested in `ConnectWedgeStreakTest`, including that ordinary field-realistic flakiness like
+  mighty-bunting's own 76%-success-rate session never builds a streak past 1-2) fed from the
+  same `BluetoothStateRepository.recordConnectAttempt` call `MuleSyncEngine` already makes on
+  every connect, against any peer. `startBleWedgeWatchdogLoop` now ORs this (past
+  `CONNECT_WEDGE_STREAK_THRESHOLD = 8`, chosen as 80s+ of zero progress at
+  `CONNECT_TIMEOUT`'s 10s — confirmed in the field as already far past ordinary flakiness,
+  while still well under the original `BLE_WEDGE_THRESHOLD`'s 180s) with the original
+  scan-staleness check, and either condition now calls
+  `bleSubprocessConnection.selfDestructSubprocess()` directly and automatically — no dialog,
+  no operator confirmation, since it only ever affects the isolated subprocess — then resets
+  the streak and bumps a new `BluetoothStateRepository.bleAutoRecoveryCount` session counter.
+  Switched this watchdog's own log call from `.log` to `.warn` while here: it now triggers a
+  real action, not just a heuristic inference, so (per `BleConnectionLog.warn`'s own doc) it's
+  worth having on record regardless of whether Setup Options' logging toggle happens to be on
+  — this actually mattered: the toggle happened to already be on this session, which is the
+  only reason the live diagnosis above was possible from the log file at all. Removed
+  `BleWedgedWarningDialog`/`BleWedgedWarningViewModel` and
+  `BluetoothStateRepository.bleWedgedWarning`/`recordBleWedged`/`recordBleHealthy` entirely
+  (nothing left to confirm once recovery is automatic) and replaced them with
+  `BleAutoRecoveryStatusLine`, composed once in `MainActivity`'s own `Scaffold` `bottomBar` —
+  the same spot the dialog used to occupy — reading `bleAutoRecoveryCount` and rendering
+  nothing at all while it's 0. `./gradlew compileDebugKotlin testDebugUnitTest lint` clean
+  (503 tests); `assembleDebug` clean. **Field-tested on all three of this session's connected
+  phones**: fresh install/launch on each, zero crashes across the check (`AndroidRuntime:E`
+  clean), both processes (`mobile.racemaster` and `mobile.racemaster:ble`) up on all three,
+  a screenshot confirmed the new bottom status line renders nothing when the count is 0 (no
+  layout break, no wasted space), and zingy-brook's own post-reinstall log showed real,
+  fast (41-67ms) successful connects to a live peer, confirming no regression. **Could not
+  observe the new watchdog logic's own trigger-and-act path fire live in this session**: the
+  fresh install/relaunch needed to confirm "no regressions" also cleared the specific wedged
+  subprocess state that prompted this work, and the wedge is inherently intermittent — it
+  didn't recur in the time available afterward. Deliberately did not add a debug-only
+  simulated-hang command to rehearse this on demand (the one other increment-4 field-test
+  approach the plan suggested): this codebase has no existing precedent for a
+  `BuildConfig.DEBUG`-gated test hook, and adding new permanent AIDL/production surface purely
+  to rehearse a mechanism whose two halves (the kill-and-rebind mechanics, confirmed live by
+  hand above; the pure streak-counting decision function, unit tested above) were each already
+  independently verified felt like more permanent complexity than the gap actually justified.
+  So: the automatic trigger path is verified by code review + the two tests above, not by
+  watching it fire unprompted against a real wedge. Worth confirming for real the next time a
+  Mule phone's connects start timing out in the field — the `ble-connection-log.txt` "watchdog"
+  tag (now `.warn`, always captured) will show whether it fired and recovered on its own.
 - [x] **Increment 5 — cleanup/hardening (plan complete).** The final increment: resolve the open
-      risks flagged back when the plan was written, now that Increments 0-4 give real field data
-      to resolve them with instead of guesses.
-      - **Two foreground-service notification channels** — already resolved, as of Increment 3:
-        `PeripheralSyncService` keeps `mule_sync`/id 1; `BleHardwareService` has its own
-        `ble_hardware`/id 2, `IMPORTANCE_MIN`. Confirmed directly in code; nothing left to do.
-      - **`AdvertiseData` as a cross-process `Parcelable`** — never actually needed a decision:
-        it's been carried over AIDL unmodified since Increment 3 (`ensureGattServerAndAdvertisingUp`/
-        `updateAdvertisedIdentity`), through every field test in Increments 3-4, with zero
-        marshalling issues observed. Resolved by field evidence; no custom mirror DTO needed.
-      - **Binder transaction size vs. the chunk-payload cap** — genuinely unresolved, and turned
-        out to be two different risks hiding under one line item, not one:
-        - *Outbound* (`sendNotifyChunksPaced`/`writeChunksPaced`, `IBleHardwareCommands.aidl`):
-          real risk. These carry a whole transfer's `ChunkListDto` in one IPC call —
-          `MulePullClient.pull`'s own `RaceRepository.getHistorySinceLineNumber` is unbounded by
-          default, and a race with a lot of accumulated history reassembling from far behind
-          (a device rejoining after being offline a long time) can produce several thousand
-          `MuleGattProfile.MAX_SAFE_CHUNK_SIZE_BYTES` (509-byte) chunks — comfortably within reach
-          of Binder's informal ~1MB per-transaction ceiling. Fixed with batching, not a cap, since
-          this is a correctness-critical delivery path and truncating a race's own data is not an
-          acceptable failure mode: `BleSubprocessConnection.batchedForBinderSafety` (new,
-          `BleSubprocessConnection.kt`) splits a transfer's chunk list into sub-lists capped at
-          `BINDER_SAFE_BATCH_BYTES` (150,000 — several times under even the most pessimistic
-          commonly-cited real-world figure for Binder's actual limit, picked for margin rather
-          than against a documented constant, since there isn't one) before any IPC call goes
-          out, never splitting a single chunk itself. `sendNotifyChunksPaced`/`writeChunksPaced`
-          now loop over batches, issuing each only after the previous one completes (preserving
-          exactly the existing pacing/ordering a caller would see from one call), accumulating
-          `chunksSent` across the whole transfer and stopping on the first batch that fails or
-          stalls so a caller's existing `onNotifyChunksPacedResult`/`onWriteChunksPacedResult`-
-          shaped result still correctly reports the *true* total, not just the last batch's.
-          5 new unit tests in `BatchedForBinderSafetyTest` cover the empty-input case (still one
-          call, matching prior behavior), a transfer small enough to need no splitting, a
-          ~2000-chunk transfer that must split, a single chunk larger than the whole batch limit
-          never being torn apart, and ordering staying intact across a split.
-        - *Inbound* (`BleHardwareService.onExecuteWrite`'s prepared-write reassembly) — turned out
-          **not** to be the risk it first looked like. `PeripheralSyncService.MAX_PROGRESS_PAYLOAD_BYTES`
-          (was 2,000,000) looked like it bounded a single large relay, but checking what actually
-          calls into the `PROGRESS_CHARACTERISTIC_UUID` path showed every individual write (and
-          therefore every individual `onGattWriteRequest` relay of one) already arrives
-          pre-chunked at ≤509 bytes by the sender (the web app's own `js/mule-ble.js`) — this
-          constant only ever bounded how much accumulates in `pendingProgressBytes` across many
-          already-small IPC calls, never the size of any one of them. Still tightened to 500,000
-          (from 2,000,000) as a sane bound for what this data actually is — the existing comment
-          already noted "a real race's progress.json is expected to be at most a few tens of KB"
-          — rather than leaving a number sized for a risk that doesn't apply to this path.
-          The one genuinely unbounded spot found: nothing capped how much a client could queue
-          via native prepared/long writes *before* calling `executeWrite`, and `onExecuteWrite`'s
-          reassembled result does cross as one `byte[]` IPC parameter — the same shape of risk,
-          just not yet exercised by anything in this app's real traffic (the only characteristic
-          observed using a prepared write at all is ACK, whose real payloads stay around
-          "~244 bytes", per `PendingWrite`'s own doc). Added `MAX_PREPARED_WRITE_QUEUE_BYTES`
-          (256,000) in `BleHardwareService`: a queue that would exceed it on the next prepared
-          write gets dropped entirely (not just capped) and the connection's address is marked in
-          a new `preparedWriteOverflowed` set; `onExecuteWrite` checks that set first and fails
-          the whole transaction outright (`GATT_FAILURE`, no relay at all) rather than reassembling
-          a truncated, silently-corrupt result from whatever was queued since the drop. This is
-          defensive hardening against a misbehaving/malicious client, not a fix for anything real
-          traffic has hit.
-      - **Watchdog threshold margin** — reconfirmed against this session's own real field data
-        rather than re-guessed. `BLE_WEDGE_THRESHOLD` (180s): IPC-relay latency for scan results is
-        nowhere close to this — this session's own `adb logcat` pulls showed raw scan results
-        arriving many times per second even in a crowded-RF environment, and connects in the
-        healthy case resolved in single-digit milliseconds to low seconds; 180s keeps the same
-        "ample margin" the plan originally suspected. `CONNECT_WEDGE_STREAK_THRESHOLD = 8` at the
-        30s check interval (added in Increment 4): the live incident's own connect-attempt cadence
-        while wedged was roughly one attempt every 10-12s (10s `CONNECT_TIMEOUT` plus a short
-        retry gap), so accumulating 8 consecutive failures takes roughly 90-100s, plus up to 30s
-        until the next watchdog tick notices — worst case a little over two minutes to detect and
-        auto-recover. Against a wedge that otherwise lasts indefinitely (17+ minutes observed, with
-        no reason it would ever self-clear), a couple of minutes of detection latency is an
-        acceptable trade for a threshold that `ConnectWedgeStreakTest`'s own
-        `ordinaryFlakinessNeverAccumulatesAStreak` test confirms real RF-driven flakiness (76%
-        success rate against constant churn, in the same session) never comes close to
-        triggering. No change made — confirmed sufficient rather than tightened further.
-      `./gradlew compileDebugKotlin testDebugUnitTest lint` clean; `assembleDebug` clean.
-      **Field-tested on all three of this session's connected phones** (mighty-bunting,
-      humble-ibis, zingy-brook): fresh install + launch on each, zero crashes, both processes
-      (`mobile.racemaster`/`mobile.racemaster:ble`) up on all three, and real traffic (Count Mode
-      peer-sync exchanges, Mule connects, GATT-server inbound connections) continued working
-      correctly post-change on every phone — confirming no regression to the common, single-batch
-      case every real transfer in this session's test environment actually exercised. **Honest
-      gap**: did not observe an actual multi-batch transfer (one exceeding `BINDER_SAFE_BATCH_BYTES`)
-      complete live — this session's race data never grew large enough to need one, and
-      deliberately did not synthesize an artificially large race on these phones' real,
-      non-disposable local data just to force one. The batching logic itself is covered thoroughly
-      at the unit level (5 tests, including the exact multi-thousand-chunk shape a real
-      far-behind pull would produce) and the per-batch IPC mechanism it's built from
-      (`sendNotifyChunksPaced`/`writeChunksPaced`'s own pacing) is the same one already field-proven
-      across Increments 2-4 — but the specific "does a real multi-megabyte transfer actually
-      complete correctly across several IPC calls" claim is verified by code + unit tests, not by
-      watching one happen. Worth confirming for real the first time a Mule rejoins a race with a
-      genuinely large backlog.
+  risks flagged back when the plan was written, now that Increments 0-4 give real field data
+  to resolve them with instead of guesses.
+  - **Two foreground-service notification channels** — already resolved, as of Increment 3:
+  `PeripheralSyncService` keeps `mule_sync`/id 1; `BleHardwareService` has its own
+  `ble_hardware`/id 2, `IMPORTANCE_MIN`. Confirmed directly in code; nothing left to do.
+  - **`AdvertiseData` as a cross-process `Parcelable`** — never actually needed a decision:
+  it's been carried over AIDL unmodified since Increment 3 (`ensureGattServerAndAdvertisingUp`/
+  `updateAdvertisedIdentity`), through every field test in Increments 3-4, with zero
+  marshalling issues observed. Resolved by field evidence; no custom mirror DTO needed.
+  - **Binder transaction size vs. the chunk-payload cap** — genuinely unresolved, and turned
+  out to be two different risks hiding under one line item, not one:
+  - *Outbound* (`sendNotifyChunksPaced`/`writeChunksPaced`, `IBleHardwareCommands.aidl`):
+  real risk. These carry a whole transfer's `ChunkListDto` in one IPC call —
+  `MulePullClient.pull`'s own `RaceRepository.getHistorySinceLineNumber` is unbounded by
+  default, and a race with a lot of accumulated history reassembling from far behind
+  (a device rejoining after being offline a long time) can produce several thousand
+  `MuleGattProfile.MAX_SAFE_CHUNK_SIZE_BYTES` (509-byte) chunks — comfortably within reach
+  of Binder's informal ~1MB per-transaction ceiling. Fixed with batching, not a cap, since
+  this is a correctness-critical delivery path and truncating a race's own data is not an
+  acceptable failure mode: `BleSubprocessConnection.batchedForBinderSafety` (new,
+  `BleSubprocessConnection.kt`) splits a transfer's chunk list into sub-lists capped at
+  `BINDER_SAFE_BATCH_BYTES` (150,000 — several times under even the most pessimistic
+  commonly-cited real-world figure for Binder's actual limit, picked for margin rather
+  than against a documented constant, since there isn't one) before any IPC call goes
+  out, never splitting a single chunk itself. `sendNotifyChunksPaced`/`writeChunksPaced`
+  now loop over batches, issuing each only after the previous one completes (preserving
+  exactly the existing pacing/ordering a caller would see from one call), accumulating
+  `chunksSent` across the whole transfer and stopping on the first batch that fails or
+  stalls so a caller's existing `onNotifyChunksPacedResult`/`onWriteChunksPacedResult`-
+  shaped result still correctly reports the *true* total, not just the last batch's.
+  5 new unit tests in `BatchedForBinderSafetyTest` cover the empty-input case (still one
+  call, matching prior behavior), a transfer small enough to need no splitting, a
+  ~2000-chunk transfer that must split, a single chunk larger than the whole batch limit
+  never being torn apart, and ordering staying intact across a split.
+  - *Inbound* (`BleHardwareService.onExecuteWrite`'s prepared-write reassembly) — turned out
+  **not** to be the risk it first looked like. `PeripheralSyncService.MAX_PROGRESS_PAYLOAD_BYTES`
+  (was 2,000,000) looked like it bounded a single large relay, but checking what actually
+  calls into the `PROGRESS_CHARACTERISTIC_UUID` path showed every individual write (and
+  therefore every individual `onGattWriteRequest` relay of one) already arrives
+  pre-chunked at ≤509 bytes by the sender (the web app's own `js/mule-ble.js`) — this
+  constant only ever bounded how much accumulates in `pendingProgressBytes` across many
+  already-small IPC calls, never the size of any one of them. Still tightened to 500,000
+  (from 2,000,000) as a sane bound for what this data actually is — the existing comment
+  already noted "a real race's progress.json is expected to be at most a few tens of KB"
+  — rather than leaving a number sized for a risk that doesn't apply to this path.
+  The one genuinely unbounded spot found: nothing capped how much a client could queue
+  via native prepared/long writes *before* calling `executeWrite`, and `onExecuteWrite`'s
+  reassembled result does cross as one `byte[]` IPC parameter — the same shape of risk,
+  just not yet exercised by anything in this app's real traffic (the only characteristic
+  observed using a prepared write at all is ACK, whose real payloads stay around
+  "~244 bytes", per `PendingWrite`'s own doc). Added `MAX_PREPARED_WRITE_QUEUE_BYTES`
+  (256,000) in `BleHardwareService`: a queue that would exceed it on the next prepared
+  write gets dropped entirely (not just capped) and the connection's address is marked in
+  a new `preparedWriteOverflowed` set; `onExecuteWrite` checks that set first and fails
+  the whole transaction outright (`GATT_FAILURE`, no relay at all) rather than reassembling
+  a truncated, silently-corrupt result from whatever was queued since the drop. This is
+  defensive hardening against a misbehaving/malicious client, not a fix for anything real
+  traffic has hit.
+  - **Watchdog threshold margin** — reconfirmed against this session's own real field data
+  rather than re-guessed. `BLE_WEDGE_THRESHOLD` (180s): IPC-relay latency for scan results is
+  nowhere close to this — this session's own `adb logcat` pulls showed raw scan results
+  arriving many times per second even in a crowded-RF environment, and connects in the
+  healthy case resolved in single-digit milliseconds to low seconds; 180s keeps the same
+  "ample margin" the plan originally suspected. `CONNECT_WEDGE_STREAK_THRESHOLD = 8` at the
+  30s check interval (added in Increment 4): the live incident's own connect-attempt cadence
+  while wedged was roughly one attempt every 10-12s (10s `CONNECT_TIMEOUT` plus a short
+  retry gap), so accumulating 8 consecutive failures takes roughly 90-100s, plus up to 30s
+  until the next watchdog tick notices — worst case a little over two minutes to detect and
+  auto-recover. Against a wedge that otherwise lasts indefinitely (17+ minutes observed, with
+  no reason it would ever self-clear), a couple of minutes of detection latency is an
+  acceptable trade for a threshold that `ConnectWedgeStreakTest`'s own
+  `ordinaryFlakinessNeverAccumulatesAStreak` test confirms real RF-driven flakiness (76%
+  success rate against constant churn, in the same session) never comes close to
+  triggering. No change made — confirmed sufficient rather than tightened further.
+  `./gradlew compileDebugKotlin testDebugUnitTest lint` clean; `assembleDebug` clean.
+  **Field-tested on all three of this session's connected phones** (mighty-bunting,
+  humble-ibis, zingy-brook): fresh install + launch on each, zero crashes, both processes
+  (`mobile.racemaster`/`mobile.racemaster:ble`) up on all three, and real traffic (Count Mode
+  peer-sync exchanges, Mule connects, GATT-server inbound connections) continued working
+  correctly post-change on every phone — confirming no regression to the common, single-batch
+  case every real transfer in this session's test environment actually exercised. **Honest
+  gap**: did not observe an actual multi-batch transfer (one exceeding `BINDER_SAFE_BATCH_BYTES`)
+  complete live — this session's race data never grew large enough to need one, and
+  deliberately did not synthesize an artificially large race on these phones' real,
+  non-disposable local data just to force one. The batching logic itself is covered thoroughly
+  at the unit level (5 tests, including the exact multi-thousand-chunk shape a real
+  far-behind pull would produce) and the per-batch IPC mechanism it's built from
+  (`sendNotifyChunksPaced`/`writeChunksPaced`'s own pacing) is the same one already field-proven
+  across Increments 2-4 — but the specific "does a real multi-megabyte transfer actually
+  complete correctly across several IPC calls" claim is verified by code + unit tests, not by
+  watching one happen. Worth confirming for real the first time a Mule rejoins a race with a
+  genuinely large backlog.
 
       **Plan closed out.** All six increments (0 — plumbing; 1 — central scan; 2 — central
       connect/read/write; 3 — peripheral GATT server + advertiser; 4 — automatic self-destruct +
@@ -1547,3 +1360,209 @@ confirming. `DxCp27Client`/Beacon Programmer stays untouched (confirmed already-
       Nothing in any of the six increments has been committed; all of it remains uncommitted
       working-tree changes on `beacon-tracking`, per this session's standing instruction not to
       commit without being asked.
+
+## Mule mode tweaks
+
+To facilitate phone to browser connection over (dongle provided) WiFi, implement a small server
+on the phone that the web-app can connect to. Do this in preference to a bluetooth connection
+from the browser (as that is not universally available). This is two-way, so the web-app can
+send data to the phone via its server and the other modes in the phone can pick it up from there.
+
+In fact, make this local server always the way other modes send/receive data, and when the phone
+is online it just relays to/from the remote server from/to the local one. The web-app
+bluetooth stuff can then be dropped.
+
+An auto way to detect the phone when it connects to the dongle Wifi would be nice,
+if not it can show its address and that be entered into the web-app manually.
+
+For more detail see the "Phone access via laptop dongle" in my Claude conversation web history.
+This is a public link to that conversation: https://claude.ai/share/9ead4b0f-51fd-4868-a001-eeb45b49c042
+
+- [x] Mule Mode's own "Web app last seen"/"Web app last pushed to" lines (WebAppStatusLines in
+  MuleModeScreen.kt) used to be a pure BLE-only signal — PeripheralSyncService's GATT handlers
+  were the only writers of BluetoothStateRepository.lastWebAppSeenAtMillis/
+  lastWebAppPushedAtMillis, so a phone the web app only ever reached over the WiFi bridge
+  looked permanently "never seen" even while actively serving it every poll tick. Added
+  WifiWebAppStatusRepository, a dependency-free leaf LocalHttpServer's own routes now bump
+  (every bearer-gated route counts as "seen"; the two `/ack` routes additionally count as
+  "pushed to"), and MuleModeViewModel now takes the max of both transports' timestamps.
+- [x] Mode Picker now shows "Mule visible: <name>" whenever a nearby phone is advertising with
+  Mule syncing on (MULE_MODE_MARKER_SERVICE_UUID), regardless of whether this phone's own
+  Mule syncing is on — a cheap scan-only signal (MuleRepository.scanForMules, no GATT
+  connect), unlike MuleSyncEngine.discoveredDevices which only populates once a real pull has
+  happened. Lets an operator confirm a Mule is in range before relying on it for offline
+  race-list/data sync.
+
+## Network issue question
+
+In the context of a weak mobile signal where connections can drop out, how is a re-send handled?
+If a message is long the probability of a drop-out is much higher than for a short message.
+Should we mitigate for this by breaking up long messages into shorter ones that can be
+re-constructed at the destination as pieces arrive? Or is this auto by the TCP/IP protocol?
+
+- [x] chunking and deltas implemented to minimise message length on both the web-app and the
+  mobile app
+
+# ToDo
+
+## More Tweaks
+
+- [ ] resolve the linting issues
+- [ ] provide a means for the phone to emulate a beacon advert, add as an option from the
+      beacons hub, use a power suffix of +00 to indicate its an emulation, need a way to turn
+      it on and off through the UI
+- [ ] if an operator chooses to turn the screen off, the underlying services/modes must continue
+
+## Factor out all the BLe stuff so there is a single source of truth
+
+- [ ] Mule mode uses BLE to transport data when there is no mobile signal or no wifi,
+      Other modes use BLE to detect nearby peers and to update the mule,
+      Document how all this hangs together so a niaive code reader can work out what is going on
+- [ ] when not in beacon timing mode only 1 phone is allowed to be active in bibs mode at the
+      start or finish and only 1 in time mode
+- [ ] any phone starting in any mode must first determine it has no nearby peers before beginning
+      to perform its function, any phone starting in any mode with a nearby peer must either
+      do the pairing rig-ma-role or abandon the mode start and tell the user why
+
+## Count mode
+
+
+## Start line
+
+- [ ] implement the 2 nearby peer sync system
+- [ ] when using beacon timing there is no time mode phone at the start nor the finish, all timing
+      comes from the bibs mode phones, the web-app also need to be aware of this
+- [ ] mobile app needs to be able to record the mass start time as well as individual start times
+      (bibs mode at a start location)
+- [ ] at the start location the mass start time is a manual action
+- [ ] at the start location an individual start time is also a manual action
+- [ ] this is the same as the current bibs mode at the start location with the addition that it
+      knows the runners beacon number, the operator needs feedback that the beacon is visible
+      for the runner being started individually, it not being visible could mean the runner is 
+      not wearing the beacon and if so should not be allowed to start
+- [ ] when bibs mode is at the start location the operator needs to be able to 'prepare' a
+      bib for starting by entering it's number, but it must not be committed until the operator
+      confirms it, this is so the actual start time can be recorded with sub-second accuracy
+- [ ] also, the operator needs to be able to 'prepare' for the mass start - by selecting the
+      'seniors' event - but it must not be committed until the operator confirms it, for the
+      same reason as above
+- [ ] the confirm action should be available by volume up/down, et al, like time mode
+- [ ] this behaviour change needs to be gated against the option in the web-app Setup Race
+      - using beacon timing - that is in progress.json as timingMethod = beacons
+
+## At a CP
+
+- [ ] implement the 2 nearby peer sync system
+- [ ] bibs retired at CPn should not be expected to be seen at CPn+ or the finish, but should
+      be expected at the close station, this is irrespective of the timing method
+- [ ] a beacon that has not been counted should not be expected to be seen on-course anywhere
+      (including the finish), this only applies when the timing method is beacons, so the mobile
+      app needs to know the race timing method being used - that is now a field in progress.json 
+      put there by the web app, beacons not counted can be determined from the progress.json file
+
+## Finish line
+
+- [ ] mobile app detects, records and times beacons crossing the finish line
+      (bibs mode at the finish location)
+- [ ] timing is critical so two co-ordinated phones are required, one either side of the finish line
+- [ ] finish time needs to be set when the strongest signal is seen (on either phone)
+- [ ] runners will mill about in-range after finishing so a means of knowing they have finished
+      is required - how? the finish line will typically be 2-3 metres wide, the finish funnel
+      typically 4-5 metres long, with a phone either side of the finish line the runner will pass
+      within 1.5 metres of a phone, much nearer than the end of the finish funnel, this
+      should create a characteristic and detectable power curve (rising towards finish, falling
+      towards end of funnel), but false local peaks need to be allowed for
+- [ ] there is some benefit to have 2 time mode phones at the finish even when not using beacon
+      timing, they both attempt to record every finish line crossing but can fill-in gaps should
+      one phone die and be re-started, they can be consolidated by comparing times, if one has a 
+      big gap in time that is filled by the other it can be assumed that the phone died and was 
+      re-started in that gap, this can compensate for unreliable phones as its unlikely both would
+      fail at the same time, they should be able to fill each others gaps and re-sync the split 
+      number using the peer-to-peer comms system developed for count mode
+- [ ] it would be good if 2 bibs mode phones in a non-beacon race could also pair and co-ordinate
+      at the finish line if this can be done reliably (ie. without introducing phantom crossings 
+      due to timing ambiguity), otherwise only 1 active bib mode should be allowed at the finish
+      when not using beacon timing
+
+## Sweep mode
+
+- [ ] whenever seen, beacon number 000 is a sweep, a sweep is a runner that follows on behind the
+      pack for the purposes of ensuring nobody goes off-course, they do not count as competitors,
+      they are a safety feature, so count mode should ignore them, other modes should record them
+      but not give them a split number, their nominal bib number is always 000
+      — **count mode's own half done**: `CountModeViewModel` ignores beacon 000 outright. The
+      "other modes should record but not split-number it" half is still open — unrelated to the
+      Count/Close mode rework, a separate item.
+- [ ] add a sweep mode to the app, this mode will be used by the sweep as they sweep the course,
+      the objective is to detect dropped beacons on the course, so it should give an alarm
+      whenever a new beacon is detected at any range and log it and the time it was detected,
+      the alarm should be persistent until the user acknowledges it,
+      it should also provide an estimate of its range that is live while the beacon is visible
+- [ ] sweep mode must be able to retire runners
+- [ ] sweep mode should be usable outside a race context (to find lost beacons after the event),
+      so also accessible via the beacons hub
+
+## Close mode
+
+- [ ] add text someplace that the web-app should be connected over wifi to the close mode phone,
+      if not give a warning that runner split times will not be printed until it is,
+- [ ] the close mode report needs to go to the web-app in real time as each beacon is closed
+      and send enough information for the web-app to be able to collate all the info it needs
+      to print the runners splits (see web-app for details)
+
+## Some issues with the Trigs race
+
+- [ ] some CP's are visited twice (railway bridge and road crossing there)
+- [ ] some CP's are unmanned (railway bridge)
+- [ ] need to mimic SI's ability to have a time allowance between CP's (that road crossing)
+      (that's a web-app issue - see ToDo.md there)
+
+## Samsung XCover 4 setup
+
+Need a script/checklist of everything that can be turned off to 'lock-down' the phone to be as
+specific as possible to just running this app. In particular to minimise network and BLE traffic
+and minimise battery drain from 'irrelevant' services. Turn off NFC and beaming.
+
+## Do a range calibration test (when got new beacons)
+
+- [ ] indoors, cluttered
+- [ ] outdoors, open space
+- [ ] use results to work out a better range estimation algorithm
+- [ ] do tests an XCover 4 and 7
+- [ ] do tests while wearing the beacon on a wrist and with intervening bodies
+
+## Update help
+
+- [ ] The Claude.AI generated help is confusing, re-do it manually.
+
+## Location Maps
+
+Modify all modes to relay their physical location, via GPS, back to the server/racemaster app.
+Modify the racemaster web-app to show mobile locations on a map tagging the location with the
+location code reported by the phone. The best place for the map is another tab on the Mobile
+Files page. Ideally an OS map if available for free, else the best OpenStreetMap variant.
+
+## Beacon options
+
+Buy bare DX-CP27 beacons, plus 25mm wide hook-and-loop velcro cable strap and use a clear 
+heat-shrink tube (30mm flat) over the strap and beacon. Rinse in a bucket of soapy water 
+after use and air dry.
+
+Velcro straps can be bought in 10m rolls by 25mm wide with 50 buckles for ~£14 from Amazon.
+Each beacon would need ~300mm (to allow for folding both ends around the buckle), so ~40p per band.
+
+Heat-shrink clear 30mm tubing can be bought in 5m rolls for ~£9 from Amazon, ~60mm per beacon
+so ~12p per band. 30mm tubing is too small, trying 40mm...
+
+No cost advantage over the Feasycom beacons on order (£3.50 each).
+
+The Feasycom beacons (FSC-BP107D) have a re-chargeable battery and cannot be turned off.
+That is a logistical nightmare. So drop that option. (They are also expensive even in a quantity
+of 200, I was quoted $1140, inc carriage, from the manufacturer - that's ~£4.40 each.)
+
+The DX-CP35 is similar to the DX-CP27 but has a replaceable battery, but they cannot be turned
+off, so would need frequent battery changes. So drop that option too.
+
+Option of choice as of 7/12/26 is bare DX-CP27 with a DIY bracelet. Bare DX-CP27 are available
+on Amazon for £2.25 each. The advantage of the DX-CP27 is the on/off switch which allows us to
+only power them up for a race then down again. That should extend their life to 3+ years.
