@@ -1,12 +1,5 @@
 package mobile.racemaster.mule
 
-
-
-
-
-
-
-
 /**
  * Decides when a pending "the advertised identity changed" signal should actually turn into one
  * real advertising restart — the general mechanism TODO.md's own peer-sync protocol proposal asks

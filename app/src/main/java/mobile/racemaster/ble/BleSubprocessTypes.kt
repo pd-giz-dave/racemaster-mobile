@@ -38,7 +38,16 @@ data class GattWriteRequestEvent(
 
 /** One raw GATT read request relayed from [BleHardwareService]'s own GATT server — see
  *  [BleSubprocessConnection.gattReadRequestEvents]'s own doc. */
-data class GattReadRequestEvent(val address: String, val attRequestId: Int, val characteristicUuid: ParcelUuid, val offset: Int)
+data class GattReadRequestEvent(
+    val address: String,
+    val attRequestId: Int,
+    val characteristicUuid: ParcelUuid,
+    val offset: Int,
+    /** When the main process received the request over AIDL, so the handler can report how long it
+     *  sat queued behind the collector before being answered (see PeripheralSyncService's DeviceInfo
+     *  read log line). */
+    val receivedAtMillis: Long = System.currentTimeMillis(),
+)
 
 /** A central's connect/disconnect against [BleHardwareService]'s own GATT server — see
  *  [BleSubprocessConnection.connectionStateChangeEvents]'s own doc. */
@@ -63,6 +72,11 @@ sealed interface AdvertisingEvent {
     /** [reason] is [BleSubprocessConnection.ADVERTISE_FAILED_DATA_TOO_LARGE_REASON] for that one
      *  specific, retryable failure, or a free-text "status=$code"/timeout description otherwise. */
     data class Failure(val requestId: Long, val reason: String) : AdvertisingEvent
+
+    /** A line of BleHardwareService's own advertiser bookkeeping — why a real (re)start happened,
+     *  or the stack stopping/pausing/resuming the set — relayed because that process has no
+     *  BleConnectionLog. See PeripheralSyncService.observeAdvertisingEvents. */
+    data class Diagnostic(val message: String) : AdvertisingEvent
 
     /** addService() either failed or never confirmed via onServiceAdded within
      *  BleHardwareService's own BleHardwareTuning.SERVICE_ADD_TIMEOUT — non-fatal (advertising proceeds anyway, see

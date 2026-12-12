@@ -24,6 +24,33 @@ private val COUNT_OUTSTANDING_NOTE_REGEX = Regex("""outstanding=(\d+)""")
 fun parseBeaconCount(note: String?): Int? =
     note?.let { BEACON_COUNT_NOTE_REGEX.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
 
+/** Count Mode's rows from the most recent NEW_RACE onward (the NEW_RACE itself included), or
+ *  [raw] unchanged when there is none. NEW_RACE is "discard whatever you already hold for this
+ *  race+device identity" (see [HistoryAction.NEW_RACE]'s own doc), so a beacon sighting written
+ *  before it must never count as seen again. Without this the segment fold only splits at
+ *  LOCATION/RESET, and Count isn't location-aware, so every earlier visit stayed merged into the
+ *  current one — a phone kept beacons 2–5 "seen" from a race superseded days earlier while the
+ *  web app (which does stop at NEW_RACE) showed none counted. */
+fun countRowsSinceLastNewRace(raw: List<HistoryLineEntity>): List<HistoryLineEntity> {
+    val boundary = raw.filter { it.action == HistoryAction.NEW_RACE }.maxOfOrNull { it.lineNumber } ?: return raw
+    return raw.filter { it.lineNumber >= boundary }
+}
+
+/** Wall-clock time of this device's most recent NEW_RACE row, 0 when there is none — the cutoff
+ *  [peerRowsSince] applies. Peer rows carry no segment markers of their own (the wire only sends
+ *  seen/ejected/un-ejected rows), so wall-clock time is the one boundary a peer's rows and this
+ *  device's NEW_RACE share. Deliberately NOT moved by RESET: a RESET closes one visit and an
+ *  earlier, unreset visit stays current, so a RESET timestamp would hide peer rows that still
+ *  belong to the live segment. */
+fun countSegmentStartMillis(raw: List<HistoryLineEntity>): Long =
+    raw.filter { it.action == HistoryAction.NEW_RACE }.maxOfOrNull { it.timestampMillis } ?: 0L
+
+/** [rows] stamped at or after [sinceMillis]. Peer rows are kept for the life of the race group
+ *  (a new race reusing a label shares its group key), so the ones from before this device's own
+ *  last NEW_RACE are stale and must not feed the seen/ejected merge. */
+fun peerRowsSince(rows: List<PeerSeenRecordEntity>, sinceMillis: Long): List<PeerSeenRecordEntity> =
+    if (sinceMillis <= 0L) rows else rows.filter { it.timestampMillis >= sinceMillis }
+
 /** Parses a COUNT_COMPLETE row's own "of=<m>" expected total. Null for any row whose note
  *  doesn't match. */
 fun parseCountCompleteTotal(note: String?): Int? =

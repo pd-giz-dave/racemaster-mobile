@@ -1217,6 +1217,7 @@ class MuleSyncEngine(
                         "kick=$confirmationKicked heldLink=${held?.let { "${(visitNow - it.atMillis) / 1000}s old" } ?: "no"}",
                 )
                 var dialed = visitAdvertisement
+                var pulledHere = false
                 val periodicResult = runCatching {
                     muleRepository.readDeviceInfo(
                         visitAdvertisement, device.deviceId, device.raceLabel,
@@ -1260,6 +1261,7 @@ class MuleSyncEngine(
                 deliverAnnouncedRacesIfAny(dialed, peerLabel, freshInfo.annKey)
                 val hasNewData = freshInfo.lastLineNumber - effectiveSince > 0
                 Log.d(TAG, "pull decision: key=$key deviceId=${freshInfo.deviceId} lastLineNumber=${freshInfo.lastLineNumber} since=$effectiveSince raceLikelyReset=$raceLikelyReset hasNewData=$hasNewData")
+                bleConnectionLog.log("visit", "$peerLabel: pull decision since=$effectiveSince last=${freshInfo.lastLineNumber} hasNewData=$hasNewData relayCount=${freshInfo.relayCount}")
                 if (hasNewData) {
                     val result = runCatching {
                         pullInPages(
@@ -1279,8 +1281,12 @@ class MuleSyncEngine(
                         }
                     }.recordingAttempt(peerLabel)
                     showPeerTransfer(TransferKind.VISIT)
-                    result.getOrNull()?.let { if (it > 0) { pulledRecordsCounter.addAndGet(it); pushKick.trySend(Unit) } }
-                    result.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
+                    result.getOrNull()?.let { if (it > 0) { pulledRecordsCounter.addAndGet(it); pushKick.trySend(Unit); pulledHere = true } }
+                    bluetoothStateRepository.recordTransferOutcome(result.isSuccess)
+                    result.onFailure {
+                        tickFailure = "Auto-pull failed: ${it.message}"
+                        bleConnectionLog.log("visit", "$peerLabel: pull failed since=$effectiveSince last=${freshInfo.lastLineNumber}: ${it.javaClass.simpleName}: ${it.message}")
+                    }
                     result.onSuccess {
                         // Reflects the drop in outstanding lines immediately rather than waiting for
                         // the next periodic refresh, up to AUTO_SYNC_INTERVAL later.
@@ -1378,15 +1384,45 @@ class MuleSyncEngine(
                     }.recordingAttempt(peerLabel)
                     showPeerTransfer(TransferKind.VISIT)
                     relayResult.getOrNull()?.let { if (it > 0) { pulledRecordsCounter.addAndGet(it); pushKick.trySend(Unit) } }
-                    relayResult.onFailure { tickFailure = "Auto-pull failed: ${it.message}" }
+                    bluetoothStateRepository.recordTransferOutcome(relayResult.isSuccess)
+                    relayResult.onFailure {
+                        tickFailure = "Auto-pull failed: ${it.message}"
+                        bleConnectionLog.log("visit", "$peerLabel: relay pull of ${entry.originDeviceName} failed: ${it.javaClass.simpleName}: ${it.message}")
+                    }
                     relayResult.onSuccess {
                         val newSince = muleRepository.lastPulledLineNumber(entry.originDeviceId, entry.originRaceLabel)
                         val newOutstanding = (entry.lastLineNumber - newSince).coerceAtLeast(0).toInt()
                         relayRows[relayKey] = relayRows.getValue(relayKey).copy(unsyncedCount = newOutstanding)
                     }
                 }
+                // Just pulled something from this peer: if a sink is about to confirm it, wait for that here, on the
+                // open link, and hand the confirmation back now (see MuleTuning.SINK_CONFIRMATION_WAIT).
+                var confirmedInVisit = false
+                if (pulledHere && muleRepository.sinkLikelyToConfirm()) {
+                    val waitStarted = System.currentTimeMillis()
+                    val deadline = waitStarted + MuleTuning.SINK_CONFIRMATION_WAIT.inWholeMilliseconds
+                    while (System.currentTimeMillis() < deadline && !muleRepository.hasSinkConfirmationToRelay(freshInfo.deviceId, freshInfo.raceLabel)) {
+                        delay(200.milliseconds)
+                    }
+                    if (muleRepository.hasSinkConfirmationToRelay(freshInfo.deviceId, freshInfo.raceLabel)) {
+                        showPeerTransfer(TransferKind.CONFIRM)
+                        confirmedInVisit = runCatching {
+                            muleRepository.readDeviceInfo(
+                                dialed, freshInfo.deviceId, freshInfo.raceLabel,
+                                onAckFailure = { reason -> tickFailure = "Confirmation relay to $peerLabel failed: $reason" },
+                                onDialed = { dialed = it },
+                                reuseWindow = MuleTuning.CONFIRMATION_LINK_WINDOW,
+                            )
+                        }.recordingAttempt(peerLabel).isSuccess
+                        showPeerTransfer(TransferKind.VISIT)
+                    }
+                    bleConnectionLog.log(
+                        "visit",
+                        "$peerLabel: waited ${(System.currentTimeMillis() - waitStarted) / 1000.0}s for a sink, confirmation ${if (confirmedInVisit) "delivered in this visit" else "not yet owed"}",
+                    )
+                }
                 val link = HeldLink(dialed, System.currentTimeMillis())
-                if (reason == ConnectReason.CONFIRMATION_DUE && confirmationKicked) {
+                if (confirmedInVisit || (reason == ConnectReason.CONFIRMATION_DUE && confirmationKicked)) {
                     // The confirmation has gone over this link: nothing left to hold it for.
                     releaseLink(link, "confirmation delivered")
                 } else {

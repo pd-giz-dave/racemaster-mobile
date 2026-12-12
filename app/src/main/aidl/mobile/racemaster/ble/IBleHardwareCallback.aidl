@@ -47,6 +47,9 @@ oneway interface IBleHardwareCallback {
     void onNotifyChunksPacedResult(long requestId, int chunksSent, boolean stalled);
     void onAdvertisingSuccess(long requestId);
     void onAdvertisingFailure(long requestId, String reason);
+    // Why the advertiser did something that changes the on-air address (a real start/restart, the
+    // stack stopping or pausing a set), for the main process's BleConnectionLog. Free text.
+    void onAdvertisingDiagnostic(String message);
     void onServiceAddFailedOrTimedOut(long requestId, int status);
 
     // --- Lifecycle ---

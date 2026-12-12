@@ -98,6 +98,9 @@ internal fun reassembleProgressChunks(chunks: List<ByteArray>): ByteArray =
  * genuinely unreachable peer), which is why the quiet scan is part of the condition: on its own, a
  * quiet scan in an empty room is normal. Pure so it's directly testable.
  */
+internal fun shouldSelfDestructForTransferFailures(transferStreak: Int): Boolean =
+    transferStreak >= MuleTuning.TRANSFER_WEDGE_STREAK_THRESHOLD
+
 internal fun shouldSelfDestructForConnectFailures(connectStreak: Int, scanSilentMillis: Long): Boolean =
     connectStreak >= MuleTuning.CONNECT_WEDGE_STREAK_THRESHOLD ||
         (connectStreak >= MuleTuning.SCAN_SILENT_CONNECT_STREAK_THRESHOLD && scanSilentMillis >= MuleTuning.SCAN_SILENT_MILLIS)

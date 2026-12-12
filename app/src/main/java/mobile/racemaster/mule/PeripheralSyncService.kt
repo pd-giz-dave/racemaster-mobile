@@ -687,7 +687,7 @@ class PeripheralSyncService : Service() {
      *  reaches the `:ble` subprocess even while it's otherwise wedged, and
      *  [mobile.racemaster.ble.BleSubprocessConnection.handleSubprocessDeath]'s own doc for
      *  the rebind that follows — no operator confirmation needed, since this only ever affects
-     *  the isolated subprocess, never the rest of the app. Two independent trigger conditions,
+     *  the isolated subprocess, never the rest of the app. Three independent trigger conditions,
      *  either sufficient alone:
      *  1. The original check: both [BluetoothStateRepository.lastScanResultAtMillis] and
      *     [BluetoothStateRepository.lastPolledAtMillis] quiet for [MuleTuning.BLE_WEDGE_THRESHOLD] — kept
@@ -703,6 +703,10 @@ class PeripheralSyncService : Service() {
      *     Manually confirmed in the field that killing just the `:ble` subprocess clears it
      *     (connects resumed succeeding within seconds of the subprocess rebinding) — this is that
      *     same recovery, automated.
+     *  3. [BluetoothStateRepository.transferWedgeStreak] past [MuleTuning.TRANSFER_WEDGE_STREAK_THRESHOLD] — added after the
+     *     2026-12-11 soak, where every visit's DeviceInfo read succeeded and its CONTROL write then failed for hours:
+     *     the connect streak kept resetting on the successful reads, so neither condition above ever fired and nothing
+     *     reached the web app.
      *
      *  Gated on the same `shouldBeActive` policy [startAdvertisingRetryLoop] itself computes
      *  (radio enabled, in-app Bluetooth not turned off) so a device that's deliberately gone
@@ -725,22 +729,34 @@ class PeripheralSyncService : Service() {
                 val connectStreak = container.bluetoothStateRepository.connectWedgeStreak.value
                 val scanSilentMillis = now - lastScanResultAtMillis
                 val connectWedged = shouldSelfDestructForConnectFailures(connectStreak, scanSilentMillis)
-                if (!scanWedged && !connectWedged) continue
+                val transferStreak = container.bluetoothStateRepository.transferWedgeStreak.value
+                val transferWedged = shouldSelfDestructForTransferFailures(transferStreak)
+                if (!scanWedged && !connectWedged && !transferWedged) continue
                 // .warn, not .log — unlike the heuristic-only version this replaces, this now
                 // triggers a real action (a subprocess kill), so it's worth having on record
                 // regardless of whether Setup Options' logging toggle happens to be on; see
                 // BleConnectionLog.warn's own doc.
-                container.bleConnectionLog.warn(
-                    "watchdog",
-                    if (connectWedged) {
-                        "connect() failed $connectStreak times in a row with no success (no scan result for ${scanSilentMillis / 1000}s) — " +
-                            "self-destructing :ble subprocess"
-                    } else {
-                        "no scan/BT activity for ${scanStaleSeconds}s — self-destructing :ble subprocess"
-                    },
-                )
+                if (connectWedged || scanWedged) {
+                    container.bleConnectionLog.warn(
+                        "watchdog",
+                        if (connectWedged) {
+                            "connect() failed $connectStreak times in a row with no success (no scan result for ${scanSilentMillis / 1000}s) — " +
+                                "self-destructing :ble subprocess"
+                        } else {
+                            "no scan/BT activity for ${scanStaleSeconds}s — self-destructing :ble subprocess"
+                        },
+                    )
+                } else {
+                    // The transfer-failure trigger is newer than the two above and goes through the logging toggle like
+                    // every other diagnostic added with it.
+                    container.bleConnectionLog.log(
+                        "watchdog",
+                        "$transferStreak pulls in a row failed after a successful read, none succeeded — self-destructing :ble subprocess",
+                    )
+                }
                 container.bleSubprocessConnection.selfDestructSubprocess()
                 container.bluetoothStateRepository.resetConnectWedgeStreak()
+                container.bluetoothStateRepository.resetTransferWedgeStreak()
                 container.bluetoothStateRepository.recordBleAutoRecovery()
             }
         }
@@ -879,6 +895,13 @@ class PeripheralSyncService : Service() {
                         container.bleConnectionLog.warn("advertise", "start failed: ${event.reason}")
                         container.bluetoothStateRepository.recordAdvertisingFailure()
                     }
+                    // The :ble process's stale-state sweep prefixes its notes "sweep: " so they log under their own tag.
+                    is AdvertisingEvent.Diagnostic ->
+                        if (event.message.startsWith("sweep: ")) {
+                            container.bleConnectionLog.log("sweep", event.message.removePrefix("sweep: "))
+                        } else {
+                            container.bleConnectionLog.log("advertise", event.message)
+                        }
                     is AdvertisingEvent.ServiceAddProblem -> {
                         if (event.status == SERVICE_ADD_TIMED_OUT_STATUS) {
                             Log.w(TAG, "addService() never confirmed via onServiceAdded — advertising anyway")
@@ -978,13 +1001,14 @@ class PeripheralSyncService : Service() {
     private fun observeGattReadRequests() {
         serviceScope.launch {
             container.bleSubprocessConnection.gattReadRequestEvents.collect { event ->
-                onCharacteristicReadRequest(event.address, event.attRequestId, event.offset, event.characteristicUuid.uuid)
+                onCharacteristicReadRequest(event.address, event.attRequestId, event.offset, event.characteristicUuid.uuid, event.receivedAtMillis)
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun onCharacteristicReadRequest(address: String, requestId: Int, offset: Int, characteristicUuid: UUID) {
+    private fun onCharacteristicReadRequest(address: String, requestId: Int, offset: Int, characteristicUuid: UUID, receivedAtMillis: Long = System.currentTimeMillis()) {
+        val handlerStartedAtMillis = System.currentTimeMillis()
         val bleSubprocessConnection = container.bleSubprocessConnection
         if (characteristicUuid == MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID) {
             val bytes = json.encodeToString(peerSinceByAddress[address] ?: PeerSince(0, 0)).toByteArray(Charsets.UTF_8)
@@ -1045,6 +1069,14 @@ class PeripheralSyncService : Service() {
             return
         }
         bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, offset, bytes.copyOfRange(offset, bytes.size))
+        // One line per DeviceInfo read, so a central's "timed out reading" can be told apart from the
+        // read never arriving here (no line at all), arriving late (queued=) or being slow to build
+        // (build=). Field-measured: ~125 such timeouts in 4 h cost ~25 min of waiting.
+        val now = System.currentTimeMillis()
+        container.bleConnectionLog.log(
+            "gatt-server",
+            "DeviceInfo read answered: address=$address offset=$offset bytes=${bytes.size} queued=${handlerStartedAtMillis - receivedAtMillis}ms build=${now - handlerStartedAtMillis}ms",
+        )
     }
 
     // Every onGattWriteRequest event already carries a fully-reassembled value (prepared/long

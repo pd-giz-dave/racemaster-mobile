@@ -174,6 +174,9 @@ class BleSubprocessConnection(private val context: Context) {
         override fun onAdvertisingFailure(requestId: Long, reason: String?) {
             advertisingEvents.tryEmit(AdvertisingEvent.Failure(requestId, reason ?: "unknown"))
         }
+        override fun onAdvertisingDiagnostic(message: String?) {
+            advertisingEvents.tryEmit(AdvertisingEvent.Diagnostic(message ?: ""))
+        }
         override fun onServiceAddFailedOrTimedOut(requestId: Long, status: Int) {
             advertisingEvents.tryEmit(AdvertisingEvent.ServiceAddProblem(requestId, status))
         }

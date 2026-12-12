@@ -2,6 +2,7 @@ package mobile.racemaster.countmode
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import mobile.racemaster.closemode.CloseModeRepository
 import mobile.racemaster.data.db.RacemasterDatabase
@@ -36,9 +37,9 @@ class CountModeRepository(
     // HistoryMode.BIBS`): Count's own location is always the fixed "Pen"
     // (RaceRepository.recordModeStart), so there's no per-location partitioning to do, only "has
     // this visit been reset or not."
-    private fun currentSegment(raw: List<HistoryLineEntity>): List<HistoryLineEntity> =
+    private fun currentSegment(allRows: List<HistoryLineEntity>): List<HistoryLineEntity> =
         currentSegmentRows(
-            raw,
+            countRowsSinceLastNewRace(allRows),
             { it.lineNumber },
             { it.refLineNumber },
             { it.note },
@@ -55,7 +56,8 @@ class CountModeRepository(
     // itself deliberately no longer allows (see that function's own doc). Calls the same lower-
     // level HistoryFold building blocks [currentSegmentRows] itself composes, just skipping its
     // own [foldLatestVisible] step.
-    private fun currentSegmentRaw(raw: List<HistoryLineEntity>): List<HistoryLineEntity> {
+    private fun currentSegmentRaw(allRows: List<HistoryLineEntity>): List<HistoryLineEntity> {
+        val raw = countRowsSinceLastNewRace(allRows)
         val targets = resetTargets(raw, { it.refLineNumber }, { it.action == HistoryAction.RESET })
         val displayFiltered = raw.filterNot {
             it.action == HistoryAction.MODE_START || it.action == HistoryAction.NEW_RACE || it.action == HistoryAction.RESET || it.action == HistoryAction.PING
@@ -283,6 +285,11 @@ class CountModeRepository(
      *  [observeStatusEvents]/[statusByBeacon]. */
     fun observeCounts(raceId: Long): Flow<List<HistoryLineEntity>> =
         historyLineDao.observeAllForRaceAndMode(raceId, HistoryMode.COUNT).map(::currentSegment)
+
+    /** Wall-clock start of the current Count segment (see [countSegmentStartMillis]) — what the
+     *  peer-seen merge discards older peer rows against. */
+    fun observeSegmentStartMillis(raceId: Long): Flow<Long> =
+        historyLineDao.observeAllForRaceAndMode(raceId, HistoryMode.COUNT).map(::countSegmentStartMillis).distinctUntilChanged()
 
     /** See [statusByBeacon]/[currentSegmentRaw]'s own docs — a separate, unfolded read of the
      *  same current-segment window [observeCounts] folds away the eject/uneject rows from.

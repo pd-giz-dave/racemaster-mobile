@@ -224,7 +224,7 @@ class PeerSyncRepository(
      *  the same one; see [observeForBeacon] for the full, un-collapsed history if that's ever
      *  needed instead. */
     fun observeLatestOriginByBeacon(raceGroupId: String, mode: HistoryMode): Flow<Map<Int, String>> =
-        observeGroup(raceGroupId, mode).map { rows -> latestOriginByKey(rows) { it.beaconNumber } }
+        observeGroup(raceGroupId, mode).map { rows -> latestOriginByBeacon(rows) }
 
     /** The Bibs/Finish counterpart of [observeLatestOriginByBeacon] — every bib any peer in
      *  [raceGroupId]/[mode] has reported, mapped to its most recent reporting peer. Feeds
@@ -235,6 +235,11 @@ class PeerSyncRepository(
         observeGroup(raceGroupId, mode).map { rows -> latestOriginByKey(rows) { it.bibNumber } }
 
     companion object {
+        /** [observeLatestOriginByBeacon]'s own collapse, on rows the caller has already scoped (e.g.
+         *  to the current segment — see mobile.racemaster.countmode.peerRowsSince). */
+        fun latestOriginByBeacon(rows: List<PeerSeenRecordEntity>): Map<Int, String> =
+            latestOriginByKey(rows) { it.beaconNumber }
+
         private fun <K> latestOriginByKey(rows: List<PeerSeenRecordEntity>, keyOf: (PeerSeenRecordEntity) -> K?): Map<K, String> =
             rows.mapNotNull { row -> keyOf(row)?.let { it to row } }
                 .groupBy({ (key, _) -> key }, { (_, row) -> row })

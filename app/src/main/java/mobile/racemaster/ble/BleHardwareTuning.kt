@@ -2,6 +2,7 @@ package mobile.racemaster.ble
 
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 internal object BleHardwareTuning {
     // See runScanSession.
@@ -53,4 +54,36 @@ internal object BleHardwareTuning {
     val IDENTITY_REFRESH_DEBOUNCE = 2_000.milliseconds
 
     val CHUNK_SEND_TIMEOUT = 8_000.milliseconds
+
+    // --- Stale-state sweep (see BleHardwareService.startStaleStateSweeper and StaleLinkSweep's doc for the field evidence).
+    // Every mode runs through this process, so this is what stops connection state building up in any of them.
+
+    /** How often the sweep looks. Cheap (a few list reads), so frequent enough that a stuck link never outlives a few minutes. */
+    val STALE_LINK_SWEEP_INTERVAL = 30.seconds
+
+    /**
+     * How long an inbound GATT link may carry no traffic at all before it is dropped. Every legitimate link here is busy or
+     * short: a visiting Mule is released after 15 s unused, and peer sync talks every few seconds. Dropping a link that was
+     * merely quiet costs the other side one reconnect; leaving a dead one costs a slot in the stack's table for hours.
+     */
+    val STALE_INBOUND_LINK_IDLE = 5.minutes
+
+    /** After asking the stack to drop a link: how long to wait before concluding it did not and rebuilding the GATT server. */
+    val STALE_LINK_CANCEL_GRACE = 10.seconds
+
+    /** A rebuild closes the GATT server and stops advertising (the on-air address changes), so never more often than this. */
+    val GATT_SERVER_REBUILD_MIN_INTERVAL = 10.minutes
+
+    /**
+     * How long a connection kept for reuse after a visit may sit before it is closed. The main process releases a visit's link
+     * after 15 s unused and reuses a held one only within seconds, so a minute is generous; without a bound a held link stays
+     * open until some later visit happens to dial a different address.
+     */
+    val HELD_CONNECTION_MAX_AGE = 1.minutes
+
+    /**
+     * The longest a connect request may hold the connect gates before the main process is assumed to have forgotten it.
+     * A visit that pages through a large backlog is the longest legitimate holder; it is well under this.
+     */
+    val CONNECT_LEASE_MAX_HOLD = 3.minutes
 }

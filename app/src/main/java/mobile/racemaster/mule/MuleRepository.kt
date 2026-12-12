@@ -418,8 +418,19 @@ class MuleRepository(
     suspend fun markRelayedRecordsSynced(sourceDeviceId: String, sourceRaceLabel: String, lineNumbers: List<Long>, targetName: String) {
         if (lineNumbers.isEmpty()) return
         pulledRecordDao.markSynced(sourceDeviceId, sourceRaceLabel, lineNumbers, System.currentTimeMillis(), targetName)
+        lastRelayedAckAtMillis = System.currentTimeMillis()
         _confirmationOwed.tryEmit(Unit)
     }
+
+    // When the web app last acked relayed rows (see markRelayedRecordsSynced): it is evidently there to confirm.
+    @Volatile
+    private var lastRelayedAckAtMillis: Long = 0L
+
+    /** Whether a sink is likely to confirm rows pulled now, soon enough to be worth waiting for: the server (sync
+     *  on and logged in) or a web app that acked in the last 30 s. A visit holds its link for the confirmation
+     *  only then (see [MuleTuning.SINK_CONFIRMATION_WAIT]). */
+    suspend fun sinkLikelyToConfirm(): Boolean =
+        (!serverSyncOff.first() && isLoggedIn.first()) || System.currentTimeMillis() - lastRelayedAckAtMillis < 30_000L
 
     private val _confirmationOwed = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,

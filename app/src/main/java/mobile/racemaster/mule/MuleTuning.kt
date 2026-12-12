@@ -179,6 +179,13 @@ internal object MuleTuning {
     // SPENT_ADDRESS_REUSE_WINDOW on purpose: that is the default for visits that carry no such hint.
     val CONFIRMATION_LINK_WINDOW = 15.seconds
 
+    // How long a visit that just pulled records waits, link still open, for a sink to confirm them (the web app's
+    // ack, or the server push's confirming round) so the confirmation goes back in the same visit. A leaf drops an
+    // idle link after about 11 s, so a revisit queued behind the rest of the tick found it gone and paid a
+    // cold ~12 s connect: with server sync on, a confirmation landed 26-32 s after the pull instead of ~3 s.
+    // Typical confirmation arrives in 2-4 s; this bounds the wait when a sink is slow or gone.
+    val SINK_CONFIRMATION_WAIT = 6.seconds
+
     // See refreshDeviceInfo's own doc for why first-sighting connects need to be spread
     // out even with MulePullClient.sharedConnectSemaphore already bounding how many run at
     // once, app-wide.
@@ -277,6 +284,13 @@ internal object MuleTuning {
     // streak in that same log was 11 raw failures (~4 recorded attempts), so 5 still sits above ordinary
     // RF flakiness.
     const val CONNECT_WEDGE_STREAK_THRESHOLD = 5
+
+    // Pulls that fail in a row with no pull succeeding between, after the DeviceInfo read had worked. One visit's pull is
+    // already three attempts' worth of retries deep and visits run about once a minute per peer, so 5 is about five minutes
+    // of nothing reaching the web app, well past ordinary RF flakiness (a pull succeeds most visits). Measured wedge,
+    // 2026-12-11: every visit's DeviceInfo read worked and its CONTROL write failed, for hours — see
+    // BluetoothStateRepository.transferWedgeStreak.
+    const val TRANSFER_WEDGE_STREAK_THRESHOLD = 5
 
     // The lower bar when the scan has ALSO gone quiet — see shouldSelfDestructForConnectFailures.
     const val SCAN_SILENT_CONNECT_STREAK_THRESHOLD = 2

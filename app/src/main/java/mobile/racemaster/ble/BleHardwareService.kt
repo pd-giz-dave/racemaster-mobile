@@ -232,7 +232,7 @@ class BleHardwareService : Service() {
     private val peripheralMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val sharedConnectSemaphore = Semaphore(BleHardwareTuning.MAX_CONCURRENT_CENTRAL_CONNECTS)
 
-    private data class HeldConnection(val address: String, val peripheral: Peripheral)
+    private data class HeldConnection(val address: String, val peripheral: Peripheral, val heldAtMillis: Long = System.currentTimeMillis())
     @Volatile
     private var heldConnection: HeldConnection? = null
 
@@ -361,6 +361,18 @@ class BleHardwareService : Service() {
     // APIs actually need.
     private val connectedDevices = ConcurrentHashMap<String, BluetoothDevice>()
 
+    // When each inbound GATT link last did anything, so the stale-state sweep can tell a link that is merely
+    // quiet from one the stack kept after its far end was gone — see StaleLinkSweep's doc for the field evidence.
+    // cancelAskedAt records links already asked to drop, so a survivor can be told from one not yet tried.
+    private val inboundActivityAt = ConcurrentHashMap<String, Long>()
+    private val staleLinkCancelAskedAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastGattServerRebuildAtMillis = 0L
+
+    private fun touchInbound(address: String) {
+        inboundActivityAt[address] = System.currentTimeMillis()
+    }
+
     // One chunk of a central's "prepared write" (long write) — see PeripheralSyncService's former
     // PendingWrite doc for why a write can arrive this way at all (ACK writes over ~244 bytes,
     // confirmed in the field). Pure ATT-layer mechanics with no business meaning — answered here
@@ -403,6 +415,9 @@ class BleHardwareService : Service() {
         data class TearDown(val requestId: Long) : PeripheralCommand
         data class UpdateIdentity(val requestId: Long, val primary: AdvertiseData, val scanResponse: AdvertiseData?) : PeripheralCommand
         data class SetSuppressed(val suppressed: Boolean) : PeripheralCommand
+        /** Closes the GATT server (dropping every link it holds) and stops advertising; the main process's next
+         *  EnsureUp finds "no GATT server" and rebuilds both. Sent by the stale-state sweep, never by the main process. */
+        data object RebuildGattServer : PeripheralCommand
     }
 
     // UNLIMITED — same reasoning as PeripheralSyncService's former txChannel: every command is
@@ -442,6 +457,17 @@ class BleHardwareService : Service() {
                     }
                     is PeripheralCommand.SetSuppressed -> coalescer.onSuppressionChanged(command.suppressed, System.currentTimeMillis())
                     is PeripheralCommand.EnsureUp -> handleEnsureUp(command)
+                    is PeripheralCommand.RebuildGattServer -> {
+                        callback?.onAdvertisingDiagnostic("real stop: stale-link sweep closing the GATT server (links survived a cancel)")
+                        tearDownGattServerAndAdvertisingInternal()
+                        // Closing the server ends its links without a disconnect callback for each, so say so.
+                        for (address in connectedDevices.keys.toList()) {
+                            forgetInboundLink(address)
+                            callback?.onConnectionStateChanged(address, false, 0)
+                        }
+                        inboundActivityAt.clear()
+                        staleLinkCancelAskedAt.clear()
+                    }
                     is PeripheralCommand.TearDown -> {
                         tearDownGattServerAndAdvertisingInternal()
                         callback?.onAdvertisingSuccess(command.requestId)
@@ -458,7 +484,15 @@ class BleHardwareService : Service() {
         lowLatencyAdvertising = command.lowLatency
         latestPrimary = command.primary
         latestScanResponse = command.scanResponse
+        // PeripheralSyncService re-sends EnsureUp every RADIO_STATE_POLL_INTERVAL, and nearly every
+        // one finds everything already up and does nothing. lastIdentityRequestId must only move when
+        // this one actually starts something: otherwise it overwrites the id of a pending identity
+        // update, the in-place refresh that follows reports THIS id, and the main process logs an
+        // in-place update as "[advertise] started" (field-measured: 475 "started" vs 264 "in place"
+        // on one leaf over a night, 93% of the "started" within 2.5 s of an identity build).
+        val reason = ensureUpStartReason(command.freshActivation, gattServer != null, isAdvertising) ?: return
         lastIdentityRequestId = command.requestId
+        callback?.onAdvertisingDiagnostic("real start: $reason")
         if (command.freshActivation) {
             tearDownGattServerAndAdvertisingInternal()
         }
@@ -495,6 +529,9 @@ class BleHardwareService : Service() {
             return
         }
         val advertiserLocal = advertiser ?: return
+        // No live set to update in place, so this one stops and restarts the advertiser — the only
+        // refresh that changes the on-air address. Reported so a restart is never anonymous.
+        callback?.onAdvertisingDiagnostic("real restart: identity refresh found no advertising set (stop + start)")
         advertiserLocal.stopAdvertising(advertiseCallback)
         delay(BleHardwareTuning.ADVERTISING_RESTART_SETTLE_DELAY)
         startAdvertisingAttempt(advertiserLocal, lastIdentityRequestId)
@@ -738,6 +775,7 @@ class BleHardwareService : Service() {
     // API 26+ companion to advertiseCallback above.
     private val advertisingSetCallback = object : AdvertisingSetCallback() {
         override fun onAdvertisingSetStarted(advertisingSetStarted: AdvertisingSet?, txPower: Int, status: Int) {
+            callback?.onAdvertisingDiagnostic("set started: status=$status")
             pendingAdvertisingStart?.complete(status)
             if (status == ADVERTISE_SUCCESS) {
                 advertisingSet = advertisingSetStarted
@@ -753,7 +791,16 @@ class BleHardwareService : Service() {
         }
 
         override fun onAdvertisingSetStopped(advertisingSetStopped: AdvertisingSet?) {
+            callback?.onAdvertisingDiagnostic("set stopped by the stack or by us (isAdvertising=$isAdvertising)")
             advertisingSet = null
+        }
+
+        // Not yet known whether the stack disables a connectable set when a central connects and
+        // re-enables it afterwards (the moment the controller may roll a new private address). Logged so
+        // a rotation can be lined up against a connection from this side instead of inferred from the
+        // scanner's.
+        override fun onAdvertisingEnabled(set: AdvertisingSet?, enable: Boolean, status: Int) {
+            callback?.onAdvertisingDiagnostic("set ${if (enable) "enabled" else "disabled"}: status=$status")
         }
     }
 
@@ -796,6 +843,7 @@ class BleHardwareService : Service() {
             offset: Int,
             characteristic: BluetoothGattCharacteristic,
         ) {
+            touchInbound(device.address)
             callback?.onGattReadRequest(device.address, requestId, ParcelUuid(characteristic.uuid), offset)
         }
 
@@ -809,6 +857,7 @@ class BleHardwareService : Service() {
             offset: Int,
             value: ByteArray,
         ) {
+            touchInbound(device.address)
             if (preparedWrite) {
                 val queued = pendingPreparedWrites.computeIfAbsent(device.address) { mutableListOf() }
                 val queuedBytes = queued.sumOf { it.value.size } + value.size
@@ -838,6 +887,7 @@ class BleHardwareService : Service() {
         // has).
         @SuppressLint("MissingPermission")
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+            touchInbound(device.address)
             val queued = pendingPreparedWrites.remove(device.address).orEmpty()
             if (preparedWriteOverflowed.remove(device.address)) {
                 // The queue was already dropped mid-stream for exceeding BleHardwareTuning.MAX_PREPARED_WRITE_QUEUE_BYTES
@@ -871,21 +921,26 @@ class BleHardwareService : Service() {
         ) {
             // Central enabling/disabling notifications — no business meaning, acknowledged
             // locally so the central's own stack is happy; see this class's own doc.
+            touchInbound(device.address)
             if (responseNeeded) {
                 runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null) }
             }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            touchInbound(device.address)
             pendingNotificationSent.remove(device.address)?.complete(status)
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connectedDevices[device.address] = device
+                touchInbound(device.address)
             }
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectedDevices.remove(device.address)
+                inboundActivityAt.remove(device.address)
+                staleLinkCancelAskedAt.remove(device.address)
                 pendingPreparedWrites.remove(device.address)
                 preparedWriteOverflowed.remove(device.address)
                 pendingNotificationSent.remove(device.address)?.completeExceptionally(CancellationException("disconnected"))
@@ -894,6 +949,7 @@ class BleHardwareService : Service() {
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            touchInbound(device.address)
             callback?.onMtuChanged(device.address, mtu)
         }
     }
@@ -1343,6 +1399,139 @@ class BleHardwareService : Service() {
         }
     }
 
+    /**
+     * Clears connection state nothing else would, so it cannot build up over days of running in any mode (every mode's
+     * Bluetooth goes through this process). Found 2026-12-12: both leaf phones held GATT-server links 2 to 14 hours old to
+     * addresses that had rotated away long before, this process had never been told they ended, and pulls through the same
+     * phones failed with `Write failed: Unknown`. Four kinds of leftover, each handled by one sweep every
+     * [BleHardwareTuning.STALE_LINK_SWEEP_INTERVAL]:
+     *  1. Inbound links the stack still lists but that have been silent for [BleHardwareTuning.STALE_INBOUND_LINK_IDLE]:
+     *     asked to drop. If one survives the ask, the whole GATT server is closed and rebuilt (at most once per
+     *     [BleHardwareTuning.GATT_SERVER_REBUILD_MIN_INTERVAL]).
+     *  2. Links this process believes are up that the stack no longer lists: forgotten, and the main process told.
+     *  3. A connection kept for reuse (the main process's release only *holds* it) unused for
+     *     [BleHardwareTuning.HELD_CONNECTION_MAX_AGE]: closed. Disconnected cached peripherals are dropped with it.
+     *  4. A connect request still holding the connect gates after [BleHardwareTuning.CONNECT_LEASE_MAX_HOLD], i.e. one the
+     *     main process forgot to end: torn down, which hands the gates back.
+     * Every action is reported through the advertising-diagnostic relay, which the main process writes to the BLE connection log
+     * (so it is behind the Bluetooth logging toggle, logged as `[sweep]`); nothing here writes to logcat directly.
+     */
+    private fun startStaleStateSweeper() {
+        serviceScope.launch {
+            while (isActive) {
+                delay(BleHardwareTuning.STALE_LINK_SWEEP_INTERVAL)
+                try {
+                    sweepInboundLinks()
+                    sweepCentralState()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    callback?.onAdvertisingDiagnostic("sweep: failed: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun sweepNote(message: String) {
+        callback?.onAdvertisingDiagnostic("sweep: $message")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sweepInboundLinks() {
+        val server = gattServer ?: return
+        if (!hasConnectPermission()) return
+        val manager = getSystemService(BluetoothManager::class.java) ?: return
+        val now = System.currentTimeMillis()
+        val stackDevices = manager.getConnectedDevices(BluetoothProfile.GATT_SERVER).associateBy { it.address }
+        for (address in stackDevices.keys) inboundActivityAt.putIfAbsent(address, now)
+        staleLinkCancelAskedAt.keys.retainAll(stackDevices.keys)
+        val plan = planStaleLinkSweep(
+            nowMillis = now,
+            stackLinks = stackDevices.keys,
+            knownLinks = connectedDevices.keys.toSet(),
+            lastActivityAtMillis = inboundActivityAt.toMap(),
+            cancelAskedAtMillis = staleLinkCancelAskedAt.toMap(),
+            idleLimitMillis = BleHardwareTuning.STALE_INBOUND_LINK_IDLE.inWholeMilliseconds,
+            cancelGraceMillis = BleHardwareTuning.STALE_LINK_CANCEL_GRACE.inWholeMilliseconds,
+            outboundLinks = outboundConnectedAddresses(),
+        )
+        for (address in plan.lost) {
+            forgetInboundLink(address)
+            sweepNote("forgot $address: this process had it connected but the stack no longer does")
+            callback?.onConnectionStateChanged(address, false, 0)
+        }
+        for (address in plan.cancel) {
+            val idleSeconds = (now - (inboundActivityAt[address] ?: now)) / 1000
+            staleLinkCancelAskedAt[address] = now
+            sweepNote("dropping inbound link $address: no traffic for ${idleSeconds}s, stack still lists it (links listed=${stackDevices.size})")
+            runCatching { server.cancelConnection(stackDevices.getValue(address)) }
+        }
+        if (plan.rebuild && now - lastGattServerRebuildAtMillis >= BleHardwareTuning.GATT_SERVER_REBUILD_MIN_INTERVAL.inWholeMilliseconds) {
+            lastGattServerRebuildAtMillis = now
+            sweepNote("inbound link(s) ${staleLinkCancelAskedAt.keys.sorted()} survived a cancel — rebuilding the GATT server")
+            peripheralChannel.trySend(PeripheralCommand.RebuildGattServer)
+        }
+    }
+
+    /** Addresses this process currently holds as an outbound (central) connection, held link included. */
+    private fun outboundConnectedAddresses(): Set<String> =
+        peripherals.entries.filter { it.value.state.value is State.Connected }.map { it.key }.toSet() +
+            listOfNotNull(heldConnection?.address)
+
+    private fun forgetInboundLink(address: String) {
+        connectedDevices.remove(address)
+        inboundActivityAt.remove(address)
+        staleLinkCancelAskedAt.remove(address)
+        pendingPreparedWrites.remove(address)
+        preparedWriteOverflowed.remove(address)
+        pendingNotificationSent.remove(address)?.completeExceptionally(CancellationException("link gone"))
+    }
+
+    private suspend fun sweepCentralState() {
+        val now = System.currentTimeMillis()
+
+        val held = heldConnection
+        if (held != null && isHeldConnectionStale(now, held.heldAtMillis, BleHardwareTuning.HELD_CONNECTION_MAX_AGE.inWholeMilliseconds)) {
+            // tryLock: a connect request for this address holds its lock from before it looks at heldConnection until the
+            // main process ends it, so winning the lock means nobody is about to reuse or replace the held link.
+            val mutex = mutexFor(held.address)
+            if (mutex.tryLock()) {
+                try {
+                    if (heldConnection === held) {
+                        heldConnection = null
+                        peripherals.remove(held.address)
+                        negotiatedMtus.remove(held.address)
+                        withContext(NonCancellable) { runCatching { held.peripheral.disconnect() } }
+                        sweepNote("closed held connection to ${held.address}: unused for ${(now - held.heldAtMillis) / 1000}s")
+                    }
+                } finally {
+                    mutex.unlock()
+                }
+            }
+        }
+
+        // Cached peripherals that are already disconnected and nobody holds: nothing left to reuse, and the map would
+        // otherwise gain one per rotated address forever.
+        val keep = heldConnection?.address
+        for ((address, peripheral) in peripherals.entries.toList()) {
+            if (address == keep || peripheral.state.value !is State.Disconnected) continue
+            val mutex = mutexFor(address)
+            if (!mutex.tryLock()) continue
+            try {
+                if (peripherals.remove(address, peripheral)) negotiatedMtus.remove(address)
+            } finally {
+                mutex.unlock()
+            }
+        }
+
+        for ((requestId, lease) in connectLeases.entries.toList()) {
+            if (!lease.holdsAnything() || now - lease.createdAtMillis < BleHardwareTuning.CONNECT_LEASE_MAX_HOLD.inWholeMilliseconds) continue
+            sweepNote("ending connect request $requestId to ${lease.address}: still holding the connect gates after ${(now - lease.createdAtMillis) / 1000}s")
+            lease.job?.cancel()
+            withContext(NonCancellable) { teardownAbandonedConnect(requestId, lease) }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Kable and tuulbox take their Context from androidx.startup Initializers, which only run in the app's
@@ -1354,6 +1543,7 @@ class BleHardwareService : Service() {
         TuulboxCoroutinesInitializer().create(applicationContext)
         startForegroundWithNotification()
         startPeripheralActorLoop()
+        startStaleStateSweeper()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -1432,4 +1622,14 @@ class BleHardwareService : Service() {
 
         val CLIENT_CHARACTERISTIC_CONFIG_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
+}
+
+/** Why an EnsureUp command must really start (or restart) something, or null when it is the
+ *  routine 3-second poll finding everything already up — which must change nothing, including the
+ *  request id the next in-place identity refresh reports against. */
+internal fun ensureUpStartReason(freshActivation: Boolean, gattServerUp: Boolean, advertising: Boolean): String? = when {
+    freshActivation -> "fresh activation, tearing down and rebuilding"
+    !gattServerUp -> "no GATT server"
+    !advertising -> "not advertising"
+    else -> null
 }

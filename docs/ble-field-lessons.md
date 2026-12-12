@@ -202,3 +202,27 @@ connect was in flight for the other was cancelled mid-handshake.
 **Code.** `PeerSyncTuning.PULL_PEER_TIMEOUT` bounds one peer's whole pull (connect, device-info retries, the
 pull itself) separately for each peer, sized like `MuleTuning.OVERALL_TICK_TIMEOUT`. `TuningInvariantsTest`
 asserts it exceeds one connect plus one pull.
+
+## Stale GATT links pile up and nothing closes them
+
+**Seen.** After a 4-hour soak (2026-12-11) a Mule stopped pulling from both leaf phones for hours: every visit read
+DeviceInfo fine, then its CONTROL write failed (`Write failed: Unknown`) and nothing reached the web app.
+`dumpsys bluetooth_manager` on the leaves listed GATT-server connections 2 to 14 hours old, to addresses that had
+rotated away long before; the `:ble` process had never been told they ended. The watchdog never fired, because the
+successful DeviceInfo reads kept resetting its connect-failure streak.
+
+**Why.** Addresses rotate about once per connection, so a link whose disconnect callback is lost can never be matched
+to anything again, and nothing in the app ever closed a link on its own initiative. Whether the leftovers caused the
+write failures or merely accompanied them is not established (an HCI snoop would show the real status).
+
+**Code.** `BleHardwareService.startStaleStateSweeper` runs every 30 s in the `:ble` process: it cancels inbound links
+silent for 5 minutes, forgets links the stack no longer lists, rebuilds the GATT server if a cancelled link survives,
+closes a held reuse connection after a minute and ends connect leases the main process forgot. Decisions are in
+`StaleLinkPolicy.kt` (tested). Actions are logged as `[sweep]`. A third watchdog trigger,
+`BluetoothStateRepository.transferWedgeStreak`, restarts `:ble` after 5 pulls in a row fail following a good read.
+
+**The sweep must not touch links this process dialed itself.** A link we hold as a central connection (the Count Mode
+peer link between two count phones, held for the whole race) can also be listed by the stack as a GATT-server
+connection, with no server-side traffic because everything flows the other way. The first sweeper judged it idle and
+rebuilt the GATT server every 10 minutes for four hours (mighty-bunting, soak5). `planStaleLinkSweep` now takes the set
+of outbound links and never cancels them or counts them towards a rebuild.

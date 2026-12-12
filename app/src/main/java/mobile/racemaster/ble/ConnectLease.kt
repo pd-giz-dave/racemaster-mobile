@@ -36,6 +36,9 @@ internal class ConnectLease(
     /** The coroutine running this request's connect, so an abandon can cancel it. */
     @Volatile var job: Job? = null
 
+    /** When the request was made, so a lease the main process never ended can be found by age. */
+    val createdAtMillis: Long = System.currentTimeMillis()
+
     private var semaphoreHeld = false
     private var mutexHeld = false
 

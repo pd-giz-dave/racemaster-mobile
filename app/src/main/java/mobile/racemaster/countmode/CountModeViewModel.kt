@@ -603,25 +603,29 @@ class CountModeViewModel(
     // still correctly partitioning it. The *data* reads below stay keyed on HistoryMode.COUNT —
     // that's the separate, unaffected bucket-#1 tag PeerSyncEngine's own pull/merge path uses.
     private fun peerSeenBeaconsFlow(raceId: Long): Flow<Map<Int, String>> =
-        raceRepository.observeRace(raceId)
-            .map { race -> race?.let { peerGroupDetector.ownGroupKey(it.label, it.location, HistoryMode.BIBS) } }
-            .distinctUntilChanged()
-            .flatMapLatest { groupKey ->
-                if (groupKey == null) flowOf(emptyMap()) else peerSyncRepository.observeLatestOriginByBeacon(groupKey, HistoryMode.COUNT)
-            }
+        peerRowsFlow(raceId).map { PeerSyncRepository.latestOriginByBeacon(it) }
+
+    // The group's peer rows from this device's own last NEW_RACE onward — see peerRowsSince's own
+    // doc for why older ones must not count. Both peer flows below read this one, so the "seen"
+    // map and the eject/uneject merge can never disagree about what is stale.
+    private fun peerRowsFlow(raceId: Long): Flow<List<PeerSeenRecordEntity>> =
+        combine(
+            raceRepository.observeRace(raceId)
+                .map { race -> race?.let { peerGroupDetector.ownGroupKey(it.label, it.location, HistoryMode.BIBS) } }
+                .distinctUntilChanged()
+                .flatMapLatest { groupKey ->
+                    if (groupKey == null) flowOf(emptyList()) else peerSyncRepository.observeGroup(groupKey, HistoryMode.COUNT)
+                },
+            countModeRepository.observeSegmentStartMillis(raceId),
+            ::peerRowsSince,
+        )
 
     // TODO.md "if a beacon is ejected it must be flagged as such on all phones counting beacons":
     // the raw peer rows mergedStatusByBeacon needs, same groupKey derivation as
     // peerSeenBeaconsFlow above (duplicated rather than shared — see BibsModeViewModel's own
     // observeLatestOriginByBib/observeGroup pair for the same already-established "two separate
     // reads of the same underlying group, for two different purposes" precedent).
-    private fun peerStatusRowsFlow(raceId: Long): Flow<List<PeerSeenRecordEntity>> =
-        raceRepository.observeRace(raceId)
-            .map { race -> race?.let { peerGroupDetector.ownGroupKey(it.label, it.location, HistoryMode.BIBS) } }
-            .distinctUntilChanged()
-            .flatMapLatest { groupKey ->
-                if (groupKey == null) flowOf(emptyList()) else peerSyncRepository.observeGroup(groupKey, HistoryMode.COUNT)
-            }
+    private fun peerStatusRowsFlow(raceId: Long): Flow<List<PeerSeenRecordEntity>> = peerRowsFlow(raceId)
 
     /** TODO.md "if a phone starts count mode and it can see 2 other nearby peers it must abandon
      *  the mode (on the assumption they are paired)... before it starts scanning for beacons",

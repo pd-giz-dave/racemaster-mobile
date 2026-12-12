@@ -256,6 +256,24 @@ class BluetoothStateRepository(private val context: Context) {
         connectWedgeStreakFlow.value = 0
     }
 
+    private val transferWedgeStreakFlow = MutableStateFlow(0)
+
+    /** How many BLE pulls in a row have failed with no pull succeeding between. The connect streak above cannot see this
+     *  wedge: field-measured 2026-12-11/12, every visit's DeviceInfo read succeeded (resetting that streak) and then its
+     *  CONTROL write failed, for hours, so neither streak nor the scan-staleness check ever reached its threshold while
+     *  nothing at all reached the web app. Fed from [recordTransferOutcome]; read by [PeripheralSyncService]'s watchdog. */
+    val transferWedgeStreak: StateFlow<Int> = transferWedgeStreakFlow.asStateFlow()
+
+    /** Records whether one pull from a peer (after its DeviceInfo read had already succeeded) completed. */
+    fun recordTransferOutcome(succeeded: Boolean) {
+        transferWedgeStreakFlow.value = nextConnectWedgeStreak(transferWedgeStreakFlow.value, succeeded)
+    }
+
+    /** Called once the watchdog has acted on the streak, so the rebound subprocess starts counting from zero. */
+    fun resetTransferWedgeStreak() {
+        transferWedgeStreakFlow.value = 0
+    }
+
     private val bleAutoRecoveryCountFlow = MutableStateFlow(0)
 
     /** How many times this session [PeripheralSyncService]'s BLE-wedge watchdog has
