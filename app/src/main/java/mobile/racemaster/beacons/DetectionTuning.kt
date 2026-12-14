@@ -23,6 +23,20 @@ internal object DetectionTuning {
      */
     const val RSSI_SMOOTHING_ALPHA = 0.15
 
+    /**
+     * How long after a bib's last Pass at a checkpoint the same bib may be recorded there again.
+     * A course that goes out and back (the same checkpoint visited twice, ToDo.MD "Some issues
+     * with the Trigs race") needs the second visit recorded; the phone has no idea of the course,
+     * so it simply treats a sighting this long after the previous one as a new visit, and one
+     * inside it as the same visit seen again (a runner lingering, a beacon still in range, a
+     * double tap), which is both not recorded by the beacon engine and still flagged as a
+     * duplicate if typed in by hand. A guess, long enough to swallow a runner standing at the
+     * checkpoint and short enough for a quick out-and-back at a junction: change this one number
+     * once there is real field data. Only Pass is affected; a Finish, a Retire or a Start is still
+     * recorded once per bib.
+     */
+    const val RESIGHTING_GAP_MILLIS = 60_000L
+
     /** How often the live beacon lists (Close Mode, Identify Fob, Range Calibration) re-sort and
      *  re-render from the latest sightings. */
     val LIVE_LIST_RECOMPUTE_INTERVAL = 300.milliseconds

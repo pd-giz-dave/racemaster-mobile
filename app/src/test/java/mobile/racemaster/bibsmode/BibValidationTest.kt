@@ -16,6 +16,7 @@ class BibValidationTest {
         action: HistoryAction,
         splitNumber: Int,
         refLineNumber: Long? = null,
+        timestampMillis: Long = 0L,
     ) = HistoryLineEntity(
         id = id,
         raceId = 1L,
@@ -25,10 +26,54 @@ class BibValidationTest {
         splitNumber = splitNumber,
         lineNumber = id,
         refLineNumber = refLineNumber,
-        timestampMillis = 0L,
+        timestampMillis = timestampMillis,
     )
 
     // findDuplicateSplitRefs
+
+    // A checkpoint passed twice (out and back): Passes further apart than the re-sighting gap are separate
+    // visits and not duplicates; Passes inside it are still one visit recorded more than once.
+    @Test
+    fun passesFurtherApartThanTheGapAreSeparateVisitsNotDuplicates() {
+        val gap = mobile.racemaster.beacons.DetectionTuning.RESIGHTING_GAP_MILLIS
+        val entries = listOf(
+            entry(1, 101, HistoryAction.PASS, 1, timestampMillis = 1_000L),
+            entry(2, 101, HistoryAction.PASS, 2, timestampMillis = 1_000L + gap),
+        )
+        assertTrue(findDuplicateSplitRefs(entries).isEmpty())
+    }
+
+    @Test
+    fun passesInsideTheGapAreStillDuplicates() {
+        val gap = mobile.racemaster.beacons.DetectionTuning.RESIGHTING_GAP_MILLIS
+        val entries = listOf(
+            entry(1, 101, HistoryAction.PASS, 1, timestampMillis = 1_000L),
+            entry(2, 101, HistoryAction.PASS, 2, timestampMillis = 1_000L + gap - 1),
+        )
+        assertEquals(setOf(1L, 2L), findDuplicateSplitRefs(entries).keys)
+    }
+
+    @Test
+    fun aDuplicatedVisitIsFlaggedEvenWhenAnotherVisitIsLegitimate() {
+        val gap = mobile.racemaster.beacons.DetectionTuning.RESIGHTING_GAP_MILLIS
+        val entries = listOf(
+            entry(1, 101, HistoryAction.PASS, 1, timestampMillis = 0L),
+            entry(2, 101, HistoryAction.PASS, 2, timestampMillis = 5_000L),           // same visit as #1
+            entry(3, 101, HistoryAction.PASS, 3, timestampMillis = 5_000L + gap * 3), // a later, genuine visit
+        )
+        assertEquals(setOf(1L, 2L), findDuplicateSplitRefs(entries).keys)
+    }
+
+    @Test
+    fun aPassAndAFinishForOneBibAreStillDuplicatesWhateverTheGap() {
+        val gap = mobile.racemaster.beacons.DetectionTuning.RESIGHTING_GAP_MILLIS
+        val entries = listOf(
+            entry(1, 101, HistoryAction.PASS, 1, timestampMillis = 0L),
+            entry(2, 101, HistoryAction.FINISH, 2, timestampMillis = gap * 10),
+        )
+        assertEquals(setOf(1L, 2L), findDuplicateSplitRefs(entries).keys)
+    }
+
 
     @Test
     fun sameBibTwiceAsFinishFlagsBothWithCrossReference() {

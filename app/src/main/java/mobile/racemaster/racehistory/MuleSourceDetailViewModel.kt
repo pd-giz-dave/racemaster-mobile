@@ -88,6 +88,7 @@ class MuleSourceDetailViewModel(
                 bibNumberOf = { it.record.bibNumber },
                 actionOf = { it.record.toHistoryAction() },
                 splitNumberOf = { it.record.splitNumber },
+                timestampOf = { it.record.timestampMillis },
             )
             MuleSourceDetailUiState(
                 raceLabel = raceLabel,

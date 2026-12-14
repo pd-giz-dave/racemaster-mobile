@@ -1,6 +1,7 @@
 package mobile.racemaster.bibsmode
 
 import mobile.racemaster.entrylog.BIB_REQUIRED_ACTIONS
+import mobile.racemaster.beacons.DetectionTuning
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryLineEntity
 import mobile.racemaster.entrylog.foldLatestVisible
@@ -25,9 +26,15 @@ private val ACCOUNTED_FOR_ACTIONS = setOf(HistoryAction.FINISH, HistoryAction.PA
  * versa. Recomputed fresh from the live entries list on every emission, so an edit that moves
  * a bib out of a group makes the flags disappear automatically with no separate invalidation
  * step.
+ *
+ * One exception, for a course that passes the same checkpoint twice (out and back): when a bib's
+ * crossing records are all Passes and the caller supplies timestamps, Passes further apart than
+ * [DetectionTuning.RESIGHTING_GAP_MILLIS] are separate visits and are not duplicates of each other;
+ * only Passes inside the gap (one visit recorded more than once) are flagged. Finish, Retire and
+ * Start are still once per bib.
  */
 fun findDuplicateSplitRefs(entries: List<HistoryLineEntity>): Map<Long, List<Int?>> =
-    findDuplicateSplitRefs(entries, { it.id }, { it.bibNumber }, { it.action }, { it.splitNumber })
+    findDuplicateSplitRefs(entries, { it.id }, { it.bibNumber }, { it.action }, { it.splitNumber }, { it.timestampMillis })
 
 /**
  * Generic core behind [findDuplicateSplitRefs] above — pulled out with extractor lambdas (same
@@ -42,6 +49,9 @@ fun <T, K> findDuplicateSplitRefs(
     bibNumberOf: (T) -> Int?,
     actionOf: (T) -> HistoryAction,
     splitNumberOf: (T) -> Int?,
+    // Null (the default) treats every Pass of a bib as the same visit, the rule before out-and-back
+    // courses; see the doc above.
+    timestampOf: ((T) -> Long)? = null,
 ): Map<K, List<Int?>> {
     val groups = entries
         .filter { actionOf(it) in BIB_REQUIRED_ACTIONS && bibNumberOf(it) != null }
@@ -50,9 +60,34 @@ fun <T, K> findDuplicateSplitRefs(
     val result = mutableMapOf<K, List<Int?>>()
     for (group in groups.values) {
         flagExcess(group.filter { actionOf(it) == HistoryAction.START }, keyOf, splitNumberOf, result)
-        flagExcess(group.filter { actionOf(it) in ACCOUNTED_FOR_ACTIONS }, keyOf, splitNumberOf, result)
+        flagAccountedFor(group.filter { actionOf(it) in ACCOUNTED_FOR_ACTIONS }, keyOf, splitNumberOf, actionOf, timestampOf, result)
     }
     return result
+}
+
+// The crossing slot (Finish / Pass / Retire). All Passes with timestamps known: group them into visits
+// (a Pass within the re-sighting gap of the one before is the same visit) and flag only a visit recorded more
+// than once. Anything else (a Finish or Retire involved, or no timestamps) is the plain one-per-bib rule.
+private fun <T, K> flagAccountedFor(
+    group: List<T>,
+    keyOf: (T) -> K,
+    splitNumberOf: (T) -> Int?,
+    actionOf: (T) -> HistoryAction,
+    timestampOf: ((T) -> Long)?,
+    result: MutableMap<K, List<Int?>>,
+) {
+    if (group.size <= 1) return
+    if (timestampOf == null || group.any { actionOf(it) != HistoryAction.PASS }) {
+        flagExcess(group, keyOf, splitNumberOf, result)
+        return
+    }
+    val visits = mutableListOf<MutableList<T>>()
+    for (row in group.sortedBy(timestampOf)) {
+        val current = visits.lastOrNull()
+        if (current != null && timestampOf(row) - timestampOf(current.last()) < DetectionTuning.RESIGHTING_GAP_MILLIS) current.add(row)
+        else visits.add(mutableListOf(row))
+    }
+    visits.forEach { flagExcess(it, keyOf, splitNumberOf, result) }
 }
 
 private fun <T, K> flagExcess(group: List<T>, keyOf: (T) -> K, splitNumberOf: (T) -> Int?, result: MutableMap<K, List<Int?>>) {
@@ -165,6 +200,7 @@ fun findDuplicateSplitRefsPerSegment(entries: List<HistoryLineEntity>): Map<Long
         bibNumberOf = { it.bibNumber },
         actionOf = { it.action },
         splitNumberOf = { it.splitNumber },
+        timestampOf = { it.timestampMillis },
     )
 
 /**
@@ -182,6 +218,7 @@ fun <T, K> findDuplicateSplitRefsPerSegment(
     bibNumberOf: (T) -> Int?,
     actionOf: (T) -> HistoryAction,
     splitNumberOf: (T) -> Int?,
+    timestampOf: ((T) -> Long)? = null,
 ): Map<K, List<Int?>> {
     val ascending = entries.sortedBy { lineNumberOf(it) }
     val segments = mutableListOf<MutableList<T>>()
@@ -197,7 +234,7 @@ fun <T, K> findDuplicateSplitRefsPerSegment(
     val result = mutableMapOf<K, List<Int?>>()
     for (segment in segments) {
         val visible = foldLatestVisible(segment, lineNumberOf, refLineNumberOf, isUndoMarker)
-        result.putAll(findDuplicateSplitRefs(visible, keyOf, bibNumberOf, actionOf, splitNumberOf))
+        result.putAll(findDuplicateSplitRefs(visible, keyOf, bibNumberOf, actionOf, splitNumberOf, timestampOf))
     }
     return result
 }

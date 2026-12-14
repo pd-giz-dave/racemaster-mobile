@@ -13,7 +13,7 @@ Nothing here is a setting: these are compile-time constants. User-visible settin
 | Object | File | Holds |
 |---|---|---|
 | `BleTuning` | `ble/BleTuning.kt` | Native connect timeout (6 s), radio-state poll (3 s), scan retry delay (3 s), scan-session refresh (90 s), requested MTU (517). Used by both the main process and the `:ble` process. |
-| `DetectionTuning` | `beacons/DetectionTuning.kt` | Close-range distance gate (3.0 m), RSSI smoothing alpha (0.15), live-list recompute interval (300 ms). Used by Count Mode, Close Mode, the checkpoint engine and the fob tools. |
+| `DetectionTuning` | `beacons/DetectionTuning.kt` | Close-range distance gate (3.0 m), RSSI smoothing alpha (0.15), live-list recompute interval (300 ms), re-sighting gap (60 s: how long after a bib's last Pass at a checkpoint it may be recorded there again, for an out-and-back course; also the window inside which two Passes count as one visit in the duplicate check). Used by Count Mode, Close Mode, the checkpoint engine and the fob tools. |
 
 ## Per feature
 

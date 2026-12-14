@@ -51,10 +51,13 @@ import java.util.concurrent.ConcurrentHashMap
  * than one runner lingering at a quieter checkpoint. [commitDetection] gates on
  * [isValidCpLocation] so this engine is a structural no-op at the finish.
  *
- * **Recording at a checkpoint is a one-shot, permanent thing per bib, not a re-arming
- * cooldown — per explicit direction.** A checkpoint's primary purpose is safety (knowing a
- * runner passed through at all), not timing, and a runner only ever passes a given checkpoint
- * once during a race — there's no "second lap" case to re-arm for the way a cooldown implies.
+ * **A bib is recorded at a checkpoint once per visit, not once for the whole race.** A checkpoint's
+ * primary purpose is safety (knowing a runner passed through at all), not timing, but a course
+ * can go out and back through the same checkpoint (the Trigs race), and the web app then needs
+ * both visits. The phone knows nothing of the course, so a bib already recorded as a Pass is
+ * suppressed only until [DetectionTuning.RESIGHTING_GAP_MILLIS] has passed since its latest
+ * Pass; a bib with any other entry (a Finish, a Retire) stays suppressed for good. See
+ * [isSuppressed].
  *
  * **"Already seen" has no state of its own — it's read straight off the same bibs-recorded
  * list the operator already sees on the Bibs Mode screen, per explicit direction.** Rather than
@@ -98,7 +101,7 @@ class BeaconScanEngine(
     // plain (non-suspend) context and there's exactly one writer, so a bare volatile field is
     // the simplest correct thing — no listeners of its own to notify.
     @Volatile
-    private var recordedBibs: Set<Int> = emptySet()
+    private var recordedBibs: Map<Int, Long?> = emptyMap()
 
     /** Idempotent, mirrors [mobile.racemaster.mule.MuleSyncEngine.start] — called once from
      *  [mobile.racemaster.mule.PeripheralSyncService.onCreate], right after that engine's own
@@ -121,11 +124,11 @@ class BeaconScanEngine(
         settingsRepository.activeRaceId.collectLatest { raceId ->
             inFlightCommits.clear()
             if (raceId == null) {
-                recordedBibs = emptySet()
+                recordedBibs = emptyMap()
                 return@collectLatest
             }
             bibsModeRepository.observeCurrentSegmentEntries(raceId).collect { entries ->
-                recordedBibs = entries.mapNotNull { it.bibNumber }.toSet()
+                recordedBibs = resightingState(entries)
             }
         }
     }
@@ -213,8 +216,9 @@ class BeaconScanEngine(
         if (!isValidCpLocation(race.location)) return
         val bib = progressRepository.getBibForBeacon(raceId, beaconNumber) ?: return
         // The actual suppression check — see this class's own doc. Already-recorded, whether
-        // by an earlier beacon detection or a manual entry, is a no-op, not an error.
-        if (bib in recordedBibs) return
+        // by an earlier beacon detection or a manual entry, is a no-op, not an error — for a Pass,
+        // until the re-sighting gap has passed.
+        if (isSuppressed(recordedBibs, bib, System.currentTimeMillis(), DetectionTuning.RESIGHTING_GAP_MILLIS)) return
         // See inFlightCommits' own doc — must run before this function's next suspension point,
         // so it's ordered against any other commitDetection call for this same bib already queued.
         if (!inFlightCommits.add(bib)) return
