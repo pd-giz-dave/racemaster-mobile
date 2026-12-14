@@ -267,6 +267,42 @@ class BluetoothStateRepository(private val context: Context) {
     /** Records whether one pull from a peer (after its DeviceInfo read had already succeeded) completed. */
     fun recordTransferOutcome(succeeded: Boolean) {
         transferWedgeStreakFlow.value = nextConnectWedgeStreak(transferWedgeStreakFlow.value, succeeded)
+        if (succeeded) {
+            lastTransferSucceededAtMillis = System.currentTimeMillis()
+            // Whatever the operator was told about a stuck adapter no longer holds once data is flowing again.
+            bluetoothStuckWarningFlow.value = null
+        }
+    }
+
+    /** When a pull last completed — the watchdog's evidence that a `:ble` restart (or adapter reset) cured a transfer wedge. */
+    @Volatile
+    var lastTransferSucceededAtMillis: Long? = null
+        private set
+
+    /** When a BLE central connect last succeeded — the same evidence for a connect wedge. */
+    @Volatile
+    var lastConnectSucceededAtMillis: Long? = null
+        private set
+
+    private val bluetoothAdapterResetCountFlow = MutableStateFlow(0)
+
+    /** How many times the watchdog has switched the Bluetooth adapter off and on this session (see
+     *  [mobile.racemaster.mule.shouldResetBluetoothAdapter]). Shown by [BleAutoRecoveryStatusLine]. */
+    val bluetoothAdapterResetCount: StateFlow<Int> = bluetoothAdapterResetCountFlow.asStateFlow()
+
+    @Synchronized
+    fun recordBluetoothAdapterReset() {
+        bluetoothAdapterResetCountFlow.value += 1
+    }
+
+    private val bluetoothStuckWarningFlow = MutableStateFlow<String?>(null)
+
+    /** Set when the watchdog decided the adapter needs a reset but the OS refused it (Android 13+ forbids apps doing so), so the
+     *  operator has to switch Bluetooth off and on by hand. Cleared when a pull next succeeds. */
+    val bluetoothStuckWarning: StateFlow<String?> = bluetoothStuckWarningFlow.asStateFlow()
+
+    fun recordBluetoothResetRefused() {
+        bluetoothStuckWarningFlow.value = "Bluetooth looks stuck — switch it off and on in the phone's settings"
     }
 
     /** Called once the watchdog has acted on the streak, so the rebound subprocess starts counting from zero. */
@@ -318,6 +354,7 @@ class BluetoothStateRepository(private val context: Context) {
             dominantFailurePeerName = dominantFailurePeer(connectAttempts.filterNot { it.succeeded }.map { it.peerLabel }),
         )
         connectWedgeStreakFlow.value = nextConnectWedgeStreak(connectWedgeStreakFlow.value, succeeded)
+        if (succeeded) lastConnectSucceededAtMillis = System.currentTimeMillis()
     }
 
     private companion object {

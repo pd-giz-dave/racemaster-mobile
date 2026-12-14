@@ -29,17 +29,25 @@ fun BleAutoRecoveryStatusLine(
     viewModel: BleAutoRecoveryStatusViewModel = viewModel(factory = BleAutoRecoveryStatusViewModel.Factory),
 ) {
     val count by viewModel.bleAutoRecoveryCount.collectAsStateWithLifecycle()
+    val adapterResets by viewModel.bluetoothAdapterResetCount.collectAsStateWithLifecycle()
+    val stuckWarning by viewModel.bluetoothStuckWarning.collectAsStateWithLifecycle()
     if (count > 0) {
+        val resets = if (adapterResets > 0) " (Bluetooth reset $adapterResets time${if (adapterResets == 1) "" else "s"})" else ""
         Text(
-            "BLE auto-recovered $count time${if (count == 1) "" else "s"} this session",
+            "BLE auto-recovered $count time${if (count == 1) "" else "s"} this session$resets",
             style = MaterialTheme.typography.labelMedium,
             modifier = modifier,
         )
+    }
+    stuckWarning?.let {
+        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error, modifier = modifier)
     }
 }
 
 class BleAutoRecoveryStatusViewModel(bluetoothStateRepository: BluetoothStateRepository) : ViewModel() {
     val bleAutoRecoveryCount: StateFlow<Int> = bluetoothStateRepository.bleAutoRecoveryCount
+    val bluetoothAdapterResetCount: StateFlow<Int> = bluetoothStateRepository.bluetoothAdapterResetCount
+    val bluetoothStuckWarning: StateFlow<String?> = bluetoothStateRepository.bluetoothStuckWarning
 
     companion object {
         val Factory: ViewModelProvider.Factory = viewModelFactory {

@@ -104,3 +104,28 @@ internal fun shouldSelfDestructForTransferFailures(transferStreak: Int): Boolean
 internal fun shouldSelfDestructForConnectFailures(connectStreak: Int, scanSilentMillis: Long): Boolean =
     connectStreak >= MuleTuning.CONNECT_WEDGE_STREAK_THRESHOLD ||
         (connectStreak >= MuleTuning.SCAN_SILENT_CONNECT_STREAK_THRESHOLD && scanSilentMillis >= MuleTuning.SCAN_SILENT_MILLIS)
+
+/** Which of the watchdog's trigger conditions fired (see [PeripheralSyncService]'s watchdog doc). */
+internal enum class WedgeKind { SCAN, CONNECT, TRANSFER }
+
+/**
+ * Whether the watchdog, firing now for [kind], should reset the Bluetooth adapter rather than only restart `:ble`.
+ *
+ * True when the previous restart was for the same [kind] no longer than [MuleTuning.ADAPTER_RESET_ESCALATION_WINDOW] ago and
+ * nothing healthy was seen since ([healthySinceLastKill] — the caller passes the kind's own signal: a pull that succeeded,
+ * a connect that succeeded, a scan result), i.e. the restart did not cure it. And only if the last adapter reset was at least
+ * [MuleTuning.ADAPTER_RESET_MIN_INTERVAL] ago, so a fault the reset cannot fix does not toggle the radio forever.
+ * Pure so the sequence is directly testable.
+ */
+internal fun shouldResetBluetoothAdapter(
+    kind: WedgeKind,
+    nowMillis: Long,
+    lastKillKind: WedgeKind?,
+    lastKillAtMillis: Long?,
+    healthySinceLastKill: Boolean,
+    lastResetAtMillis: Long?,
+): Boolean {
+    if (lastKillKind != kind || lastKillAtMillis == null || healthySinceLastKill) return false
+    if (nowMillis - lastKillAtMillis > MuleTuning.ADAPTER_RESET_ESCALATION_WINDOW.inWholeMilliseconds) return false
+    return lastResetAtMillis == null || nowMillis - lastResetAtMillis >= MuleTuning.ADAPTER_RESET_MIN_INTERVAL.inWholeMilliseconds
+}

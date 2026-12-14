@@ -69,6 +69,10 @@ dependency, its comment says so.
   30-minute scan downgrade.
 - **Count Mode walked-away:** `WALKED_AWAY_SNOOZE_MILLIS` (how long "Stay" holds off a re-ask) is
   deliberately longer than `WALKED_AWAY_QUIET_MILLIS` (the silence needed before asking at all).
+- **Bluetooth adapter reset (mule):** `MuleTuning.ADAPTER_RESET_ESCALATION_WINDOW` (10 min) must exceed the
+  watchdog's repeat interval while a wedge persists (~3 min: `TRANSFER_WEDGE_STREAK_THRESHOLD` failed pulls),
+  or the second firing is never seen as a repeat. `ADAPTER_RESET_MIN_INTERVAL` (15 min) must exceed the
+  `PlatformStatusTuning.ADAPTER_OFF_TIMEOUT + ADAPTER_ON_TIMEOUT` (50 s) a reset can take.
 
 How these are enforced:
 

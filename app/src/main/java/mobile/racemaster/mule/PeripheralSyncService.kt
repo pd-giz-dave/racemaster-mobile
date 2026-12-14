@@ -42,6 +42,9 @@ import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.localserver.AnnouncementSource
 import mobile.racemaster.localserver.announcedRacesFingerprint
+import mobile.racemaster.platformstatus.AdapterResetOutcome
+import mobile.racemaster.platformstatus.AndroidAdapterControl
+import mobile.racemaster.platformstatus.BluetoothAdapterResetter
 import mobile.racemaster.platformstatus.BluetoothStateRepository
 import mobile.racemaster.race.RaceEntity
 import mobile.racemaster.race.isRaceStale
@@ -708,6 +711,14 @@ class PeripheralSyncService : Service() {
      *     the connect streak kept resetting on the successful reads, so neither condition above ever fired and nothing
      *     reached the web app.
      *
+     *  **Escalation to an adapter reset:** the `:ble` restart cannot clear a wedge in the phone's own Bluetooth stack. Measured on
+     *  "zingy-brook", 2026-12-14: every pull's CONTROL write hung from about 03:30, this watchdog restarted `:ble` ~190 times
+     *  (each rebind looked fine) and nothing reached the web app for 8.5 hours, until Bluetooth was switched off and on by
+     *  hand. So if the same trigger fires again within [MuleTuning.ADAPTER_RESET_ESCALATION_WINDOW] with no sign of recovery in
+     *  between, [shouldResetBluetoothAdapter] has it do that toggle itself ([BluetoothAdapterResetter]), at most once per
+     *  [MuleTuning.ADAPTER_RESET_MIN_INTERVAL]; the `:ble` restart still follows. Android 13+ refuses the request, in which case
+     *  [BluetoothStateRepository.bluetoothStuckWarning] tells the operator to toggle it themselves.
+     *
      *  Gated on the same `shouldBeActive` policy [startAdvertisingRetryLoop] itself computes
      *  (radio enabled, in-app Bluetooth not turned off) so a device that's deliberately gone
      *  fully quiet is never flagged. [BluetoothStateRepository.resetConnectWedgeStreak] is called
@@ -715,6 +726,12 @@ class PeripheralSyncService : Service() {
      *  very next tick immediately re-triggering before it's had a chance to prove itself. */
     private fun startBleWedgeWatchdogLoop() {
         serviceScope.launch {
+            // Escalation state, see shouldResetBluetoothAdapter: what the previous firing was and when, and when the
+            // adapter was last reset. Local to the loop — only this loop acts on them.
+            var lastKillKind: WedgeKind? = null
+            var lastKillAtMillis: Long? = null
+            var lastAdapterResetAtMillis: Long? = null
+            val adapterResetter = BluetoothAdapterResetter(AndroidAdapterControl(applicationContext))
             while (isActive) {
                 delay(MuleTuning.BLE_WEDGE_CHECK_INTERVAL)
                 val bluetoothOff = container.settingsRepository.bluetoothOff.first()
@@ -754,6 +771,41 @@ class PeripheralSyncService : Service() {
                         "$transferStreak pulls in a row failed after a successful read, none succeeded — self-destructing :ble subprocess",
                     )
                 }
+                val kind = when {
+                    transferWedged && !connectWedged && !scanWedged -> WedgeKind.TRANSFER
+                    connectWedged -> WedgeKind.CONNECT
+                    else -> WedgeKind.SCAN
+                }
+                val stateRepository = container.bluetoothStateRepository
+                val healthySinceLastKill = lastKillAtMillis?.let { killedAt ->
+                    when (kind) {
+                        WedgeKind.TRANSFER -> (stateRepository.lastTransferSucceededAtMillis ?: 0L) > killedAt
+                        WedgeKind.CONNECT -> (stateRepository.lastConnectSucceededAtMillis ?: 0L) > killedAt
+                        WedgeKind.SCAN -> lastScanResultAtMillis > killedAt
+                    }
+                } ?: false
+                if (shouldResetBluetoothAdapter(kind, now, lastKillKind, lastKillAtMillis, healthySinceLastKill, lastAdapterResetAtMillis)) {
+                    // The :ble restart done at lastKillAtMillis did not cure it (field incident 2026-12-14: 8.5 hours of
+                    // restarts with no effect until Bluetooth was toggled by hand), so do what the hand toggle did. Slow
+                    // both ways, so this suspends for the OS to confirm each state; the loop does not tick meanwhile.
+                    lastAdapterResetAtMillis = now
+                    container.bleConnectionLog.warn(
+                        "watchdog",
+                        "$kind wedge persisted ${(now - (lastKillAtMillis ?: now)) / 1000}s after the :ble restart — resetting the Bluetooth adapter",
+                    )
+                    val result = adapterResetter.reset()
+                    container.bleConnectionLog.warn(
+                        "watchdog",
+                        "Bluetooth adapter reset: ${result.outcome} (off confirmed after ${result.waitedOffMillis}ms, on after ${result.waitedOnMillis}ms)",
+                    )
+                    if (result.outcome == AdapterResetOutcome.RESET) {
+                        stateRepository.recordBluetoothAdapterReset()
+                    } else if (result.outcome == AdapterResetOutcome.REFUSED) {
+                        stateRepository.recordBluetoothResetRefused()
+                    }
+                }
+                lastKillKind = kind
+                lastKillAtMillis = System.currentTimeMillis()
                 container.bleSubprocessConnection.selfDestructSubprocess()
                 container.bluetoothStateRepository.resetConnectWedgeStreak()
                 container.bluetoothStateRepository.resetTransferWedgeStreak()

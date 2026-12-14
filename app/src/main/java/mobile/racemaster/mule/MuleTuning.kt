@@ -292,6 +292,18 @@ internal object MuleTuning {
     // BluetoothStateRepository.transferWedgeStreak.
     const val TRANSFER_WEDGE_STREAK_THRESHOLD = 5
 
+    // Escalation from restarting the `:ble` subprocess to resetting the Bluetooth adapter (see PeripheralSyncService's
+    // watchdog and shouldResetBluetoothAdapter). Field-measured on "zingy-brook", 2026-12-14: from about 03:30 every pull's
+    // CONTROL write hung and the watchdog restarted `:ble` ~190 times over 8.5 hours without effect, until Bluetooth was
+    // switched off and on by hand. The same trigger firing again within the window, with no sign of recovery in between,
+    // means the restart did not work. The watchdog fires about every 3 minutes in that state, so 10 minutes always catches
+    // the second firing without treating two unrelated incidents an hour apart as one.
+    val ADAPTER_RESET_ESCALATION_WINDOW = 600_000.milliseconds
+
+    // A reset takes the radio away for ~10-50 s, and one that did not help will not help a second time any sooner, so a
+    // permanently faulty chip must not be toggled round the clock.
+    val ADAPTER_RESET_MIN_INTERVAL = 900_000.milliseconds
+
     // The lower bar when the scan has ALSO gone quiet — see shouldSelfDestructForConnectFailures.
     const val SCAN_SILENT_CONNECT_STREAK_THRESHOLD = 2
 
