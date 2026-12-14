@@ -209,6 +209,35 @@ class PulledRecordDaoTest {
     }
 
     @Test
+    fun deleteForDeviceRemovesEveryRaceOfThatDeviceAndNoOneElsesAndDropsItFromTheSourceSummaries() = runTest {
+        dao.insertAll(
+            listOf(
+                record(1L, sourceDeviceId = "device-2", sourceRaceLabel = "Race A"),
+                record(2L, sourceDeviceId = "device-2", sourceRaceLabel = "Race B"),
+                record(1L, sourceDeviceId = "device-3", sourceRaceLabel = "Race A"),
+            ),
+        )
+
+        dao.deleteForDevice("device-2")
+
+        // The relay manifest is built from these summaries: the forgotten device must be gone
+        // from it, the other one untouched.
+        assertEquals(
+            listOf("device-3" to "Race A"),
+            dao.observeSourceSummaries().first().map { it.sourceDeviceId to it.sourceRaceLabel },
+        )
+    }
+
+    @Test
+    fun deleteForDeviceWithAnUnknownKeyDeletesNothing() = runTest {
+        dao.insertAll(listOf(record(1L, sourceDeviceId = "device-2")))
+
+        dao.deleteForDevice("AA:BB:CC:DD:EE:FF")
+
+        assertEquals(1, dao.observeSourceSummaries().first().size)
+    }
+
+    @Test
     fun deleteForSourceResetsTheDeltaSyncCutoffToNothingPulledYet() = runTest {
         // The whole point of allowing deletion mid-race: the next pull re-requests this
         // device's full history from scratch rather than a delta, since there's nothing left

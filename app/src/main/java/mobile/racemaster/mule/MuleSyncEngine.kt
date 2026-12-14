@@ -897,7 +897,9 @@ class MuleSyncEngine(
      *  right now (rather than waiting out [markUnreachable]'s own drop threshold, which for a
      *  device that's *never* resolved can still take up to [MuleTuning.UNRESOLVED_DROP_THRESHOLD] — see
      *  its own doc for why that's already shorter than a resolved device's, but still not
-     *  instant), and deletes its persisted [MuleRepository.knownDevices] roster entry. [key] is
+     *  instant), and deletes its persisted [MuleRepository.knownDevices] roster entry and the
+     *  relayed copies it holds for it (so it stops counting as carried — see
+     *  [MuleRepository.forgetKnownDevice]). [key] is
      *  whichever identity [mobile.racemaster.mule.MuleModeScreen] had on hand for that row: a resolved device's own
      *  `deviceId` (works for both a still-visible direct entry, since [mergeDeviceInfo] always
      *  keys a resolved entry by its deviceId, and a relay-only entry, matched by

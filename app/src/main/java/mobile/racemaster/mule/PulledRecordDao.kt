@@ -208,6 +208,16 @@ interface PulledRecordDao {
     @Query("DELETE FROM pulled_records WHERE sourceRaceLabel = :sourceRaceLabel AND sourceDeviceId = :sourceDeviceId")
     suspend fun deleteForSource(sourceRaceLabel: String, sourceDeviceId: String)
 
+    // Every race this phone holds a relayed copy of for one origin device — what "Forget" on that
+    // device purges (MuleRepository.forgetKnownDevice). The relay manifest (and so the web app's
+    // "mule · N" count and the phone's own relayCount) is built from the distinct
+    // (sourceDeviceId, sourceRaceLabel) pairs here, so a forgotten device that kept its rows
+    // kept being counted as carried. Same caveats as deleteForSource: rows not yet delivered to a
+    // sink are lost if the origin is no longer reachable. A sourceDeviceId that matches nothing
+    // (a raw BLE address of a never-resolved ghost) deletes nothing.
+    @Query("DELETE FROM pulled_records WHERE sourceDeviceId = :sourceDeviceId")
+    suspend fun deleteForDevice(sourceDeviceId: String)
+
     // Sources held only as a deletion tombstone (the source device deleted that race — see
     // racemaster-mobile's RaceRepository.requestDeleteRace): kept so an older copy is refused,
     // but hidden from Race History. Matched on the stored JSON — a tombstone is the lone

@@ -385,13 +385,19 @@ class MuleRepository(
         knownDeviceDao.upsert(KnownDeviceEntity(deviceId, deviceName, System.currentTimeMillis()))
     }
 
-    // "Forget" — see MuleSyncEngine.forgetDevice's own doc for the full picture (this alone only
-    // ever clears the persisted roster entry; the live discoveredFlow/relayFlow purge happens
-    // there). Always safe to call with a raw BLE address that was never actually resolved/
-    // upserted (see KnownDeviceDao.delete's own doc) — forgetting a still-unresolved
-    // "Discovering…" ghost is exactly the case this needs to be a harmless no-op for.
+    // "Forget" — see MuleSyncEngine.forgetDevice's own doc for the full picture (the live
+    // discoveredFlow/relayFlow purge happens there; this clears the persisted state). Drops the
+    // roster entry AND this device's relayed copies in pulled_records: those rows are what the
+    // relay manifest is built from, so leaving them made a forgotten phone still count in the
+    // web app's "mule · N" (and in DeviceInfo.relayCount) and still be offered to every sink.
+    // Rows not yet delivered anywhere are lost if the device is out of reach (the operator asked
+    // to forget it); if it is still around the next pull re-fetches its whole history. Always safe
+    // to call with a raw BLE address that was never actually resolved/upserted (see
+    // KnownDeviceDao.delete's own doc) — forgetting a still-unresolved "Discovering…" ghost is
+    // exactly the case this needs to be a harmless no-op for.
     suspend fun forgetKnownDevice(deviceId: String) {
         knownDeviceDao.delete(deviceId)
+        pulledRecordDao.deleteForDevice(deviceId)
     }
 
     // Lets MuleSyncEngine self-loop-guard a relay manifest entry (never pull my own data back
