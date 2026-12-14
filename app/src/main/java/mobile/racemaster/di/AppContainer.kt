@@ -1,6 +1,7 @@
 package mobile.racemaster.di
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
@@ -173,6 +174,27 @@ class DefaultAppContainer(context: Context) : AppContainer {
     }
 
     override val bibSpeaker: BibSpeaker by lazy { BibSpeaker(context) }
+
+    /** Constructs, on a background thread, the heavy lazily-built objects the first screen and the sync services would otherwise
+     *  build on the main thread — the HTTP client and the Mule/peer sync object graph. Measured on mighty-bunting (Android 9,
+     *  2026-12-14): building them inside the first frame and the services' onCreate was ~25% of a ~14 s cold start whose single
+     *  worst stall (~9 s) once made LocalServerService miss Android's 10 s startForeground() deadline and crash the app. The
+     *  `by lazy` delegates are synchronized, so a main-thread caller that gets there first simply waits for (or does) the same
+     *  work it did before; nothing here is main-thread-affine (no Handler/Looper in these classes). Not warmed: bibSpeaker
+     *  (TextToSpeech binds through the main thread, see RacemasterApplication) and the beacon engine that holds it. */
+    fun warmUpInBackground() {
+        Thread({
+            try {
+                muleSyncClient.warmUp()
+                serverStatusRepository
+                muleRepository
+                muleSyncEngine
+                peerSyncEngine
+            } catch (e: Throwable) {
+                Log.w("DefaultAppContainer", "background warm-up failed; the main thread will build these on first use", e)
+            }
+        }, "container-warmup").start()
+    }
 
     override val beaconRepository: BeaconRepository by lazy { BeaconRepository(DxCp27Client()) }
 

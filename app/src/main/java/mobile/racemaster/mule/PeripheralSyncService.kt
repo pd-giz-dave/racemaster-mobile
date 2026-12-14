@@ -12,7 +12,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -331,6 +333,17 @@ class PeripheralSyncService : Service() {
             return
         }
         startForegroundWithNotification()
+        // Everything below is setup, not promotion. startForeground() above is what Android's 10 s deadline waits for, and the
+        // other service's own onCreate (LocalServerService) is queued behind this message, so running ~1 s of setup here delayed
+        // ITS startForeground() by that much (measured on mighty-bunting, 2026-12-14). Posted to the end of the main queue, it
+        // runs after both services have promoted themselves. Still the main thread, so nothing below changes thread.
+        Handler(Looper.getMainLooper()).post { if (!destroyed) setUpAfterForeground() }
+    }
+
+    @Volatile
+    private var destroyed = false
+
+    private fun setUpAfterForeground() {
         observeServingState()
         observeCountStatusLineNumber()
         observeDeviceName()
@@ -831,6 +844,7 @@ class PeripheralSyncService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         container.bleSubprocessConnection.tearDownGattServerAndAdvertising()
         // The central/scanning side of Mule sync — started alongside this service in
         // onCreate() above, but never itself tied to this service's own lifecycle before; see

@@ -1,6 +1,7 @@
 package mobile.racemaster.serverstatus
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -138,7 +139,9 @@ class ServerStatusRepository(private val syncClient: MuleSyncClient) {
         usernameFlow: Flow<String?>,
     ) {
         pollingJob?.cancel()
-        pollingJob = scope.launch {
+        // Off the main thread: building and sending each ping (and decoding its reply) is CPU work too, and the first one runs
+        // during the first frame of a cold start, where it was ~25 samples of a stall that cost a service its startForeground() deadline.
+        pollingJob = scope.launch(Dispatchers.IO) {
             baseUrlFlow.collectLatest { baseUrl ->
                 if (baseUrl == null) {
                     _state.value = ServerStatusState(ServerStatus.UNKNOWN, null)

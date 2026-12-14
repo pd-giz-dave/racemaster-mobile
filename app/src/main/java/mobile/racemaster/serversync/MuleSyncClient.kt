@@ -11,6 +11,8 @@ import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
@@ -178,14 +180,28 @@ sealed interface PingOutcome {
  *  app"). OkHttp runs every call, including its own cancellation teardown, on its own internal
  *  dispatcher thread pool regardless of which thread calls cancel(), so this can't happen. */
 class MuleSyncClient {
-    private val client = HttpClient(OkHttp) {
-        install(ContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true })
+    // Built lazily, and never on the main thread: constructing a Ktor client with the OkHttp engine loads a lot of classes and, on
+    // a slow phone, took ~2 s of the main thread inside the first frame (measured on mighty-bunting, 2026-12-14: that stall was
+    // part of a cold start long enough to make a service miss Android's 10 s startForeground() deadline and crash the app).
+    // DefaultAppContainer.warmUpInBackground builds it ahead of first use; [http] covers any caller that gets here first.
+    private val client: HttpClient by lazy {
+        HttpClient(OkHttp) {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
         }
     }
 
+    /** Builds the client now, for a caller that is already off the main thread. */
+    fun warmUp() {
+        client
+    }
+
+    /** The shared client, constructed on an IO thread if nothing has built it yet. */
+    private suspend fun http(): HttpClient = withContext(Dispatchers.IO) { client }
+
     suspend fun login(baseUrl: String, username: String, password: String): LoginResponse {
-        val response = client.post("${baseUrl.trimEnd('/')}/api/auth/login") {
+        val response = http().post("${baseUrl.trimEnd('/')}/api/auth/login") {
             expectSuccess = false
             contentType(ContentType.Application.Json)
             setBody(LoginRequest(username, password))
@@ -202,7 +218,7 @@ class MuleSyncClient {
     // throwing on the non-200 case the way [checkSuccess] deliberately does everywhere else.
     suspend fun ping(baseUrl: String): PingOutcome =
         try {
-            val response = client.get("${baseUrl.trimEnd('/')}/api/ping") {
+            val response = http().get("${baseUrl.trimEnd('/')}/api/ping") {
                 expectSuccess = false
             }
             val statusCode = response.status.value
@@ -228,7 +244,7 @@ class MuleSyncClient {
     // doc for how the null case is handled).
     suspend fun checkAuth(baseUrl: String, token: String): Boolean? {
         val response = try {
-            client.get("${baseUrl.trimEnd('/')}/api/mobile/status") {
+            http().get("${baseUrl.trimEnd('/')}/api/mobile/status") {
                 expectSuccess = false
                 bearerAuth(token)
             }
@@ -246,7 +262,7 @@ class MuleSyncClient {
     // only the lineNumber delta needs to be sent (see MuleRepository.pushToServer). A device
     // absent from the response means the server has nothing for it yet (treat as 0).
     suspend fun getSyncStatus(baseUrl: String, token: String, raceLabel: String): Map<String, Long> {
-        val response = client.get("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/status") {
+        val response = http().get("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/status") {
             expectSuccess = false
             bearerAuth(token)
         }
@@ -259,7 +275,7 @@ class MuleSyncClient {
     // NewRace. See MuleRepository.pushToServer for why the line cursor from getSyncStatus alone
     // isn't enough.
     suspend fun getGenerations(baseUrl: String, token: String, raceLabel: String): Map<String, String?> {
-        val response = client.get("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/generations") {
+        val response = http().get("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/generations") {
             expectSuccess = false
             bearerAuth(token)
         }
@@ -281,7 +297,7 @@ class MuleSyncClient {
         devices: Map<String, List<SyncRecord>>,
         authoritative: List<String> = emptyList(),
     ): MobileSyncResponse {
-        val response = client.post("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}") {
+        val response = http().post("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}") {
             expectSuccess = false
             bearerAuth(token)
             contentType(ContentType.Application.Json)
@@ -308,7 +324,7 @@ class MuleSyncClient {
     // then stored as if it were genuine empty progress data, cluttering the Races page with a
     // spurious entry for every race that simply never had one pushed).
     suspend fun getProgressPages(baseUrl: String, token: String, raceLabel: String, since: String): ProgressPagesResponse? {
-        val response = client.get("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/progress") {
+        val response = http().get("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/progress") {
             expectSuccess = false
             bearerAuth(token)
             parameter("since", since)
@@ -322,7 +338,7 @@ class MuleSyncClient {
     // (so a mule asking on a Bluetooth-only peer's behalf finds the marker in the same folder it
     // pushes that peer's records to). The true race label, or null if not adopted / not reachable.
     suspend fun getAdoption(baseUrl: String, token: String, raceLabel: String, deviceName: String): String? {
-        val response = client.get(
+        val response = http().get(
             "${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}/adoption/${encodePathSegment(deviceName)}",
         ) {
             expectSuccess = false
@@ -336,7 +352,7 @@ class MuleSyncClient {
     // reached it over Bluetooth but can't reach the server itself — see
     // PeripheralSyncService.handleProgressPayload.
     suspend fun postAdoption(baseUrl: String, token: String, fromRaceLabel: String, deviceName: String, targetRaceLabel: String) {
-        val response = client.post("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(fromRaceLabel)}/adoptions") {
+        val response = http().post("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(fromRaceLabel)}/adoptions") {
             expectSuccess = false
             bearerAuth(token)
             contentType(ContentType.Application.Json)
@@ -353,7 +369,7 @@ class MuleSyncClient {
     // exception) for a genuinely empty result — 404 never applies here, an empty list is a valid,
     // ordinary answer ("nothing recent"), unlike getProgress's single-race 404.
     suspend fun getAvailableRaces(baseUrl: String, token: String, maxAgeDays: Int): List<AvailableRace> {
-        val response = client.get("${baseUrl.trimEnd('/')}/api/mobile/races") {
+        val response = http().get("${baseUrl.trimEnd('/')}/api/mobile/races") {
             expectSuccess = false
             bearerAuth(token)
             parameter("maxAgeDays", maxAgeDays)

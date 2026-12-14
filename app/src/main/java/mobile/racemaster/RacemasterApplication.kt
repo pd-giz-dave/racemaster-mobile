@@ -22,7 +22,7 @@ class RacemasterApplication : Application() {
         // deliberately minimal process has nothing to do with Room, DataStore, or any other
         // service's lifecycle.
         if (!isMainProcess()) return
-        container = DefaultAppContainer(this)
+        container = DefaultAppContainer(this).also { it.warmUpInBackground() }
         // Both of these are real main-thread work (opening a GATT server and starting BLE
         // advertising; binding to the system TextToSpeech service) — cheap on a modern phone
         // but, on a slow chipset (confirmed on a Samsung XCover 4), enough to measurably delay

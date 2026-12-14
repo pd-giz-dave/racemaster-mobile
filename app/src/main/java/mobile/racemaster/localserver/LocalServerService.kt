@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -53,11 +55,18 @@ class LocalServerService : Service() {
     override fun onCreate() {
         super.onCreate()
         startForegroundWithNotification()
-        container.localServerRepository.shouldRun
-            .distinctUntilChanged()
-            .onEach { shouldRun -> if (shouldRun) container.localServerRepository.start() else container.localServerRepository.stop() }
-            .launchIn(serviceScope)
+        // Setup after promotion, queued behind whatever is already waiting — see PeripheralSyncService.onCreate's note.
+        Handler(Looper.getMainLooper()).post {
+            if (destroyed) return@post
+            container.localServerRepository.shouldRun
+                .distinctUntilChanged()
+                .onEach { shouldRun -> if (shouldRun) container.localServerRepository.start() else container.localServerRepository.stop() }
+                .launchIn(serviceScope)
+        }
     }
+
+    @Volatile
+    private var destroyed = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
@@ -67,6 +76,7 @@ class LocalServerService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         container.localServerRepository.stop()
         serviceJob.cancel()
         super.onDestroy()
