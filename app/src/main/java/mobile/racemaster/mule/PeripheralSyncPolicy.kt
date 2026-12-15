@@ -101,12 +101,17 @@ internal fun reassembleProgressChunks(chunks: List<ByteArray>): ByteArray =
 internal fun shouldSelfDestructForTransferFailures(transferStreak: Int): Boolean =
     transferStreak >= MuleTuning.TRANSFER_WEDGE_STREAK_THRESHOLD
 
+/** True once the stack has refused to open a GATT server continuously since [failingSinceMillis] (null: not failing) for
+ *  [MuleTuning.GATT_SERVER_OPEN_WEDGE_MILLIS]. Pure so it's directly testable. */
+internal fun shouldSelfDestructForGattServerFailures(failingSinceMillis: Long?, nowMillis: Long): Boolean =
+    failingSinceMillis != null && nowMillis - failingSinceMillis >= MuleTuning.GATT_SERVER_OPEN_WEDGE_MILLIS.inWholeMilliseconds
+
 internal fun shouldSelfDestructForConnectFailures(connectStreak: Int, scanSilentMillis: Long): Boolean =
     connectStreak >= MuleTuning.CONNECT_WEDGE_STREAK_THRESHOLD ||
         (connectStreak >= MuleTuning.SCAN_SILENT_CONNECT_STREAK_THRESHOLD && scanSilentMillis >= MuleTuning.SCAN_SILENT_MILLIS)
 
 /** Which of the watchdog's trigger conditions fired (see [PeripheralSyncService]'s watchdog doc). */
-internal enum class WedgeKind { SCAN, CONNECT, TRANSFER }
+internal enum class WedgeKind { SCAN, CONNECT, TRANSFER, ADVERTISE }
 
 /**
  * Whether the watchdog, firing now for [kind], should reset the Bluetooth adapter rather than only restart `:ble`.

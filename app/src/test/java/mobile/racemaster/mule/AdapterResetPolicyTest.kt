@@ -39,6 +39,12 @@ class AdapterResetPolicyTest {
     }
 
     @Test
+    fun `an advertise wedge escalates like the others and is a separate incident from them`() {
+        assertTrue(decide(kind = WedgeKind.ADVERTISE, lastKillKind = WedgeKind.ADVERTISE))
+        assertFalse(decide(kind = WedgeKind.ADVERTISE, lastKillKind = WedgeKind.TRANSFER))
+    }
+
+    @Test
     fun `too long after the previous restart is a new incident`() {
         assertFalse(decide(now = t0 + window + 1))
         assertTrue(decide(now = t0 + window))

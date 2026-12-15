@@ -570,5 +570,11 @@ class BleSubprocessConnection(private val context: Context) {
         // in the subprocess itself: only the main process knows how to build a smaller
         // AdvertiseData).
         const val ADVERTISE_FAILED_DATA_TOO_LARGE_REASON = "ADVERTISE_FAILED_DATA_TOO_LARGE"
+
+        // Stable sentinel for AdvertisingEvent.Failure.reason when BluetoothManager.openGattServer() returned null: the
+        // stack had no GATT registration slot to give (field-measured on "mighty-bunting", 2026-12-15: 20 client and 3
+        // server registrations held at once, against a limit of about 32, after ~15 hours of peer exchanges). Matched by
+        // PeripheralSyncService, which feeds it to the watchdog as its ADVERTISE wedge.
+        const val OPEN_GATT_SERVER_FAILED_REASON = "openGattServer returned null"
     }
 }

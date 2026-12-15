@@ -14,6 +14,7 @@ import mobile.racemaster.mule.AckPayload
 import mobile.racemaster.mule.DiscoveredDevice
 import mobile.racemaster.mule.MulePullClient
 import mobile.racemaster.mule.MuleRepository
+import mobile.racemaster.mule.MuleTuning
 import mobile.racemaster.mule.PeripheralSyncService
 import mobile.racemaster.mule.PullRequest
 
@@ -156,6 +157,34 @@ class BluetoothStateRepository(private val context: Context) {
     fun recordAdvertisingSuccess() {
         consecutiveAdvertisingFailures = 0
         advertisingWarningFlow.value = null
+        gattServerOpenFailingSinceMillis = null
+        lastAdvertisingSucceededAtMillis = System.currentTimeMillis()
+    }
+
+    /** When advertising last started or refreshed successfully — the watchdog's evidence that a `:ble` restart (or adapter
+     *  reset) cured an advertise wedge. */
+    @Volatile
+    var lastAdvertisingSucceededAtMillis: Long? = null
+        private set
+
+    /** When the current unbroken run of "the stack would not open a GATT server" failures began, null when not failing.
+     *  The stack's GATT registrations were exhausted ([mobile.racemaster.ble.BleSubprocessConnection.OPEN_GATT_SERVER_FAILED_REASON]);
+     *  only a `:ble` restart or a Bluetooth adapter reset frees them, and nothing else retries usefully, so
+     *  [PeripheralSyncService]'s watchdog acts on this once it has lasted long enough. Cleared by [recordAdvertisingSuccess]
+     *  and by [resetGattServerOpenFailure]. */
+    @Volatile
+    var gattServerOpenFailingSinceMillis: Long? = null
+        private set
+
+    @Synchronized
+    fun recordGattServerOpenFailure() {
+        if (gattServerOpenFailingSinceMillis == null) gattServerOpenFailingSinceMillis = System.currentTimeMillis()
+    }
+
+    /** Called once the watchdog has acted, so the failure run is timed afresh against the rebound subprocess. */
+    @Synchronized
+    fun resetGattServerOpenFailure() {
+        gattServerOpenFailingSinceMillis = null
     }
 
     @Synchronized
@@ -264,11 +293,25 @@ class BluetoothStateRepository(private val context: Context) {
      *  nothing at all reached the web app. Fed from [recordTransferOutcome]; read by [PeripheralSyncService]'s watchdog. */
     val transferWedgeStreak: StateFlow<Int> = transferWedgeStreakFlow.asStateFlow()
 
-    /** Records whether one pull from a peer (after its DeviceInfo read had already succeeded) completed. */
-    fun recordTransferOutcome(succeeded: Boolean) {
-        transferWedgeStreakFlow.value = nextConnectWedgeStreak(transferWedgeStreakFlow.value, succeeded)
+    private val lastTransferSuccessByPeer = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Records whether one pull from [peer] (a stable device id; after its DeviceInfo read had already succeeded) completed.
+     *
+     *  A failure only counts toward [transferWedgeStreak] if no OTHER peer completed a pull within
+     *  [MuleTuning.TRANSFER_OTHER_PEER_SUCCESS_WINDOW] ([failureIndicatesStackWedge]): a wedged Bluetooth stack fails every
+     *  peer, so one peer failing while another is being served is that peer's fault (out of range, its own stack in
+     *  trouble), not this phone's. Measured 2026-12-15: a leaf whose GATT slots were exhausted failed every pull for hours
+     *  while the other leaf's pulls kept working, and the mule's watchdog restarted its own healthy `:ble` twice for it. */
+    fun recordTransferOutcome(succeeded: Boolean, peer: String) {
+        val now = System.currentTimeMillis()
         if (succeeded) {
-            lastTransferSucceededAtMillis = System.currentTimeMillis()
+            lastTransferSuccessByPeer[peer] = now
+            transferWedgeStreakFlow.value = 0
+        } else if (failureIndicatesStackWedge(peer, now, lastTransferSuccessByPeer)) {
+            transferWedgeStreakFlow.value = nextConnectWedgeStreak(transferWedgeStreakFlow.value, false)
+        }
+        if (succeeded) {
+            lastTransferSucceededAtMillis = now
             // Whatever the operator was told about a stuck adapter no longer holds once data is flowing again.
             bluetoothStuckWarningFlow.value = null
         }
@@ -385,3 +428,11 @@ internal fun dominantFailurePeer(recentFailurePeerLabels: List<String>): String?
  *  central-connect semaphore takes: every single connect() attempt, against dozens of different
  *  addresses over 17+ minutes, failed identically, with not one success breaking the streak. */
 internal fun nextConnectWedgeStreak(current: Int, succeeded: Boolean): Int = if (succeeded) 0 else current + 1
+
+/** Whether a failed pull from [peer] at [nowMillis] says anything about this phone's own Bluetooth stack: false when a
+ *  different peer completed a pull within [MuleTuning.TRANSFER_OTHER_PEER_SUCCESS_WINDOW] (the stack demonstrably works),
+ *  true otherwise (including when no other peer is known, where nothing can tell the two apart). Pure. */
+internal fun failureIndicatesStackWedge(peer: String, nowMillis: Long, lastSuccessByPeer: Map<String, Long>): Boolean =
+    lastSuccessByPeer.none { (other, at) ->
+        other != peer && nowMillis - at <= MuleTuning.TRANSFER_OTHER_PEER_SUCCESS_WINDOW.inWholeMilliseconds
+    }

@@ -1284,7 +1284,7 @@ class MuleSyncEngine(
                     }.recordingAttempt(peerLabel)
                     showPeerTransfer(TransferKind.VISIT)
                     result.getOrNull()?.let { if (it > 0) { pulledRecordsCounter.addAndGet(it); pushKick.trySend(Unit); pulledHere = true } }
-                    bluetoothStateRepository.recordTransferOutcome(result.isSuccess)
+                    bluetoothStateRepository.recordTransferOutcome(result.isSuccess, freshInfo.deviceId)
                     result.onFailure {
                         tickFailure = "Auto-pull failed: ${it.message}"
                         bleConnectionLog.log("visit", "$peerLabel: pull failed since=$effectiveSince last=${freshInfo.lastLineNumber}: ${it.javaClass.simpleName}: ${it.message}")
@@ -1386,7 +1386,7 @@ class MuleSyncEngine(
                     }.recordingAttempt(peerLabel)
                     showPeerTransfer(TransferKind.VISIT)
                     relayResult.getOrNull()?.let { if (it > 0) { pulledRecordsCounter.addAndGet(it); pushKick.trySend(Unit) } }
-                    bluetoothStateRepository.recordTransferOutcome(relayResult.isSuccess)
+                    bluetoothStateRepository.recordTransferOutcome(relayResult.isSuccess, freshInfo.deviceId)
                     relayResult.onFailure {
                         tickFailure = "Auto-pull failed: ${it.message}"
                         bleConnectionLog.log("visit", "$peerLabel: relay pull of ${entry.originDeviceName} failed: ${it.javaClass.simpleName}: ${it.message}")

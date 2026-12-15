@@ -292,6 +292,19 @@ internal object MuleTuning {
     // BluetoothStateRepository.transferWedgeStreak.
     const val TRANSFER_WEDGE_STREAK_THRESHOLD = 5
 
+    // A failed pull from one peer does not count toward that streak while a DIFFERENT peer completed a pull this recently:
+    // a wedged Bluetooth stack fails every peer, so the stack demonstrably works and the failure is that peer's own. Long
+    // enough to span a quiet spell between one healthy leaf's pulls (a pull only happens when it has new data), short enough
+    // that a real wedge — no pull succeeding anywhere — is still caught within about this window plus the streak time.
+    // See BluetoothStateRepository.failureIndicatesStackWedge.
+    val TRANSFER_OTHER_PEER_SUCCESS_WINDOW = 600_000.milliseconds
+
+    // How long "the stack would not open a GATT server" must have been failing, unbroken, before the watchdog acts. The
+    // advertising retry loop tries every ~3 s, so this is ~20 consecutive failures — well past the few seconds of failures a
+    // Bluetooth toggle or `:ble` rebind produces on its own while the stack comes back up. Measured 2026-12-15 on
+    // "mighty-bunting": GATT registrations exhausted, openGattServer returned null every 3 s for 2+ hours, nothing noticed it.
+    val GATT_SERVER_OPEN_WEDGE_MILLIS = 60_000.milliseconds
+
     // Escalation from restarting the `:ble` subprocess to resetting the Bluetooth adapter (see PeripheralSyncService's
     // watchdog and shouldResetBluetoothAdapter). Field-measured on "zingy-brook", 2026-12-14: from about 03:30 every pull's
     // CONTROL write hung and the watchdog restarted `:ble` ~190 times over 8.5 hours without effect, until Bluetooth was

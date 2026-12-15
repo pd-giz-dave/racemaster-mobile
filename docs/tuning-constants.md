@@ -73,6 +73,10 @@ dependency, its comment says so.
   watchdog's repeat interval while a wedge persists (~3 min: `TRANSFER_WEDGE_STREAK_THRESHOLD` failed pulls),
   or the second firing is never seen as a repeat. `ADAPTER_RESET_MIN_INTERVAL` (15 min) must exceed the
   `PlatformStatusTuning.ADAPTER_OFF_TIMEOUT + ADAPTER_ON_TIMEOUT` (50 s) a reset can take.
+  `MuleTuning.GATT_SERVER_OPEN_WEDGE_MILLIS` (60 s) is how long the ADVERTISE trigger takes to fire again after a
+  `:ble` restart, so it too must stay well under `ADAPTER_RESET_ESCALATION_WINDOW`.
+- **Transfer wedge streak (mule):** `MuleTuning.TRANSFER_OTHER_PEER_SUCCESS_WINDOW` (10 min) is how recently a
+  different peer must have completed a pull for one peer's failures not to count toward `TRANSFER_WEDGE_STREAK_THRESHOLD`.
 
 How these are enforced:
 

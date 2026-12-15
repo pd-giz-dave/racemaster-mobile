@@ -550,7 +550,7 @@ class BleHardwareService : Service() {
         val server = bluetoothManager.openGattServer(this, gattServerCallback)
         if (server == null) {
             Log.w(TAG, "openGattServer() returned null — BLE GATT-server registration slots may be exhausted")
-            callback?.onAdvertisingFailure(requestId, "openGattServer returned null")
+            callback?.onAdvertisingFailure(requestId, BleSubprocessConnection.OPEN_GATT_SERVER_FAILED_REASON)
             return
         }
         gattServer = server

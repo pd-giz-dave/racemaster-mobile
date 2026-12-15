@@ -724,6 +724,11 @@ class PeripheralSyncService : Service() {
      *     the connect streak kept resetting on the successful reads, so neither condition above ever fired and nothing
      *     reached the web app.
      *
+     *  4. [BluetoothStateRepository.gattServerOpenFailingSinceMillis] older than [MuleTuning.GATT_SERVER_OPEN_WEDGE_MILLIS] — added
+     *     after the 2026-12-15 soak, where "mighty-bunting" leaked GATT registrations until the stack had none left:
+     *     `openGattServer` returned null every 3 s for hours, advertising was dead, every pull of it timed out, and nothing
+     *     here noticed because scanning and connecting to others still worked.
+     *
      *  **Escalation to an adapter reset:** the `:ble` restart cannot clear a wedge in the phone's own Bluetooth stack. Measured on
      *  "zingy-brook", 2026-12-14: every pull's CONTROL write hung from about 03:30, this watchdog restarted `:ble` ~190 times
      *  (each rebind looked fine) and nothing reached the web app for 8.5 hours, until Bluetooth was switched off and on by
@@ -761,7 +766,8 @@ class PeripheralSyncService : Service() {
                 val connectWedged = shouldSelfDestructForConnectFailures(connectStreak, scanSilentMillis)
                 val transferStreak = container.bluetoothStateRepository.transferWedgeStreak.value
                 val transferWedged = shouldSelfDestructForTransferFailures(transferStreak)
-                if (!scanWedged && !connectWedged && !transferWedged) continue
+                val advertiseWedged = shouldSelfDestructForGattServerFailures(container.bluetoothStateRepository.gattServerOpenFailingSinceMillis, now)
+                if (!scanWedged && !connectWedged && !transferWedged && !advertiseWedged) continue
                 // .warn, not .log — unlike the heuristic-only version this replaces, this now
                 // triggers a real action (a subprocess kill), so it's worth having on record
                 // regardless of whether Setup Options' logging toggle happens to be on; see
@@ -776,16 +782,22 @@ class PeripheralSyncService : Service() {
                             "no scan/BT activity for ${scanStaleSeconds}s — self-destructing :ble subprocess"
                         },
                     )
-                } else {
+                } else if (transferWedged) {
                     // The transfer-failure trigger is newer than the two above and goes through the logging toggle like
                     // every other diagnostic added with it.
                     container.bleConnectionLog.log(
                         "watchdog",
                         "$transferStreak pulls in a row failed after a successful read, none succeeded — self-destructing :ble subprocess",
                     )
+                } else {
+                    container.bleConnectionLog.warn(
+                        "watchdog",
+                        "the stack has refused to open a GATT server for ${MuleTuning.GATT_SERVER_OPEN_WEDGE_MILLIS.inWholeSeconds}s+ — self-destructing :ble subprocess",
+                    )
                 }
                 val kind = when {
                     transferWedged && !connectWedged && !scanWedged -> WedgeKind.TRANSFER
+                    advertiseWedged && !transferWedged && !connectWedged && !scanWedged -> WedgeKind.ADVERTISE
                     connectWedged -> WedgeKind.CONNECT
                     else -> WedgeKind.SCAN
                 }
@@ -795,6 +807,7 @@ class PeripheralSyncService : Service() {
                         WedgeKind.TRANSFER -> (stateRepository.lastTransferSucceededAtMillis ?: 0L) > killedAt
                         WedgeKind.CONNECT -> (stateRepository.lastConnectSucceededAtMillis ?: 0L) > killedAt
                         WedgeKind.SCAN -> lastScanResultAtMillis > killedAt
+                        WedgeKind.ADVERTISE -> (stateRepository.lastAdvertisingSucceededAtMillis ?: 0L) > killedAt
                     }
                 } ?: false
                 if (shouldResetBluetoothAdapter(kind, now, lastKillKind, lastKillAtMillis, healthySinceLastKill, lastAdapterResetAtMillis)) {
@@ -822,6 +835,7 @@ class PeripheralSyncService : Service() {
                 container.bleSubprocessConnection.selfDestructSubprocess()
                 container.bluetoothStateRepository.resetConnectWedgeStreak()
                 container.bluetoothStateRepository.resetTransferWedgeStreak()
+                container.bluetoothStateRepository.resetGattServerOpenFailure()
                 container.bluetoothStateRepository.recordBleAutoRecovery()
             }
         }
@@ -960,6 +974,9 @@ class PeripheralSyncService : Service() {
                         }
                         container.bleConnectionLog.warn("advertise", "start failed: ${event.reason}")
                         container.bluetoothStateRepository.recordAdvertisingFailure()
+                        if (event.reason == BleSubprocessConnection.OPEN_GATT_SERVER_FAILED_REASON) {
+                            container.bluetoothStateRepository.recordGattServerOpenFailure()
+                        }
                     }
                     // The :ble process's stale-state sweep prefixes its notes "sweep: " so they log under their own tag.
                     is AdvertisingEvent.Diagnostic ->
