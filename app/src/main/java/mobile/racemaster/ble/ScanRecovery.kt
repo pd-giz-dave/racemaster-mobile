@@ -207,6 +207,64 @@ internal class ScanStallTracker(
 }
 
 /**
+ * Spots the Bluetooth stack itself degrading, from how long its scan stalls last (see [ScanStallTracker]).
+ *
+ * Measured over the 2026-12-15/16 soak on all three phones: the average stall — the silence between scan
+ * results while the room was full of advertisers — grew steadily, about 0.4-1 s every hour, from ~3 s on a freshly
+ * enabled stack to 12-16 s after a day or three. At that point every pull of the phone timed out, the leaf missed
+ * its partner and beacons ("Left the pen?" while it hadn't), and the web app showed it offline. Restarting the `:ble`
+ * subprocess did nothing (the growth carried straight on across an app reinstall); switching Bluetooth off and on
+ * returned it to ~3 s at once, on the mule's own adapter reset and on a hand toggle of a leaf.
+ *
+ * So the rule is on the TREND, not one stall: the stack is degraded when, over the last [windowMillis], stalls
+ * that cut a dense stream (the only kind [recordSilence] counts — an empty room's silence says nothing about the
+ * stack) averaged at least [meanThresholdMillis] in BOTH halves of the window, with at least [minStallsPerHalf] in each.
+ * Requiring both halves means one burst of long stalls (a hung GATT link produces 10-40 s ones) can never fire it, and
+ * that it cannot fire until a full window of evidence exists. Pure, so the rule is unit-testable.
+ */
+internal class ScanGapMonitor(
+    private val windowMillis: Long,
+    private val meanThresholdMillis: Long,
+    private val minStallsPerHalf: Int,
+) {
+    private val stalls = ArrayDeque<Pair<Long, Long>>() // (when the silence ended, how long it was)
+
+    /** A silence of [silentMillis] ended at [nowMillis]. Only silences that cut a [denseBefore] stream count. */
+    @Synchronized
+    fun recordSilence(nowMillis: Long, silentMillis: Long, denseBefore: Boolean) {
+        if (denseBefore) stalls.addLast(nowMillis to silentMillis)
+        prune(nowMillis)
+    }
+
+    /** True when the stack looks degraded — see the class doc. */
+    @Synchronized
+    fun degraded(nowMillis: Long): Boolean {
+        prune(nowMillis)
+        val midpoint = nowMillis - windowMillis / 2
+        val (older, newer) = stalls.partition { it.first < midpoint }
+        return halfDegraded(older) && halfDegraded(newer)
+    }
+
+    /** Forget everything — the stack was just reset, so what was measured no longer describes it. */
+    @Synchronized
+    fun reset() = stalls.clear()
+
+    /** The mean silence over the last window, or null with no stalls in it: for the log line that explains a firing. */
+    @Synchronized
+    fun meanMillis(nowMillis: Long): Long? {
+        prune(nowMillis)
+        return if (stalls.isEmpty()) null else stalls.sumOf { it.second } / stalls.size
+    }
+
+    private fun halfDegraded(half: List<Pair<Long, Long>>): Boolean =
+        half.size >= minStallsPerHalf && half.sumOf { it.second } / half.size >= meanThresholdMillis
+
+    private fun prune(nowMillis: Long) {
+        while (stalls.isNotEmpty() && nowMillis - stalls.first().first > windowMillis) stalls.removeFirst()
+    }
+}
+
+/**
  * The main process's view of the BLE process's stall reports (see [ScanStallTracker]): whether the
  * scan is stalled right now, and when the last stall ended, so Count Mode can hold off "Left the pen?"
  * while results are late and give beacons a fair chance to be heard again once they resume.

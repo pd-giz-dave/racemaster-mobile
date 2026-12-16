@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import mobile.racemaster.ble.BleTuning
+import mobile.racemaster.ble.ScanGapMonitor
 import mobile.racemaster.ble.ScanStallHold
 import mobile.racemaster.mule.AckPayload
 import mobile.racemaster.mule.DiscoveredDevice
@@ -250,7 +251,27 @@ class BluetoothStateRepository(private val context: Context) {
     fun recordScanStallStarted() = scanStallHold.stallStarted(System.currentTimeMillis())
 
     /** The BLE process reports results resumed after a silence. */
-    fun recordScanSilenceEnded(denseBefore: Boolean) = scanStallHold.silenceEnded(System.currentTimeMillis(), denseBefore)
+    fun recordScanSilenceEnded(silentMillis: Long, denseBefore: Boolean) {
+        val now = System.currentTimeMillis()
+        scanStallHold.silenceEnded(now, denseBefore)
+        scanGapMonitor.recordSilence(now, silentMillis, denseBefore)
+    }
+
+    private val scanGapMonitor = ScanGapMonitor(
+        windowMillis = MuleTuning.SCAN_GAP_WINDOW.inWholeMilliseconds,
+        meanThresholdMillis = MuleTuning.SCAN_GAP_DEGRADED_MEAN.inWholeMilliseconds,
+        minStallsPerHalf = MuleTuning.SCAN_GAP_MIN_STALLS_PER_HALF,
+    )
+
+    /** True when scan stalls have stayed long for a whole window — the Bluetooth stack is degrading and only a
+     *  reset of the adapter cures it. See [ScanGapMonitor]. */
+    fun isScanGapDegraded(): Boolean = scanGapMonitor.degraded(System.currentTimeMillis())
+
+    /** The mean stall length behind [isScanGapDegraded], for the log. */
+    fun scanGapMeanMillis(): Long? = scanGapMonitor.meanMillis(System.currentTimeMillis())
+
+    /** Forget the stall history — call after the adapter was reset. */
+    fun resetScanGapMonitor() = scanGapMonitor.reset()
 
     /** The BLE process died and was rebound: forget any stall it had reported. */
     fun recordScanSubprocessRestarted() = scanStallHold.reset()

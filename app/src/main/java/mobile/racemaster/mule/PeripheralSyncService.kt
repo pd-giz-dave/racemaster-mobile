@@ -729,6 +729,13 @@ class PeripheralSyncService : Service() {
      *     `openGattServer` returned null every 3 s for hours, advertising was dead, every pull of it timed out, and nothing
      *     here noticed because scanning and connecting to others still worked.
      *
+     *  5. [BluetoothStateRepository.isScanGapDegraded]: scan stalls averaging [MuleTuning.SCAN_GAP_DEGRADED_MEAN]+ across a whole
+     *     [MuleTuning.SCAN_GAP_WINDOW] (see [mobile.racemaster.ble.ScanGapMonitor]) — added after the 2026-12-15/16 soak, where on
+     *     all three phones the stack's stalls grew from ~3 s to 12-16 s over hours, the leaves' pulls timed out and Count Mode
+     *     asked "Left the pen?" falsely, until Bluetooth was toggled. Unlike the others this goes straight to an adapter reset
+     *     (a `:ble` restart does not cure it), still limited to once per [MuleTuning.ADAPTER_RESET_MIN_INTERVAL]. A reset costs
+     *     the radio for ~10-50 s, so on a leaf a runner passing in that gap is missed — against a scan already late by 8 s+.
+     *
      *  **Escalation to an adapter reset:** the `:ble` restart cannot clear a wedge in the phone's own Bluetooth stack. Measured on
      *  "zingy-brook", 2026-12-14: every pull's CONTROL write hung from about 03:30, this watchdog restarted `:ble` ~190 times
      *  (each rebind looked fine) and nothing reached the web app for 8.5 hours, until Bluetooth was switched off and on by
@@ -767,7 +774,8 @@ class PeripheralSyncService : Service() {
                 val transferStreak = container.bluetoothStateRepository.transferWedgeStreak.value
                 val transferWedged = shouldSelfDestructForTransferFailures(transferStreak)
                 val advertiseWedged = shouldSelfDestructForGattServerFailures(container.bluetoothStateRepository.gattServerOpenFailingSinceMillis, now)
-                if (!scanWedged && !connectWedged && !transferWedged && !advertiseWedged) continue
+                val scanGapsDegraded = container.bluetoothStateRepository.isScanGapDegraded()
+                if (!scanWedged && !connectWedged && !transferWedged && !advertiseWedged && !scanGapsDegraded) continue
                 // .warn, not .log — unlike the heuristic-only version this replaces, this now
                 // triggers a real action (a subprocess kill), so it's worth having on record
                 // regardless of whether Setup Options' logging toggle happens to be on; see
@@ -789,13 +797,21 @@ class PeripheralSyncService : Service() {
                         "watchdog",
                         "$transferStreak pulls in a row failed after a successful read, none succeeded — self-destructing :ble subprocess",
                     )
-                } else {
+                } else if (advertiseWedged) {
                     container.bleConnectionLog.warn(
                         "watchdog",
                         "the stack has refused to open a GATT server for ${MuleTuning.GATT_SERVER_OPEN_WEDGE_MILLIS.inWholeSeconds}s+ — self-destructing :ble subprocess",
                     )
                 }
+                if (scanGapsDegraded && !(connectWedged || scanWedged || transferWedged || advertiseWedged)) {
+                    container.bleConnectionLog.warn(
+                        "watchdog",
+                        "scan stalls averaged ${(container.bluetoothStateRepository.scanGapMeanMillis() ?: 0L) / 1000}s over the last " +
+                            "${MuleTuning.SCAN_GAP_WINDOW.inWholeMinutes} min — the Bluetooth stack is degrading",
+                    )
+                }
                 val kind = when {
+                    scanGapsDegraded && !transferWedged && !connectWedged && !scanWedged && !advertiseWedged -> WedgeKind.SCAN_GAPS
                     transferWedged && !connectWedged && !scanWedged -> WedgeKind.TRANSFER
                     advertiseWedged && !transferWedged && !connectWedged && !scanWedged -> WedgeKind.ADVERTISE
                     connectWedged -> WedgeKind.CONNECT
@@ -808,6 +824,7 @@ class PeripheralSyncService : Service() {
                         WedgeKind.CONNECT -> (stateRepository.lastConnectSucceededAtMillis ?: 0L) > killedAt
                         WedgeKind.SCAN -> lastScanResultAtMillis > killedAt
                         WedgeKind.ADVERTISE -> (stateRepository.lastAdvertisingSucceededAtMillis ?: 0L) > killedAt
+                        WedgeKind.SCAN_GAPS -> false // unused: this kind never escalates, see shouldResetBluetoothAdapter
                     }
                 } ?: false
                 if (shouldResetBluetoothAdapter(kind, now, lastKillKind, lastKillAtMillis, healthySinceLastKill, lastAdapterResetAtMillis)) {
@@ -836,6 +853,9 @@ class PeripheralSyncService : Service() {
                 container.bluetoothStateRepository.resetConnectWedgeStreak()
                 container.bluetoothStateRepository.resetTransferWedgeStreak()
                 container.bluetoothStateRepository.resetGattServerOpenFailure()
+                // The history described the stack as it was; after a reset (or this firing, when the reset was refused or
+                // too soon) a fresh window must accumulate before it can fire again.
+                container.bluetoothStateRepository.resetScanGapMonitor()
                 container.bluetoothStateRepository.recordBleAutoRecovery()
             }
         }

@@ -300,3 +300,67 @@ class ScanForwardFilterTest {
         assertFalse(ScanForwardFilter.isOurs(null, listOf(java.util.UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"))))
     }
 }
+
+class ScanGapMonitorTest {
+    private val window = 600_000L
+    private val monitor = ScanGapMonitor(windowMillis = window, meanThresholdMillis = 8_000L, minStallsPerHalf = 10)
+    private val t0 = 10_000_000L
+
+    /** [count] dense stalls of [silentMillis], evenly spread over [fromMillis, toMillis). */
+    private fun stalls(fromMillis: Long, toMillis: Long, count: Int, silentMillis: Long, dense: Boolean = true) {
+        for (i in 0 until count) monitor.recordSilence(fromMillis + (toMillis - fromMillis) * i / count, silentMillis, dense)
+    }
+
+    @Test
+    fun `long stalls through both halves of the window are degraded`() {
+        stalls(t0, t0 + window, 60, 12_000)
+        assertTrue(monitor.degraded(t0 + window))
+    }
+
+    @Test
+    fun `healthy stalls are not degraded`() {
+        stalls(t0, t0 + window, 100, 4_000)
+        assertFalse(monitor.degraded(t0 + window))
+    }
+
+    @Test
+    fun `one burst of long stalls cannot fire it`() {
+        stalls(t0, t0 + window / 2 - 1, 60, 4_000)
+        stalls(t0 + window / 2, t0 + window, 60, 30_000)
+        assertFalse(monitor.degraded(t0 + window))
+    }
+
+    @Test
+    fun `it cannot fire until a whole window of evidence exists`() {
+        stalls(t0, t0 + window / 2, 60, 12_000)
+        assertFalse(monitor.degraded(t0 + window / 2))
+    }
+
+    @Test
+    fun `too few stalls in a half is not enough`() {
+        stalls(t0, t0 + window / 2 - 1, 9, 12_000)
+        stalls(t0 + window / 2, t0 + window, 60, 12_000)
+        assertFalse(monitor.degraded(t0 + window))
+    }
+
+    @Test
+    fun `silences that did not cut a dense stream are not counted`() {
+        stalls(t0, t0 + window, 100, 30_000, dense = false)
+        assertFalse(monitor.degraded(t0 + window))
+        assertEquals(null, monitor.meanMillis(t0 + window))
+    }
+
+    @Test
+    fun `old stalls age out of the window`() {
+        stalls(t0, t0 + window, 60, 12_000)
+        assertFalse(monitor.degraded(t0 + 3 * window))
+    }
+
+    @Test
+    fun `reset forgets everything and the mean is reported for the log`() {
+        stalls(t0, t0 + window, 60, 12_000)
+        assertEquals(12_000L, monitor.meanMillis(t0 + window))
+        monitor.reset()
+        assertFalse(monitor.degraded(t0 + window))
+    }
+}

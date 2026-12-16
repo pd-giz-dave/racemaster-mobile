@@ -305,6 +305,17 @@ internal object MuleTuning {
     // "mighty-bunting": GATT registrations exhausted, openGattServer returned null every 3 s for 2+ hours, nothing noticed it.
     val GATT_SERVER_OPEN_WEDGE_MILLIS = 60_000.milliseconds
 
+    // The scan-gap trigger (see ScanGapMonitor and PeripheralSyncService's watchdog): reset the Bluetooth adapter when the
+    // average scan stall stays at or above SCAN_GAP_DEGRADED_MEAN in both halves of SCAN_GAP_WINDOW. Measured 2026-12-15/16 on
+    // all three soak phones: the average stall started at ~3 s on a fresh stack and grew 0.4-1 s an hour; Count Mode's false
+    // "Left the pen?" prompts and pull timeouts began around 12 s, and a Bluetooth toggle cured it instantly. 8 s is
+    // comfortably past a healthy stack (3-5 s) and well short of the 12 s where it hurts, so on the fastest-degrading phone
+    // ("mighty-bunting", ~1 s/h) it fires about every 5 hours. 10 minutes holds 100+ stalls at the rates seen (170-200 an
+    // hour), so 10 per half (a fifth of what a half normally holds) is a modest floor against a sparse window.
+    val SCAN_GAP_DEGRADED_MEAN = 8_000.milliseconds
+    val SCAN_GAP_WINDOW = 600_000.milliseconds
+    const val SCAN_GAP_MIN_STALLS_PER_HALF = 10
+
     // Escalation from restarting the `:ble` subprocess to resetting the Bluetooth adapter (see PeripheralSyncService's
     // watchdog and shouldResetBluetoothAdapter). Field-measured on "zingy-brook", 2026-12-14: from about 03:30 every pull's
     // CONTROL write hung and the watchdog restarted `:ble` ~190 times over 8.5 hours without effect, until Bluetooth was

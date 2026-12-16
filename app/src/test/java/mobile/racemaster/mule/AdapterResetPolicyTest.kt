@@ -45,6 +45,19 @@ class AdapterResetPolicyTest {
     }
 
     @Test
+    fun `scan gaps go straight to a reset without a previous restart or a repeat`() {
+        assertTrue(decide(kind = WedgeKind.SCAN_GAPS, lastKillKind = null, lastKillAt = null))
+        assertTrue(decide(kind = WedgeKind.SCAN_GAPS, lastKillKind = WedgeKind.TRANSFER, healthy = true))
+    }
+
+    @Test
+    fun `scan gaps still respect the minimum interval between resets`() {
+        val now = t0 + 3 * 60_000
+        assertFalse(decide(kind = WedgeKind.SCAN_GAPS, lastKillKind = null, lastKillAt = null, now = now, lastResetAt = now - minInterval + 1))
+        assertTrue(decide(kind = WedgeKind.SCAN_GAPS, lastKillKind = null, lastKillAt = null, now = now, lastResetAt = now - minInterval))
+    }
+
+    @Test
     fun `too long after the previous restart is a new incident`() {
         assertFalse(decide(now = t0 + window + 1))
         assertTrue(decide(now = t0 + window))

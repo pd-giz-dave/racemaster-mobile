@@ -75,6 +75,10 @@ dependency, its comment says so.
   `PlatformStatusTuning.ADAPTER_OFF_TIMEOUT + ADAPTER_ON_TIMEOUT` (50 s) a reset can take.
   `MuleTuning.GATT_SERVER_OPEN_WEDGE_MILLIS` (60 s) is how long the ADVERTISE trigger takes to fire again after a
   `:ble` restart, so it too must stay well under `ADAPTER_RESET_ESCALATION_WINDOW`.
+- **Scan-gap reset (all roles):** `MuleTuning.SCAN_GAP_DEGRADED_MEAN` (8 s) must stay above the stall length of a healthy stack
+  (3-5 s measured) and below where Count Mode's false "Left the pen?" and pull timeouts begin (~12 s). `SCAN_GAP_WINDOW` (10 min)
+  is judged in two halves, each needing `SCAN_GAP_MIN_STALLS_PER_HALF` stalls, so it also sets the earliest the trigger can fire
+  after a reset; it must stay shorter than `ADAPTER_RESET_MIN_INTERVAL` (15 min) so the interval, not the window, is the limit.
 - **Transfer wedge streak (mule):** `MuleTuning.TRANSFER_OTHER_PEER_SUCCESS_WINDOW` (10 min) is how recently a
   different peer must have completed a pull for one peer's failures not to count toward `TRANSFER_WEDGE_STREAK_THRESHOLD`.
 

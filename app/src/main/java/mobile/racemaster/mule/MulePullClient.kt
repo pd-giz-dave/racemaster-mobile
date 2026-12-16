@@ -365,7 +365,7 @@ class MulePullClient(
                     }
                     ScanHealthEvent.StallStarted -> bluetoothStateRepository.recordScanStallStarted()
                     is ScanHealthEvent.SilenceEnded -> {
-                        bluetoothStateRepository.recordScanSilenceEnded(event.denseBefore)
+                        bluetoothStateRepository.recordScanSilenceEnded(event.silentMillis, event.denseBefore)
                         // Every silence of a few seconds — see ScanStallTracker for the pattern this
                         // exists to pin down. denseBefore=true is the abrupt-cut signature.
                         bleConnectionLog.warn("scan-stall", "no scan results for ${event.silentMillis}ms; denseBefore=${event.denseBefore}")

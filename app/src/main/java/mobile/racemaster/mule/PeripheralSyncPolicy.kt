@@ -111,7 +111,7 @@ internal fun shouldSelfDestructForConnectFailures(connectStreak: Int, scanSilent
         (connectStreak >= MuleTuning.SCAN_SILENT_CONNECT_STREAK_THRESHOLD && scanSilentMillis >= MuleTuning.SCAN_SILENT_MILLIS)
 
 /** Which of the watchdog's trigger conditions fired (see [PeripheralSyncService]'s watchdog doc). */
-internal enum class WedgeKind { SCAN, CONNECT, TRANSFER, ADVERTISE }
+internal enum class WedgeKind { SCAN, CONNECT, TRANSFER, ADVERTISE, SCAN_GAPS }
 
 /**
  * Whether the watchdog, firing now for [kind], should reset the Bluetooth adapter rather than only restart `:ble`.
@@ -130,7 +130,12 @@ internal fun shouldResetBluetoothAdapter(
     healthySinceLastKill: Boolean,
     lastResetAtMillis: Long?,
 ): Boolean {
-    if (lastKillKind != kind || lastKillAtMillis == null || healthySinceLastKill) return false
-    if (nowMillis - lastKillAtMillis > MuleTuning.ADAPTER_RESET_ESCALATION_WINDOW.inWholeMilliseconds) return false
+    // SCAN_GAPS is the one kind that goes straight to a reset: it is a measured trend of the stack itself degrading, and a
+    // `:ble` restart is known not to cure it (the growth carried on across restarts and a reinstall), so waiting for a
+    // second firing would only add a window of the same misbehaviour. Only the minimum interval applies.
+    if (kind != WedgeKind.SCAN_GAPS) {
+        if (lastKillKind != kind || lastKillAtMillis == null || healthySinceLastKill) return false
+        if (nowMillis - lastKillAtMillis > MuleTuning.ADAPTER_RESET_ESCALATION_WINDOW.inWholeMilliseconds) return false
+    }
     return lastResetAtMillis == null || nowMillis - lastResetAtMillis >= MuleTuning.ADAPTER_RESET_MIN_INTERVAL.inWholeMilliseconds
 }
