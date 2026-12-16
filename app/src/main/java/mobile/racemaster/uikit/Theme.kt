@@ -9,7 +9,10 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 
 private val DarkColorScheme = darkColorScheme(
     primary = Purple80,
@@ -50,9 +53,15 @@ fun RacemasterMobileTheme(
         else -> LightColorScheme
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+    // Ignore the phone's font-size setting: text here is sized in sp, so a phone left on a larger font step (a factory-reset
+    // "humble-ibis" arrived on 1.1 while its identical sibling was on 1.0) laid its rows out taller than the others while the
+    // dp gaps stayed put. These are single-purpose timing phones read at arm's length and the layouts are designed at 1.0, so
+    // every phone should look the same. Only this app's windows are affected; the phone's own setting is untouched.
+    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1f)) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }
