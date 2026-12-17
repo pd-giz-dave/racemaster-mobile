@@ -80,7 +80,8 @@ data class CloseModeUiState(
     // Every beacon currently heard, closed or not — never filtered by close state, which is
     // exactly what lets an already-closed beacon that's been turned back on keep showing up
     // instead of silently vanishing or being rejected (TODO.md's "allow for a beacon to be
-    // re-presented" — see HistoryAction.CLOSE's own doc).
+    // re-presented" — see HistoryAction.CLOSE's own doc). A beacon just closed successfully is the exception: it is
+    // dropped at once (see CloseModeViewModel.dropFromNearby) and listed again only when a later scan hears it.
     val nearbyBeacons: List<NearbyBeaconUi> = emptyList(),
     // In bib order — replaces an earlier "Outstanding" list here, judged redundant with the
     // nearby list's own "closed ×N" status tags (TODO.md). Reactively derived from
@@ -431,9 +432,21 @@ class CloseModeViewModel(
         beaconRepository.powerOff()
             .onSuccess {
                 closeModeRepository.recordClose(raceId, beacon.beaconNumber, beacon.bibNumber, batteryPercent)
+                dropFromNearby(beacon)
                 showCloseResult(beacon.beaconNumber, success = true)
             }
             .onFailure { showCloseResult(beacon.beaconNumber, success = false) }
+    }
+
+    /** A beacon that has just been powered off is no longer there: remove it from the nearby list now rather than letting
+     *  it linger for [CloseModeTuning.STALE_AFTER_MILLIS] after its last advertisement, and refresh the list at once rather
+     *  than at the next recompute tick. It comes back only if a later scan hears it advertising again (a beacon turned back
+     *  on — see [handleReopenDetection]), which re-adds it through [collectAdvertisements] like any new sighting. */
+    private fun dropFromNearby(beacon: NearbyBeaconUi) {
+        trackingByAddress.entries.removeAll { (address, tracking) ->
+            address == beacon.advertisement.address || tracking.beaconNumber == beacon.beaconNumber
+        }
+        recompute()
     }
 
     /** "Stop" — see [CloseModeUiState.canStopCloseMode]'s own doc for why this is gated on the
