@@ -35,7 +35,9 @@ import com.juul.kable.AndroidPeripheral
 import com.juul.kable.KableInitializer
 import com.juul.kable.ObsoleteKableApi
 import com.juul.kable.Peripheral
+import com.juul.kable.Filter
 import com.juul.kable.Scanner
+import com.juul.kable.ScannerBuilder
 import com.juul.kable.State
 import com.juul.kable.WriteType
 import com.juul.kable.characteristicOf
@@ -107,20 +109,42 @@ import kotlin.uuid.toKotlinUuid
 @OptIn(ExperimentalUuidApi::class, ExperimentalCoroutinesApi::class)
 class BleHardwareService : Service() {
 
+    /** Hands Android the same "what is ours" rule [ScanForwardFilter.isOurs] applies afterwards, as native
+     *  [ScanFilter][android.bluetooth.le.ScanFilter]s. Without any, Android 8.1+ stops delivering scan results the moment the
+     *  screen turns off (confirmed on humble-ibis, 2026-12-18: 284 results per 30 s, then none within 10 s of the power
+     *  button, resuming on wake) — beacons and peers go unseen while an operator's phone is "off". A filtered scan keeps
+     *  running; see [ScanForwardFilter]. */
+    @OptIn(ObsoleteKableApi::class)
+    private fun ScannerBuilder.matchOurAdverts() {
+        filters {
+            ScanForwardFilter.NATIVE_SERVICE_UUIDS.forEach { uuid -> match { services = listOf(uuid.toKotlinUuid()) } }
+            ScanForwardFilter.NATIVE_SERVICE_DATA_UUIDS.forEach { uuid ->
+                // Present-with-any-data, spelled as one data byte under a zero mask (what Google's own scans use). A null
+                // data is handed to Android as-is on Android 16, whose stack then drops the whole filter and matches
+                // everything (seen on witty-warbler's `dumpsys bluetooth_manager`: an empty filter with all the results).
+                match { serviceData = listOf(Filter.ServiceData(uuid.toKotlinUuid(), byteArrayOf(0), byteArrayOf(0))) }
+            }
+        }
+    }
+
     private var callback: IBleHardwareCallback? = null
 
     // Moved verbatim from MulePullClient (see its own doc, before this plan, for the field
     // evidence behind SCAN_MODE_BALANCED/two-pre-built-Scanners/the retryWhen below) — this
     // process is now the only place a real Kable Scanner is ever constructed.
     @OptIn(ObsoleteKableApi::class)
-    private val balancedScanner = Scanner {
-        scanSettings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+    private fun buildScanner(scanMode: Int, filtered: Boolean) = Scanner {
+        scanSettings = ScanSettings.Builder().setScanMode(scanMode).build()
+        if (filtered) matchOurAdverts()
     }
 
-    @OptIn(ObsoleteKableApi::class)
-    private val lowLatencyScanner = Scanner {
-        scanSettings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-    }
+    private val balancedScanner = buildScanner(ScanSettings.SCAN_MODE_BALANCED, filtered = true)
+    private val lowLatencyScanner = buildScanner(ScanSettings.SCAN_MODE_LOW_LATENCY, filtered = true)
+    private val balancedScannerUnfiltered = buildScanner(ScanSettings.SCAN_MODE_BALANCED, filtered = false)
+    private val lowLatencyScannerUnfiltered = buildScanner(ScanSettings.SCAN_MODE_LOW_LATENCY, filtered = false)
+
+    // Which pair the next session uses — see ScanFilterChoice.
+    private var scanFiltered = ScanFilterChoice.initial(android.os.Build.VERSION.SDK_INT)
 
     // Live-switched by setLowLatencyScanning, read by whichever flatMapLatest scanStart below
     // is currently collecting — a command, not a per-session parameter, since a mode change
@@ -171,9 +195,16 @@ class BleHardwareService : Service() {
                     }
                 }
             }
+            val filteredThisSession = scanFiltered
             val collector = launch {
                 desiredLowLatencyScanning
-                    .flatMapLatest { ll -> (if (ll) lowLatencyScanner else balancedScanner).advertisements }
+                    .flatMapLatest { ll ->
+                        val scanner = when {
+                            filteredThisSession -> if (ll) lowLatencyScanner else balancedScanner
+                            else -> if (ll) lowLatencyScannerUnfiltered else balancedScannerUnfiltered
+                        }
+                        scanner.advertisements
+                    }
                     .retryWhen { cause, _ ->
                         if (cause is CancellationException) throw cause
                         Log.w(TAG, "shared BLE scan failed — retrying", cause)
@@ -208,6 +239,11 @@ class BleHardwareService : Service() {
             collector.join()
             reporter.cancel()
             if (!isActive) break
+            val filteredNext = ScanFilterChoice.next(filteredThisSession, restartReason)
+            scanFiltered = filteredNext
+            if (filteredNext != filteredThisSession) {
+                Log.w(TAG, "shared BLE scan was silent — retrying ${if (filteredNext) "with" else "without"} native filters")
+            }
             when (restartReason) {
                 // A planned replacement, not a failure: straight back on the air, no retry delay.
                 ScanRestartReason.TOO_OLD -> {

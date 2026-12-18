@@ -226,3 +226,30 @@ peer link between two count phones, held for the whole race) can also be listed 
 connection, with no server-side traffic because everything flows the other way. The first sweeper judged it idle and
 rebuilt the GATT server every 10 minutes for four hours (mighty-bunting, soak5). `planStaleLinkSweep` now takes the set
 of outbound links and never cancels them or counts them towards a rebuild.
+
+## A phone with its screen off stops hearing an unfiltered scan
+
+Android 8.1+ stops delivering results to a scan that has no filters the moment the screen turns off. Measured on
+humble-ibis (SM-G390F, Android 9), 2026-12-18: 284 results per 30 s, none within 10 s of the power button, back on wake.
+Beacons and peers were unseen while an operator's phone was "off", and Count Mode asked "Left the pen?". Advertising and
+GATT sync were not affected (the mule kept pulling).
+
+**Fix.** `BleHardwareService.matchOurAdverts` gives the scan native filters: the Mule service UUID for phones
+(`ScanForwardFilter.NATIVE_SERVICE_UUIDS`; the Mule Mode marker UUID always rides in the same packet, so it needs no filter
+of its own) and the DX-CP27's vendor service data `0xFEAB` for beacons (`NATIVE_SERVICE_DATA_UUIDS`; Android cannot match a
+name prefix such as `RM.NNN±P`, and `0xFEAB` is in every advert the beacon sends). `ScanForwardFilter.isOurs` still runs on
+what gets through. The service data is `00` under mask `00`, not null: Android 16 turned a null-data filter into an empty
+match-all one. Both Android 9 test phones deliver about 350-550 results per 30 s this way, screen on or off, and a named
+beacon (`RM.001-64`) was seen with the screen off. Side effect: the raw stream the stall tracker watches is now only our
+adverts, not every device in the room.
+
+**Only on Android 14 and older (`ScanFilterChoice`).** Android 15+ shares a small pool of hardware filter slots between all
+apps (30 on the Android 16 SM-G556B, 27 of them held by Samsung's own beacon manager, mcfserver, mcfds and Google Play
+Services) and blocks a scan whose filters do not fit (`dumpsys bluetooth_manager`: `Blocked: 3 filters of mobile.racemaster
+becuz only 0 slots left`). On witty-warbler the filtered scan worked for 10 minutes with the screen off, then the planned
+restart came back blocked and the app's scans delivered nothing at all, unfiltered retries included. Those phones start
+unfiltered, as before, so screen-off scanning is **not** solved there. A scan that goes silent for 30 s is retried the
+other way (filtered / unfiltered) on every phone. The adapter's `isOffloadedFilteringSupported()` is true on both models,
+so the SDK level is the gate. Not yet known: whether Android 10-14 phones with hardware filter pools behave like the 16.
+
+**Open.** The watchdog counts transfer activity as life, so a scan that is dead while the phone still syncs is not flagged.

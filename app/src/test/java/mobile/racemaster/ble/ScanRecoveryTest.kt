@@ -299,6 +299,22 @@ class ScanForwardFilterTest {
     fun `an unrelated service does not get through`() {
         assertFalse(ScanForwardFilter.isOurs(null, listOf(java.util.UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"))))
     }
+
+    @Test
+    fun `the native filters cover every phone this rule forwards`() {
+        // Android drops a result the native filter does not match before isOurs sees it. Every phone advertises SERVICE_UUID
+        // (the marker UUID only ever rides beside it), so that one filter is enough for phones.
+        assertEquals(listOf(mobile.racemaster.mule.MuleGattProfile.SERVICE_UUID), ScanForwardFilter.NATIVE_SERVICE_UUIDS)
+        assertTrue(ScanForwardFilter.NATIVE_SERVICE_UUIDS.all { ScanForwardFilter.isOurs(null, listOf(it)) })
+    }
+
+    @Test
+    fun `beacons are matched natively by the vendor service data every DX-CP27 advert carries`() {
+        assertEquals(
+            listOf(mobile.racemaster.beacons.DxCp27Protocol.VENDOR_IDENTITY_SERVICE_UUID),
+            ScanForwardFilter.NATIVE_SERVICE_DATA_UUIDS,
+        )
+    }
 }
 
 class ScanGapMonitorTest {
@@ -362,5 +378,29 @@ class ScanGapMonitorTest {
         assertEquals(12_000L, monitor.meanMillis(t0 + window))
         monitor.reset()
         assertFalse(monitor.degraded(t0 + window))
+    }
+}
+
+class ScanFilterChoiceTest {
+    @Test
+    fun `old Androids start filtered, Android 15 and newer start unfiltered`() {
+        assertTrue(ScanFilterChoice.initial(sdkInt = 28))
+        assertTrue(ScanFilterChoice.initial(sdkInt = 34))
+        assertFalse(ScanFilterChoice.initial(sdkInt = 35))
+        assertFalse(ScanFilterChoice.initial(sdkInt = 36))
+    }
+
+    @Test
+    fun `a silent scan is retried the other way`() {
+        assertFalse(ScanFilterChoice.next(filtered = true, restartReason = ScanRestartReason.SILENT))
+        assertTrue(ScanFilterChoice.next(filtered = false, restartReason = ScanRestartReason.SILENT))
+    }
+
+    @Test
+    fun `a planned replacement or an ended flow keeps the choice`() {
+        assertTrue(ScanFilterChoice.next(filtered = true, restartReason = ScanRestartReason.TOO_OLD))
+        assertFalse(ScanFilterChoice.next(filtered = false, restartReason = ScanRestartReason.TOO_OLD))
+        assertTrue(ScanFilterChoice.next(filtered = true, restartReason = null))
+        assertFalse(ScanFilterChoice.next(filtered = false, restartReason = null))
     }
 }

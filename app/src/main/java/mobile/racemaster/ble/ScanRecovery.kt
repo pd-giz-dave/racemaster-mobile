@@ -148,6 +148,31 @@ internal class ScanRestartPolicy(
     }
 }
 
+/**
+ * Whether the next native scan carries the native [ScanForwardFilter] filters or none.
+ *
+ * Filters keep Android 8.1+ delivering results with the screen off, but a phone has a fixed pool of them shared by every
+ * app (30 on witty-warbler, a Samsung SM-G556B on Android 16) and a scan whose filters do not fit is blocked outright: it
+ * delivers nothing, however the screen is. Seen live 2026-12-18: Samsung's own beacon manager took 9-10 slots as the screen
+ * woke and this app's 3 were refused ("Blocked: 3 filters of mobile.racemaster becuz only 0 slots left" in
+ * `dumpsys bluetooth_manager`), so detection stopped completely with the screen on. An unfiltered scan has no such
+ * dependency, only the screen-off suspension. So a scan that goes silent is retried the other way: whichever of the two
+ * the phone will actually deliver results for wins, and it stays until it too goes silent. Pure, so it is unit-testable.
+ */
+internal object ScanFilterChoice {
+    /** Which way the very first scan goes. Android 15+ (SDK 35) shares a small pool of hardware filter slots between every app
+     *  and blocks a scan whose filters do not fit; on the Android 16 SM-G556B that scan went completely silent, unfiltered
+     *  retries included (witty-warbler, 2026-12-18). Those phones start unfiltered, as this app always did. Older Androids
+     *  start filtered: the Android 9 SM-G390F keeps delivering with the screen off that way and showed no such blocking.
+     *  (The adapter's own isOffloadedFilteringSupported() says true on both, so it cannot tell them apart.) */
+    fun initial(sdkInt: Int): Boolean = sdkInt < FIRST_SDK_WITH_FILTER_SLOT_BLOCKING
+
+    private const val FIRST_SDK_WITH_FILTER_SLOT_BLOCKING = 35
+
+    fun next(filtered: Boolean, restartReason: ScanRestartReason?): Boolean =
+        if (restartReason == ScanRestartReason.SILENT) !filtered else filtered
+}
+
 /** One finished scan silence: how long no results arrived, and whether the scan had been delivering
  *  a dense stream just before it stopped (the signature of a stall, see [ScanStallTracker]). */
 internal data class ScanStall(val silentMillis: Long, val denseBefore: Boolean)
@@ -326,8 +351,30 @@ internal class ScanStallHold(
  * to anyone: every consumer of the shared scan already discards all of it. The one thing that needs
  * unfiltered results, programming a beacon, runs its own scan (DxCp27Client) and never passes
  * through here. Pure, so the rule is unit-testable.
+ *
+ * The same rule is also given to Android as native scan filters ([NATIVE_SERVICE_UUIDS], [NATIVE_SERVICE_DATA_UUIDS]):
+ * a scan with no filter is suspended by Android 8.1+ whenever the screen is off, and a filtered one is not. This
+ * function still runs on whatever the native filter lets through, since the native filter is only as exact as
+ * Android's matching allows. Side effect: the raw stream the stall tracker watches is now just our adverts, not every
+ * device in the room.
  */
 internal object ScanForwardFilter {
+    /** The service UUID every RaceMaster phone's primary advertisement carries. The Mule Mode marker UUID is deliberately not
+     *  here: it only ever rides in the same packet as this one (see PeripheralSyncService.buildPrimaryAdvertiseData), so
+     *  this one alone matches every phone, and each native filter costs one of the phone's shared, limited filter slots. */
+    val NATIVE_SERVICE_UUIDS: List<java.util.UUID> = listOf(
+        mobile.racemaster.mule.MuleGattProfile.SERVICE_UUID,
+    )
+
+    /** Service-data UUIDs identifying one of our beacons. [isOurs] recognises a beacon by its `RM.NNN±P` name, which
+     *  Android's native filter cannot match (exact names only, no prefix), so the native filter takes the beacon
+     *  hardware's own vendor service data instead: present in every advertisement the DX-CP27 sends whatever its slots are
+     *  configured to (see [mobile.racemaster.beacons.DxCp27Protocol.VENDOR_IDENTITY_SERVICE_UUID]). A beacon without it
+     *  would be dropped before [isOurs] ever saw it. */
+    val NATIVE_SERVICE_DATA_UUIDS: List<java.util.UUID> = listOf(
+        mobile.racemaster.beacons.DxCp27Protocol.VENDOR_IDENTITY_SERVICE_UUID,
+    )
+
     fun isOurs(name: String?, serviceUuids: Collection<java.util.UUID>): Boolean {
         if (name != null && mobile.racemaster.beacons.DxCp27Protocol.parseRaceDeviceName(name) != null) return true
         return mobile.racemaster.mule.MuleGattProfile.SERVICE_UUID in serviceUuids ||
