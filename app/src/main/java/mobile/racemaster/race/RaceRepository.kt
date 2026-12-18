@@ -598,6 +598,10 @@ class RaceRepository(
     suspend fun getHistorySinceLineNumber(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity> =
         historyLineDao.getSinceLineNumber(raceId, sinceLineNumber)
 
+    // The highest line number this race has written, re-emitted on every insert — see
+    // HistoryLineDao.observeMaxLineNumber (what the WiFi server's "wait" route wakes on).
+    fun observeMaxLineNumber(raceId: Long): Flow<Long?> = historyLineDao.observeMaxLineNumber(raceId)
+
     // How recently this race's own history was actually edited — used by
     // MuleRepository.pushToServer to decide whether a race with no recent activity is still
     // worth checking against the server (the same staleness rule a Mule-pulled source already

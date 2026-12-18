@@ -18,7 +18,9 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.RelayManifestEntry
@@ -54,6 +56,11 @@ private const val TAG = "LocalHttpServer"
  *    never pulled from). At most [LocalServerTuning.HISTORY_PAGE_RECORDS] records, lowest line
  *    first; `more: true` in the reply tells the caller to pull again at once from the highest
  *    line it received.
+ *  - `GET /api/local/{raceLabel}/wait?since=&holdMs=` — `/history`, but held open (up to `holdMs`, clamped to
+ *    [LocalServerTuning]'s bounds) until a line past `since` is written, so a bib closed on a Close phone
+ *    reaches the web app the moment it is closed instead of at its next poll (see [waitForNewLines]).
+ *    Answers like `/history`, so the new records arrive in the reply; an empty reply is the hold running out.
+ *    A phone build without this route answers 404, and the web app then just polls.
  *  - `GET /api/local/relay/manifest` — every other, genuinely different device this Mule is
  *    holding pulled (via BLE) but not-yet-forwarded records for — see [LocalRelayManifestResponse].
  *  - `GET /api/local/relay/history?sourceDeviceId=&sourceRaceLabel=&since=` — that one relayed
@@ -138,6 +145,21 @@ class LocalHttpServer(
         Log.i(TAG, "healed: ${lineNumbers.size} relayed line(s) of \"$sourceRaceLabel\" up to $since were unconfirmed but the web app holds them")
     }
 
+    // One page of this phone's own history past [since], lowest lines first (the query is ORDER BY lineNumber),
+    // at most LocalServerTuning.HISTORY_PAGE_RECORDS. The web app resumes from the highest line it got, so the
+    // rest arrives on its next request. Shared by /history and /wait.
+    private suspend fun historyReply(raceLabel: String, since: Long): LocalSyncPullResponse {
+        val race = raceRepository.getRaceByLabel(raceLabel) ?: return LocalSyncPullResponse(emptyList(), more = false)
+        return dataTransfers.whileActive("Web app (WiFi): reading history") {
+            backfillOwnRaceAck(race.id, raceLabel, since)
+            val rows = raceRepository.getHistorySinceLineNumber(race.id, since)
+            val records = rows.take(LocalServerTuning.HISTORY_PAGE_RECORDS)
+                .map { it.toSyncRecord(race.timeModeStartedAtMillis) }
+            recordServed("own|$raceLabel", records.map { it.lineNumber })
+            LocalSyncPullResponse(records, more = rows.size > LocalServerTuning.HISTORY_PAGE_RECORDS)
+        }
+    }
+
     // Counts [lineNumbers] of a history reply against what was served before on [key], then moves the mark.
     private fun recordServed(key: String, lineNumbers: List<Long>) {
         if (lineNumbers.isEmpty()) return
@@ -212,22 +234,25 @@ class LocalHttpServer(
                     wifiWebAppStatusRepository.recordSeen()
                     val raceLabel = call.parameters["raceLabel"].orEmpty()
                     val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+                    call.respond(historyReply(raceLabel, since))
+                }
+
+                // Like /history, but when nothing past `since` has been written yet the request is held open
+                // (up to `holdMs`, clamped) and answered the moment a line is, so the web app hears of a bib
+                // closed on a Close phone straight away instead of at its next poll. The reply is a history
+                // reply, so the new records arrive in it with no further request. An empty reply is just the
+                // hold running out: the web app asks again. Older phone builds have no such route (404), which
+                // is how the web app knows to keep polling.
+                get("/api/local/{raceLabel}/wait") {
+                    if (!call.requireLocalToken(currentToken())) return@get
+                    wifiWebAppStatusRepository.recordSeen()
+                    val raceLabel = call.parameters["raceLabel"].orEmpty()
+                    val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+                    val holdMs = clampWaitHoldMs(call.request.queryParameters["holdMs"]?.toLongOrNull())
                     val race = raceRepository.getRaceByLabel(raceLabel)
-                    if (race == null) {
-                        call.respond(LocalSyncPullResponse(emptyList(), more = false))
-                        return@get
-                    }
-                    // Lowest lines first (the query is ORDER BY lineNumber), at most one page — see
-                    // LocalServerTuning.HISTORY_PAGE_RECORDS. The web app resumes from the highest
-                    // line it got, so the rest arrives on its next poll.
-                    dataTransfers.whileActive("Web app (WiFi): reading history") {
-                        backfillOwnRaceAck(race.id, raceLabel, since)
-                        val rows = raceRepository.getHistorySinceLineNumber(race.id, since)
-                        val records = rows.take(LocalServerTuning.HISTORY_PAGE_RECORDS)
-                            .map { it.toSyncRecord(race.timeModeStartedAtMillis) }
-                        recordServed("own|$raceLabel", records.map { it.lineNumber })
-                        call.respond(LocalSyncPullResponse(records, more = rows.size > LocalServerTuning.HISTORY_PAGE_RECORDS))
-                    }
+                    if (race != null) waitForNewLines(raceRepository.observeMaxLineNumber(race.id), since, holdMs)
+                    wifiWebAppStatusRepository.recordSeen() // the hold can be long: the web app is still there
+                    call.respond(historyReply(raceLabel, since))
                 }
 
                 get("/api/local/relay/manifest") {
@@ -408,3 +433,15 @@ class LocalHttpServer(
  *  skipped a lower line would lose it for good. */
 internal fun historyPage(records: List<SyncRecord>, max: Int): LocalSyncPullResponse =
     LocalSyncPullResponse(records.sortedBy { it.lineNumber }.take(max), more = records.size > max)
+
+/** The hold the web app asked for on a "wait" request, kept inside [LocalServerTuning]'s bounds; the default
+ *  when it did not say (or sent something unreadable). */
+internal fun clampWaitHoldMs(requested: Long?): Long =
+    (requested ?: LocalServerTuning.WAIT_DEFAULT_HOLD_MS)
+        .coerceIn(LocalServerTuning.WAIT_MIN_HOLD_MS, LocalServerTuning.WAIT_MAX_HOLD_MS)
+
+/** Suspends until [maxLine] reports a line number above [since] or [holdMs] runs out. True when there is
+ *  something new (including at once, when the race is already ahead of [since] — the flow emits its current
+ *  value first), false on timeout. The held half of the "wait" route, apart from the HTTP so it can be tested. */
+internal suspend fun waitForNewLines(maxLine: Flow<Long?>, since: Long, holdMs: Long): Boolean =
+    withTimeoutOrNull(holdMs) { maxLine.first { (it ?: 0L) > since } } != null

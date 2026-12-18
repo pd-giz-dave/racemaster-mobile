@@ -65,6 +65,13 @@ interface HistoryLineDao {
     @Query("SELECT * FROM history_lines WHERE raceId = :raceId AND lineNumber > :sinceLineNumber ORDER BY lineNumber")
     suspend fun getSinceLineNumber(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity>
 
+    // The highest line number this race has written, re-emitted on every insert. What the web app's
+    // long-held "wait" request (LocalHttpServer's /api/local/{raceLabel}/wait) wakes on, so a bib closed
+    // on a Close phone reaches the laptop the moment it is written rather than at its next poll. Null
+    // while the race has no lines.
+    @Query("SELECT MAX(lineNumber) FROM history_lines WHERE raceId = :raceId")
+    fun observeMaxLineNumber(raceId: Long): Flow<Long?>
+
     @Query("SELECT COUNT(*) FROM history_lines WHERE raceId = :raceId AND mode = :mode AND syncedAtMillis IS NULL")
     fun observeUnsyncedCountForRace(raceId: Long, mode: HistoryMode): Flow<Int>
 

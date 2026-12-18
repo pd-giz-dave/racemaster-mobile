@@ -1393,6 +1393,9 @@ This is a public link to that conversation: https://claude.ai/share/9ead4b0f-51f
   happened. Lets an operator confirm a Mule is in range before relying on it for offline
   race-list/data sync.
 
+- [x] the mule count on the devices list in the web-app includes phones it once could see but
+      now have been forgotten (forgetting a device now clears its pulled history)
+
 ## Network issue question
 
 In the context of a weak mobile signal where connections can drop out, how is a re-send handled?
@@ -1419,10 +1422,12 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       Other modes use BLE to detect nearby peers and to update the mule,
       Document how all this hangs together so a niaive code reader can work out what is going on
 - [ ] when not in beacon timing mode only 1 phone is allowed to be active in bibs mode at the
-      start or finish and only 1 in time mode
+      start or finish and only 1 in time mode (but see caveat lower down)
 - [ ] any phone starting in any mode must first determine it has no nearby peers before beginning
       to perform its function, any phone starting in any mode with a nearby peer must either
       do the pairing rig-ma-role or abandon the mode start and tell the user why
+
+## Mule mode
 
 ## Count mode
 
@@ -1501,6 +1506,8 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 - [ ] sweep mode must be able to retire runners
 - [ ] sweep mode should be usable outside a race context (to find lost beacons after the event),
       so also accessible via the beacons hub
+- [ ] the sweep could also act as a mule to pick up 'blind' CPs as they pass, so it needs to be
+      able to run mule mode and sweep mode both at once
 
 ## Close mode
 
@@ -1510,20 +1517,13 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       and send enough information for the web-app to be able to collate all the info it needs
       to print the runners splits (see web-app for details)
 
-## Some issues with the Trigs race
-
-- [ ] some CP's are visited twice (railway bridge and road crossing there)
-- [ ] some CP's are unmanned (railway bridge)
-- [ ] need to mimic SI's ability to have a time allowance between CP's (that road crossing)
-      (that's a web-app issue - see ToDo.md there)
-
 ## Samsung XCover 4 setup
 
 Need a script/checklist of everything that can be turned off to 'lock-down' the phone to be as
 specific as possible to just running this app. In particular to minimise network and BLE traffic
 and minimise battery drain from 'irrelevant' services. Turn off NFC and beaming.
 
-## Do a range calibration test (when got new beacons)
+## Do a range calibration test
 
 - [ ] indoors, cluttered
 - [ ] outdoors, open space
@@ -1563,6 +1563,13 @@ of 200, I was quoted $1140, inc carriage, from the manufacturer - that's ~£4.40
 The DX-CP35 is similar to the DX-CP27 but has a replaceable battery, but they cannot be turned
 off, so would need frequent battery changes. So drop that option too.
 
+### Option of choice
+
 Option of choice as of 7/12/26 is bare DX-CP27 with a DIY bracelet. Bare DX-CP27 are available
 on Amazon for £2.25 each. The advantage of the DX-CP27 is the on/off switch which allows us to
 only power them up for a race then down again. That should extend their life to 3+ years.
+
+Also, build the straps from double-sided 20mm yellow velcro (available on eBay), then no buckle
+required and far easier to put on and take off, also only need 260mm per strap.
+The heat-shrink tubing can be 30mm dia with the narrower and thinner double-sided velcro. 
+Only 30mm per beacon required.
