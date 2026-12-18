@@ -321,13 +321,18 @@ object HelpTopics {
         tips = listOf(
             "Lists beacons held close to the phone — within half a metre, the same range as " +
                 "Check Beacon — nearest first, so hold the beacon you're closing against the " +
-                "phone. Tap one to connect, read its battery, and power it off — the result is " +
-                "logged here and syncs to the server the same way any other recorded entry does.",
+                "phone. Tap Close beside one to connect, read its battery, and power it off — " +
+                "there is no confirmation. The result is logged here and syncs to the server the " +
+                "same way any other recorded entry does. A beacon you have just closed leaves the " +
+                "list at once and is ignored for a few seconds while it powers down.",
             "A beacon already closed this race still shows up if it's heard again (\"closed " +
                 "×N\") — e.g. a runner who went straight to this station without crossing the " +
                 "finish line first. Closing it again is fine; it just adds another record. " +
-                "Everything closed so far lists separately below the nearby list, with a " +
-                "running \"N of M closed\" count shown up top.",
+                "Everything closed so far stays in the list below the nearby list until you leave " +
+                "Close Mode, with a running \"N of M closed\" count shown up top.",
+            "The web app should be connected to this phone over WiFi: it is how runner split " +
+                "times are printed. The screen says whether it is, and warns in red when it " +
+                "has not been heard from for two minutes.",
             "Set up as its own Setup Race mode, location fixed to \"Close\" — lets a dedicated " +
                 "close-station phone be told apart from every other device in the web app's own " +
                 "device list, since it never logs a Bib or Time entry of its own.",

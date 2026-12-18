@@ -15,4 +15,14 @@ internal object CloseModeTuning {
     const val STALE_AFTER_MILLIS = 20_000L
 
     const val RESULT_DISPLAY_MILLIS = 5_000L
+
+    // After a successful close the beacon is ignored for this long (see ClosedBeaconGate): not relisted as nearby and not
+    // recorded as re-presented. The beacon takes a moment to stop advertising and the scan delivers late (a stalled scan hands
+    // over 10-40 s of held-back results at once), so a shorter gap let it straight back into the list before it had gone
+    // quiet. Past the gap, hearing it again is real: it was turned back on. Raise it if closed beacons still come straight back.
+    const val REAPPEAR_MIN_GAP_MILLIS = 15_000L
+
+    // The web app polls the phone over WiFi every 30 s by default; no contact for this long (four polls) is shown as "not
+    // connected" with the warning that split times will not print reliably.
+    const val WEB_APP_WIFI_STALE_AFTER_MILLIS = 120_000L
 }

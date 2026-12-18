@@ -37,17 +37,14 @@ import java.util.Locale
 
 private fun formatClosedAt(millis: Long): String = formatTimeOfDay(millis, Locale.getDefault())
 
-/** Post-race beacon tidy-up — see [CloseModeViewModel]'s own doc. Tap a beacon in the live
- *  list to connect, read its battery, and power it off; a beacon already closed this race is
- *  still listed (tagged "closed ×N") rather than disappearing, since it may genuinely be
+/** Post-race beacon tidy-up — see [CloseModeViewModel]'s own doc. Tapping Close on a beacon in the live
+ *  list connects, reads its battery and powers it off at once, with no confirmation; a beacon
+ *  already closed this race is still listed (tagged "closed ×N") rather than disappearing, since it may genuinely be
  *  re-presented (TODO.md: a runner going straight to the close station without crossing the
- *  finish line first) — closing it again is a normal action, not an error. Below the live list
- *  sits a "Closed" list in bib order (direct feedback: the old "Outstanding" list here was
- *  redundant with the nearby list's own status tags) — reactively derived from the same
- *  CLOSE/CLOSE_REOPENED rows [CloseModeViewModel.closedBeaconNumbers] already tracks, so a
- *  closed beacon re-presenting (auto-reinstated via [CloseModeViewModel.handleReopenDetection])
- *  drops back out of this list the moment that happens, same as it already did for the list this
- *  replaced.
+ *  finish line first) — closing it again is a normal action, not an error. A beacon just closed leaves the live list
+ *  at once and stays out for [CloseModeTuning.REAPPEAR_MIN_GAP_MILLIS]. Below the live list
+ *  sits a "Closed" list in bib order, and a beacon stays in it until the mode is exited, even if it is heard again.
+ *  A line under the progress summary says whether the web app is connected over WiFi, and warns when it is not.
  *
  *  "Stop" is a body-level button at the foot of the page, below the list (direct feedback, same
  *  move [mobile.racemaster.countmode.CountModeScreen] made for its own Stop/Reset pair) — the
@@ -92,30 +89,6 @@ fun CloseModeScreen(
             },
             dismissButton = {
                 OutlinedButton(onClick = withClickSound { showStopConfirm = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    uiState.selected?.let { selected ->
-        val label = "%03d".format(selected.beaconNumber)
-        val prior = uiState.reclosingPriorRecord
-        AlertDialog(
-            onDismissRequest = viewModel::dismissSelection,
-            title = { Text("Close beacon $label" + (selected.bibNumber?.let { " (bib $it)" } ?: "")) },
-            text = {
-                Text(
-                    if (prior != null) {
-                        "Already closed at ${formatClosedAt(prior.closedAtMillis)} (battery ${prior.batteryPercent}%). Power off again?"
-                    } else {
-                        "Read battery and power off?"
-                    },
-                )
-            },
-            confirmButton = {
-                Button(onClick = withClickSound(viewModel::confirmClose), enabled = !uiState.isBusy) { Text("Close") }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = withClickSound(viewModel::dismissSelection), enabled = !uiState.isBusy) { Text("Cancel") }
             },
         )
     }
@@ -181,6 +154,18 @@ fun CloseModeScreen(
                         btPollingStatus = btPollingStatus,
                         progressText = "${uiState.closed.size} of ${uiState.totalIssued} closed",
                     )
+                    // The web app prints each runner's split time and reaches this phone only over WiFi.
+                    Text(
+                        if (uiState.webAppWifiConnected) {
+                            "Web app connected over WiFi."
+                        } else {
+                            "Web app NOT connected over WiFi — runner split times will not be printed reliably until it is. " +
+                                "Connect the web app to this phone over WiFi."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (uiState.webAppWifiConnected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                     HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
                 }
                 if (uiState.nearbyBeacons.isEmpty()) {
@@ -210,7 +195,7 @@ fun CloseModeScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            Button(onClick = withClickSound { viewModel.selectBeacon(beacon) }, enabled = !uiState.isBusy) {
+                            Button(onClick = withClickSound { viewModel.closeBeacon(beacon) }, enabled = !uiState.isBusy) {
                                 Text("Close")
                             }
                         }

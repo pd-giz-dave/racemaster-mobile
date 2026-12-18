@@ -28,6 +28,7 @@ import mobile.racemaster.beacons.DxCp27Protocol
 import mobile.racemaster.ble.AdvertisementDto
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.entrylog.HistoryAction
+import mobile.racemaster.localserver.WifiWebAppStatusRepository
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.collectScanResiliently
 import mobile.racemaster.platformstatus.BleConnectionLog
@@ -61,20 +62,15 @@ data class NearbyBeaconUi(
 /** One already-closed beacon, for the "Closed" list in bib order (TODO.md: the old "Outstanding"
  *  list here was redundant with the nearby list's own status tags) — [closedAtMillis]/
  *  [batteryPercent] are this beacon's own latest CLOSE row (TODO.md: a re-presented beacon may be
- *  closed more than once, so [closeCount] can be > 1); dropped from this list the moment a
- *  CLOSE_REOPENED row supersedes it — see [CloseModeViewModel.closedBeaconNumbers]'s own doc. */
+ *  closed more than once, so [closeCount] can be > 1); stays in this list
+ *  for as long as the mode is up, even once a CLOSE_REOPENED row supersedes its CLOSE (see
+ *  [CloseModeViewModel.everClosedBeaconNumbers]'s own doc). */
 data class ClosedBeaconUi(val bibNumber: Int?, val beaconNumber: Int, val closedAtMillis: Long, val batteryPercent: Int, val closeCount: Int)
 
 enum class CloseOutcome { SUCCESS, FAILURE }
 
 /** Self-clearing, same shape as [mobile.racemaster.beacons.ProgramResultUi]. */
 data class CloseResultUi(val outcome: CloseOutcome, val message: String)
-
-/** The most recent CLOSE row for a beacon the operator just selected — drives the confirm
- *  dialog's wording ("already closed at HH:MM, battery X% — close again?") instead of a plain
- *  prompt. Derived from [mobile.racemaster.entrylog.HistoryLineEntity] rows via
- *  [parseBeaconClose], not a dedicated table — see [CloseModeRepository]'s own doc. */
-data class PriorCloseUi(val closedAtMillis: Long, val batteryPercent: Int, val closeCount: Int)
 
 data class CloseModeUiState(
     // Every beacon currently heard, closed or not — never filtered by close state, which is
@@ -90,8 +86,6 @@ data class CloseModeUiState(
     // detected, the same as it already did for the list this replaced.
     val closed: List<ClosedBeaconUi> = emptyList(),
     val totalIssued: Int = 0,
-    val selected: NearbyBeaconUi? = null,
-    val reclosingPriorRecord: PriorCloseUi? = null,
     val isBusy: Boolean = false,
     val lastResult: CloseResultUi? = null,
     // For the body's own foot-of-page "Stop" button — Close has no Reset of its own (see
@@ -112,6 +106,10 @@ data class CloseModeUiState(
     val unsyncedCount: Int = 0,
     val lastSyncedAtMillis: Long? = null,
     val serverStatus: ServerStatusState = ServerStatusState(ServerStatus.UNKNOWN, null),
+    // Whether the web app has talked to this phone over WiFi recently (see isWebAppWifiConnected). Close stations print each
+    // runner's split time from the web app, which only reaches this phone over WiFi, so the screen says so and warns when it
+    // isn't. Starts true so the warning doesn't flash up before the first recompute.
+    val webAppWifiConnected: Boolean = true,
 )
 
 // See CloseModeViewModel's own race-progress collector — packed into one small holder rather
@@ -153,6 +151,7 @@ class CloseModeViewModel(
     bluetoothStateRepository: BluetoothStateRepository,
     locationStateRepository: LocationStateRepository,
     private val serverStatusRepository: ServerStatusRepository,
+    private val wifiWebAppStatusRepository: WifiWebAppStatusRepository,
     private val bleConnectionLog: BleConnectionLog,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(CloseModeUiState())
@@ -176,7 +175,7 @@ class CloseModeViewModel(
      *  this screen has no "in range" threshold to decide, just a live list of whatever's
      *  currently audible for the operator to tap, same posture as
      *  [RangeCalibrationViewModel]'s own tracking. [advertisement] is kept live (not just the
-     *  decoded fields) since [confirmClose] needs it to actually connect. */
+     *  decoded fields) since [closeBeacon] needs it to actually connect. */
     private class Tracking(
         val beaconNumber: Int,
         val measuredPowerDbm: Int,
@@ -186,6 +185,10 @@ class CloseModeViewModel(
     )
 
     private val trackingByAddress = ConcurrentHashMap<String, Tracking>()
+
+    // See ClosedBeaconGate: a beacon just closed is ignored for CloseModeTuning.REAPPEAR_MIN_GAP_MILLIS, so it neither comes
+    // straight back into the nearby list nor gets recorded as re-presented before it has actually powered down.
+    private val closedGate = ClosedBeaconGate(CloseModeTuning.REAPPEAR_MIN_GAP_MILLIS)
 
     /** One CLOSE/CLOSE_REOPENED row, decoded from
      *  [mobile.racemaster.entrylog.HistoryLineEntity.note] via [parseBeaconClose]/
@@ -205,6 +208,12 @@ class CloseModeViewModel(
     private var bibByBeaconNumber: Map<Int, Int> = emptyMap()
     private var eventsByBeaconNumber: Map<Int, List<CloseEvent>> = emptyMap()
     private var closedBeaconNumbers: Set<Int> = emptySet()
+
+    // Every beacon with at least one CLOSE row this race, whether or not a CLOSE_REOPENED row has since superseded it. The
+    // "Closed" list shows these and keeps them (TODO.md: "keep it in the closed list until the mode is exited"): a closed
+    // beacon that is heard again stays listed, tagged in the nearby list instead. closedBeaconNumbers above is narrower — only
+    // beacons whose latest event is a CLOSE — and still drives the CLOSE_REOPENED bookkeeping.
+    private var everClosedBeaconNumbers: Set<Int> = emptySet()
 
     // TODO.md: "close beacon range should be close like the check beacon range" — a Close
     // station is the same "one physical beacon at a time, held close" workflow
@@ -270,6 +279,7 @@ class CloseModeViewModel(
                     bibByBeaconNumber = emptyMap()
                     eventsByBeaconNumber = emptyMap()
                     closedBeaconNumbers = emptySet()
+                    everClosedBeaconNumbers = emptySet()
                     _uiState.update { it.copy(closed = emptyList(), totalIssued = 0) }
                     return@collectLatest
                 }
@@ -295,6 +305,9 @@ class CloseModeViewModel(
                     closedBeaconNumbers = eventsByBeaconNumber
                         .filterValues { events -> events.maxByOrNull { it.lineNumber }?.action == HistoryAction.CLOSE }
                         .keys
+                    everClosedBeaconNumbers = eventsByBeaconNumber
+                        .filterValues { events -> events.any { it.action == HistoryAction.CLOSE } }
+                        .keys
                     recomputeClosed()
                 }
             }
@@ -302,9 +315,9 @@ class CloseModeViewModel(
     }
 
     private fun recomputeClosed() {
-        val closed = closedBeaconNumbers.map { beaconNumber ->
+        val closed = everClosedBeaconNumbers.map { beaconNumber ->
             val events = eventsByBeaconNumber.getValue(beaconNumber)
-            val latest = events.maxBy { it.lineNumber }
+            val latest = events.filter { it.action == HistoryAction.CLOSE }.maxBy { it.lineNumber }
             ClosedBeaconUi(
                 bibNumber = bibByBeaconNumber[beaconNumber],
                 beaconNumber = beaconNumber,
@@ -324,8 +337,10 @@ class CloseModeViewModel(
     private suspend fun collectAdvertisements() {
         collectScanResiliently("beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
             val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
-            handleReopenDetection(beacon.beaconNumber)
             val now = System.currentTimeMillis()
+            // Just closed: whatever is still arriving from it is its last gasp (or a late-delivered scan burst), not a new sighting.
+            if (closedGate.shouldIgnore(beacon.beaconNumber, now)) return@collectScanResiliently
+            handleReopenDetection(beacon.beaconNumber)
             trackingByAddress.compute(beacon.address) { _, existing ->
                 if (existing == null) {
                     Tracking(
@@ -388,31 +403,17 @@ class CloseModeViewModel(
                 closeCount = eventsByBeaconNumber[tracking.beaconNumber]?.count { it.action == HistoryAction.CLOSE } ?: 0,
             ) to distanceMeters
         }.sortedBy { (_, distanceMeters) -> distanceMeters }.map { (beacon, _) -> beacon }
-        _uiState.update { it.copy(nearbyBeacons = nearby) }
+        val wifiConnected = isWebAppWifiConnected(wifiWebAppStatusRepository.lastSeenAtMillis.value, now, CloseModeTuning.WEB_APP_WIFI_STALE_AFTER_MILLIS)
+        _uiState.update { it.copy(nearbyBeacons = nearby, webAppWifiConnected = wifiConnected) }
     }
 
-    /** Null whenever this beacon isn't currently closed — including right after it's been
-     *  auto-reinstated as outstanding (see [handleReopenDetection]) — so selecting it shows a
-     *  plain "close" prompt, not a misleading "already closed, close again?" one. */
-    private fun priorCloseFor(beaconNumber: Int): PriorCloseUi? {
-        val events = eventsByBeaconNumber[beaconNumber] ?: return null
-        val latest = events.maxByOrNull { it.lineNumber } ?: return null
-        if (latest.action != HistoryAction.CLOSE) return null
-        val closeCount = events.count { it.action == HistoryAction.CLOSE }
-        return PriorCloseUi(closedAtMillis = latest.timestampMillis, batteryPercent = latest.batteryPercent!!, closeCount = closeCount)
-    }
-
-    fun selectBeacon(beacon: NearbyBeaconUi) {
-        _uiState.update { it.copy(selected = beacon, reclosingPriorRecord = priorCloseFor(beacon.beaconNumber)) }
-    }
-
-    fun dismissSelection() {
-        _uiState.update { it.copy(selected = null, reclosingPriorRecord = null) }
-    }
-
-    fun confirmClose() {
+    /** Connects to [beacon], reads its battery and powers it off — straight from the tap, with no confirmation step (TODO.md:
+     *  "remove the confirm on close"). A beacon already closed this race can be closed again; it just adds another record. One
+     *  close at a time: taps while [CloseModeUiState.isBusy] are ignored. A failure shows its message and the beacon stays in
+     *  the list, so the operator just taps Close again. */
+    fun closeBeacon(beacon: NearbyBeaconUi) {
         val raceId = raceIdFlow.value ?: return
-        val beacon = _uiState.value.selected ?: return
+        if (_uiState.value.isBusy) return
         _uiState.update { it.copy(isBusy = true) }
         viewModelScope.launch {
             // Every beacon reaching this screen is already race-programmed — skip the
@@ -431,6 +432,8 @@ class CloseModeViewModel(
         }
         beaconRepository.powerOff()
             .onSuccess {
+                // Before the ledger write, so adverts arriving while it runs are already being ignored.
+                closedGate.beaconClosed(beacon.beaconNumber, System.currentTimeMillis())
                 closeModeRepository.recordClose(raceId, beacon.beaconNumber, beacon.bibNumber, batteryPercent)
                 dropFromNearby(beacon)
                 showCloseResult(beacon.beaconNumber, success = true)
@@ -440,8 +443,9 @@ class CloseModeViewModel(
 
     /** A beacon that has just been powered off is no longer there: remove it from the nearby list now rather than letting
      *  it linger for [CloseModeTuning.STALE_AFTER_MILLIS] after its last advertisement, and refresh the list at once rather
-     *  than at the next recompute tick. It comes back only if a later scan hears it advertising again (a beacon turned back
-     *  on — see [handleReopenDetection]), which re-adds it through [collectAdvertisements] like any new sighting. */
+     *  than at the next recompute tick. It comes back only if a scan hears it advertising again after
+     *  [CloseModeTuning.REAPPEAR_MIN_GAP_MILLIS] (see [ClosedBeaconGate]) — a beacon turned back on, see [handleReopenDetection] —
+     *  which re-adds it through [collectAdvertisements] like any new sighting. */
     private fun dropFromNearby(beacon: NearbyBeaconUi) {
         trackingByAddress.entries.removeAll { (address, tracking) ->
             address == beacon.advertisement.address || tracking.beaconNumber == beacon.beaconNumber
@@ -460,17 +464,13 @@ class CloseModeViewModel(
 
     private var resultClearJob: Job? = null
 
-    /** On success, clears [CloseModeUiState.selected] and returns to the nearby list. On
-     *  failure, deliberately leaves it set so the operator can retry the same beacon via the
-     *  dialog's own Confirm button without re-tapping it in the list. */
+    /** Shows the outcome for [CloseModeTuning.RESULT_DISPLAY_MILLIS]. */
     private fun showCloseResult(beaconNumber: Int, success: Boolean) {
         val label = "%03d".format(beaconNumber)
         val message = if (success) "Beacon $label closed" else "Failed to close beacon $label"
         _uiState.update {
             it.copy(
                 isBusy = false,
-                selected = if (success) null else it.selected,
-                reclosingPriorRecord = if (success) null else it.reclosingPriorRecord,
                 lastResult = CloseResultUi(if (success) CloseOutcome.SUCCESS else CloseOutcome.FAILURE, message),
             )
         }
@@ -504,6 +504,7 @@ class CloseModeViewModel(
                     container.bluetoothStateRepository,
                     container.locationStateRepository,
                     container.serverStatusRepository,
+                    container.wifiWebAppStatusRepository,
                     container.bleConnectionLog,
                 )
             }
