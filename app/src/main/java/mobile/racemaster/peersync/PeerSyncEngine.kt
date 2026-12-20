@@ -848,7 +848,7 @@ class PeerSyncEngine(
                         countModeRepository.countStatusEventsSince(raceId, since, maxRecords = null, syncedSinceMillis = peerSince.syncedSinceMillis)
                             .map { it.toSyncRecord(raceStartedAtMillis) }
                     } else {
-                        raceRepository.getHistorySinceLineNumber(raceId, since).map { it.toSyncRecord(raceStartedAtMillis) }
+                        raceRepository.getPeerHistorySinceLineNumber(raceId, since).map { it.toSyncRecord(raceStartedAtMillis) }
                     }
                     val relayed = peerSyncRepository.relayedRecordsSince(
                         groupKey, mode, excludeOriginDeviceId = info.deviceId, countStatusOnly = countStatusOnly,

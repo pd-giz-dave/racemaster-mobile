@@ -1661,7 +1661,7 @@ class PeripheralSyncService : Service() {
             container.countModeRepository.countStatusEventsSince(raceId, sinceLineNumber, null, syncedSinceMillis)
                 .map { row -> row.toSyncRecord(race?.timeModeStartedAtMillis) }
         } else {
-            container.raceRepository.getHistorySinceLineNumber(raceId, sinceLineNumber)
+            container.raceRepository.getPeerHistorySinceLineNumber(raceId, sinceLineNumber)
                 .map { row -> row.toSyncRecord(race?.timeModeStartedAtMillis) }
         }
         val relayed = if (groupKey != null && mode != null) {

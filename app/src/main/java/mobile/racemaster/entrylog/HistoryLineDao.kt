@@ -65,6 +65,13 @@ interface HistoryLineDao {
     @Query("SELECT * FROM history_lines WHERE raceId = :raceId AND lineNumber > :sinceLineNumber ORDER BY lineNumber")
     suspend fun getSinceLineNumber(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity>
 
+    // [getSinceLineNumber] without the PING rows: what two phones in a peer-sync pair send each other. A PING is a
+    // once-a-minute "this phone is alive" line that only the server and Mules want; peer sync never shows or folds it
+    // (PeerRowFold), yet on a long-lived race it is nearly every row (24,673 of 24,796 on a test phone), so sending it made a
+    // newly paired phone pull ~11,000 BLE chunks, and that stream stalled before the pair ever merged anything.
+    @Query("SELECT * FROM history_lines WHERE raceId = :raceId AND lineNumber > :sinceLineNumber AND action != 'PING' ORDER BY lineNumber")
+    suspend fun getSinceLineNumberExcludingPings(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity>
+
     // The highest line number this race has written, re-emitted on every insert. What the web app's
     // long-held "wait" request (LocalHttpServer's /api/local/{raceLabel}/wait) wakes on, so a bib closed
     // on a Close phone reaches the laptop the moment it is written rather than at its next poll. Null

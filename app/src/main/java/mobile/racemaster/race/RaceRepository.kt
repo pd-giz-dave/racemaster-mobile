@@ -598,6 +598,12 @@ class RaceRepository(
     suspend fun getHistorySinceLineNumber(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity> =
         historyLineDao.getSinceLineNumber(raceId, sinceLineNumber)
 
+    // [getHistorySinceLineNumber] minus the PING rows — what a peer-sync pair exchanges (see
+    // HistoryLineDao.getSinceLineNumberExcludingPings for why). Peers advance their cursor by the lineNumbers they
+    // actually merged, so a skipped PING is never missed.
+    suspend fun getPeerHistorySinceLineNumber(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity> =
+        historyLineDao.getSinceLineNumberExcludingPings(raceId, sinceLineNumber)
+
     // The highest line number this race has written, re-emitted on every insert — see
     // HistoryLineDao.observeMaxLineNumber (what the WiFi server's "wait" route wakes on).
     fun observeMaxLineNumber(raceId: Long): Flow<Long?> = historyLineDao.observeMaxLineNumber(raceId)

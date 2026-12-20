@@ -102,6 +102,22 @@ class HistoryLineDaoTest {
         assertEquals(listOf(3L, 2L, 1L), all.map { it.lineNumber })
     }
 
+    // What a peer-sync pair exchanges: everything but the once-a-minute PING rows, which on a long-lived race are nearly
+    // every row and stalled a newly paired phone's first transfer.
+    @Test
+    fun peerQueryLeavesOutPingsButKeepsEverythingElsePastTheCursor() = runTest {
+        dao.insert(line(HistoryMode.BIBS, HistoryAction.START, lineNumber = 1))
+        dao.insert(line(HistoryMode.BIBS, HistoryAction.PING, lineNumber = 2))
+        dao.insert(line(HistoryMode.BIBS, HistoryAction.START, lineNumber = 3))
+        dao.insert(line(HistoryMode.BIBS, HistoryAction.PING, lineNumber = 4))
+        dao.insert(line(HistoryMode.BIBS, HistoryAction.UNDO, lineNumber = 5))
+
+        assertEquals(listOf(1L, 3L, 5L), dao.getSinceLineNumberExcludingPings(raceId, 0).map { it.lineNumber })
+        assertEquals(listOf(5L), dao.getSinceLineNumberExcludingPings(raceId, 3).map { it.lineNumber })
+        // The general query is unchanged: the server and Mules still get the pings.
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), dao.getSinceLineNumber(raceId, 0).map { it.lineNumber })
+    }
+
     @Test
     fun getSinceLineNumberIsUnscopedAcrossBothModes() = runTest {
         dao.insert(line(HistoryMode.BIBS, HistoryAction.FINISH, lineNumber = 1))
