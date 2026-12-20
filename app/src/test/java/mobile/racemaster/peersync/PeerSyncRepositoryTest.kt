@@ -114,10 +114,11 @@ class PeerSyncRepositoryTest {
         originDeviceId: String? = null,
         originDeviceName: String? = null,
         syncedAtMillis: Long? = null,
+        refLineNumber: Long? = null,
     ) = SyncRecord(
         action = action, bibNumber = bibNumber, splitTime = null, splitNumber = splitNumber, lineNumber = lineNumber, note = note,
         timestampMillis = timestampMillis, originDeviceId = originDeviceId, originDeviceName = originDeviceName,
-        syncedAtMillis = syncedAtMillis,
+        syncedAtMillis = syncedAtMillis, refLineNumber = refLineNumber,
     )
 
     // Sync-state refresh — a row merged while unsynced must turn green here once its origin
@@ -405,4 +406,28 @@ class PeerSyncRepositoryTest {
         assertEquals("device-b", relayed.single().originDeviceId)
     }
 
+
+    // A peer's retag/re-stamp/undo points at the row it edits; losing that made the edit look like a second, unrelated entry.
+    @Test
+    fun mergeRecordsKeepsTheRowAnEditEchoRefersTo() = runTest {
+        repository.mergeRecords(
+            "group-1", HistoryMode.BIBS, "device-a", "brave-reef", "this-device",
+            listOf(
+                syncRecord("Start", 805, 7L, null, 1_000L),
+                syncRecord("Start", 805, 9L, null, 2_000L, refLineNumber = 7L),
+            ),
+        )
+        val rows = repository.observeGroup("group-1", HistoryMode.BIBS).first()
+        assertEquals(listOf(null, 7L), rows.sortedBy { it.lineNumber }.map { it.refLineNumber })
+    }
+
+    @Test
+    fun relayedRecordsKeepTheirReference() = runTest {
+        repository.mergeRecords(
+            "group-1", HistoryMode.BIBS, "device-a", "brave-reef", "this-device",
+            listOf(syncRecord("Start", 805, 9L, null, 2_000L, refLineNumber = 7L)),
+        )
+        val relayed = repository.relayedRecordsSince("group-1", HistoryMode.BIBS, "device-b", false, emptyMap())
+        assertEquals(listOf(7L), relayed.map { it.refLineNumber })
+    }
 }

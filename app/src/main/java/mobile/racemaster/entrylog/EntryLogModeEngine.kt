@@ -202,6 +202,31 @@ internal class EntryLogModeEngine(
         }
     }
 
+    // Moves an existing entry's time to [timestampMillis] — Bibs Mode's GO, which "stages" a start (the bib is typed and saved as
+    // it is entered) and then fixes its real time at the instant the operator presses GO. Append-only like [updateEntry]: an echo
+    // row is inserted with every field of the row being edited kept except timestampMillis, pointing at the ROOT row, so the
+    // fold shows the new time in the same list position and the original stays in the history. A Clock row (the mode's own start
+    // marker) is never re-stamped.
+    suspend fun restampEntry(id: Long, timestampMillis: Long) {
+        db.withTransaction {
+            val existing = historyLineDao.getById(id) ?: return@withTransaction
+            val rootLineNumber = existing.refLineNumber ?: existing.lineNumber
+            val root = historyLineDao.getByLineNumber(existing.raceId, rootLineNumber) ?: return@withTransaction
+            if (root.action in NON_EDITABLE_ROOT_ACTIONS || root.action == HistoryAction.CLOCK) return@withTransaction
+            val race = raceDao.getById(existing.raceId) ?: return@withTransaction
+            historyLineDao.insert(
+                existing.copy(
+                    id = 0,
+                    lineNumber = race.nextLineNumber,
+                    refLineNumber = rootLineNumber,
+                    timestampMillis = timestampMillis,
+                    syncedAtMillis = null,
+                ),
+            )
+            raceDao.incrementLineNumber(existing.raceId)
+        }
+    }
+
     // Scoped to the current segment (see observeCurrentSegmentEntries above and
     // HistoryFold.currentSegmentRows) — a Reset marker (and everything it closed) is never
     // reachable here once that segment has been closed, with no separate guard needed for it.

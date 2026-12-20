@@ -3,6 +3,7 @@ package mobile.racemaster.bibsmode
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
@@ -17,8 +18,11 @@ import mobile.racemaster.util.withClickSound
 @Composable
 fun DigitKeypad(
     onDigit: (Int) -> Unit,
-    onBackspace: () -> Unit,
     onClear: () -> Unit,
+    // The bottom-right key: GO where a start is being staged (Start location), blank elsewhere — there is no backspace (TODO.md:
+    // "the user can just press C and retype 3 digits"). Null leaves the slot empty.
+    onGo: (() -> Unit)?,
+    goEnabled: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     buttonHeight: Dp = 72.dp,
@@ -46,7 +50,11 @@ fun DigitKeypad(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
             KeypadButton(text = "C", onClick = onClear, height = buttonHeight, enabled = enabled, modifier = Modifier.weight(1f))
             KeypadButton(text = "0", onClick = { onDigit(0) }, height = buttonHeight, enabled = enabled, modifier = Modifier.weight(1f))
-            KeypadButton(text = "⌫", onClick = onBackspace, height = buttonHeight, enabled = enabled, modifier = Modifier.weight(1f))
+            if (onGo != null) {
+                KeypadButton(text = "GO", onClick = onGo, height = buttonHeight, enabled = enabled && goEnabled, modifier = Modifier.weight(1f))
+            } else {
+                Spacer(modifier = Modifier.weight(1f).height(buttonHeight))
+            }
         }
     }
 }

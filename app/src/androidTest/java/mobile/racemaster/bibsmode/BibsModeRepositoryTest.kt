@@ -524,4 +524,52 @@ class BibsModeRepositoryTest {
         assertNull(db.raceDao().getById(raceId)?.bibsModeStartedAtMillis)
         assertTrue(repository.observeHasMultipleVisitsEver(raceId).first())
     }
+
+    // Bibs GO: a staged start's time is fixed later, as an echo — the original row stays, the fold shows the new time.
+    @Test
+    fun restampEntryMovesTheTimeAsAnEchoAndKeepsEverythingElse() = runTest {
+        repository.recordEntry(raceId, HistoryAction.START, 805, note = null, timestampMillis = 5_000L)
+        val original = db.historyLineDao().observeAllForRace(raceId).first().single()
+
+        repository.restampEntry(original.id, timestampMillis = 9_000L)
+
+        val all = db.historyLineDao().observeAllForRace(raceId).first()
+        assertEquals(2, all.size)
+        assertEquals(5_000L, all.single { it.id == original.id }.timestampMillis)
+        val echo = all.single { it.id != original.id }
+        assertEquals(9_000L, echo.timestampMillis)
+        assertEquals(805, echo.bibNumber)
+        assertEquals(HistoryAction.START, echo.action)
+        assertEquals(original.splitNumber, echo.splitNumber)
+        assertEquals(original.lineNumber, echo.refLineNumber)
+        assertNull(echo.syncedAtMillis)
+        val visible = repository.observeCurrentSegmentEntries(raceId).first()
+        assertEquals(listOf(9_000L), visible.filter { it.bibNumber == 805 }.map { it.timestampMillis })
+    }
+
+    @Test
+    fun restampingAnEchoStillPointsAtTheRoot() = runTest {
+        repository.recordEntry(raceId, HistoryAction.START, 805, note = null, timestampMillis = 5_000L)
+        val original = db.historyLineDao().observeAllForRace(raceId).first().single()
+        repository.restampEntry(original.id, timestampMillis = 9_000L)
+        val firstEcho = db.historyLineDao().observeAllForRace(raceId).first().single { it.id != original.id }
+
+        repository.restampEntry(firstEcho.id, timestampMillis = 12_000L)
+
+        val all = db.historyLineDao().observeAllForRace(raceId).first()
+        assertEquals(setOf(original.lineNumber), all.mapNotNull { it.refLineNumber }.toSet())
+        assertEquals(listOf(12_000L), repository.observeCurrentSegmentEntries(raceId).first().map { it.timestampMillis })
+    }
+
+    @Test
+    fun restampEntryNeverMovesTheClockRow() = runTest {
+        setupRace()
+        repository.startBibsMode(raceId)
+        val clock = db.historyLineDao().observeAllForRace(raceId).first().single { it.action == HistoryAction.CLOCK }
+        val countBefore = db.historyLineDao().observeAllForRace(raceId).first().size
+
+        repository.restampEntry(clock.id, timestampMillis = 99_999L)
+
+        assertEquals(countBefore, db.historyLineDao().observeAllForRace(raceId).first().size)
+    }
 }

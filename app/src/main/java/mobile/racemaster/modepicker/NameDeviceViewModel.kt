@@ -60,6 +60,10 @@ class NameDeviceViewModel(
     // operator hasn't confirmed yet.
     fun generateAnother(): String = generateDeviceName()
 
+    /** This phone's hardware-derived default name, or null if it has no usable id — see
+     *  [SettingsRepository.defaultDeviceName]. Like [generateAnother], only a suggestion until Save. */
+    val defaultName: String? = settingsRepository.defaultDeviceName()
+
     fun save(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return

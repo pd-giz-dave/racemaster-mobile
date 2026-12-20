@@ -102,7 +102,7 @@ val BIBS_STANDALONE_OPTIONS: List<HistoryAction> = EVENT_PICKER_OPTIONS.filterNo
 // location automatically. This is the full candidate list, not what's actually shown: like
 // EVENT_PICKER_OPTIONS above, BibsModeUiState.defaultActionOptions narrows it by
 // isBibsActionAllowedAtLocation for the race's current location first — just [PASS] at a CP,
-// [START, FINISH] (no Pass) at Start or Finish — so the operator can only ever land on a choice
+// [START] at Start, [START, FINISH] (no Pass) at Finish — so the operator can only ever land on a choice
 // that's valid for where they actually are. Retire is deliberately left out of this list
 // entirely: it's an occasional, one-off correction for a single bib, never something you'd want
 // every subsequent 3-digit entry to auto-save as — still reachable via Event the same as any

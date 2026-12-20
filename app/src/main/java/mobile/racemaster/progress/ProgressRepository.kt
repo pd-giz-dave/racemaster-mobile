@@ -249,6 +249,11 @@ class ProgressRepository(
     fun observeEntries(raceId: Long): Flow<List<ProgressEntry>> =
         progressDao.observeByRaceId(raceId).map { entity -> entity?.toStoredProgress()?.entries.orEmpty() }
 
+    /** The timing method the web app put in [raceId]'s progress header ('Stopwatch', 'Dibbers' or 'Beacons'), reactively; null
+     *  while nothing is stored for the race yet. */
+    fun observeTimingMethod(raceId: Long): Flow<String?> =
+        progressDao.observeByRaceId(raceId).map { entity -> entity?.timingMethod }
+
     /** Every race this device has ever stored progress for, newest-first — backs the Races page's own
      *  progress-file listing (see [mobile.racemaster.racehistory.RaceHistoryScreen]). Survives both a
      *  race switch and an app restart, unlike [current]. */

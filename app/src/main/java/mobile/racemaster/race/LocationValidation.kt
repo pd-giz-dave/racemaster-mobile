@@ -54,8 +54,9 @@ fun defaultActionForLocation(location: String): HistoryAction {
  *  default, but as a selectable option anywhere in BibsModeViewModel's two pickers (the compact
  *  default-action selector and Event's dialog, see ui/bibsmode/HistoryActionLabels.kt). At a CPn
  *  location only Pass/Retire/Ignore are offered — Start/Finish and the age/gender markers don't
- *  belong mid-course. At Start or Finish, everything is offered except Pass — it's CP's own
- *  equivalent of Finish, so it has no business appearing at either literal endpoint. A blank or
+ *  belong mid-course. At Start everything is offered except Pass and Finish (a start phone only
+ *  records starts); at Finish everything except Pass — it's CP's own equivalent of Finish, so it has no
+ *  business appearing at either literal endpoint. A blank or
  *  not-yet-CP-shaped location (a transient uiState before a race is selected, or before Bibs' own
  *  stricter [isValidLocationForMode] check has had a chance to run) is permissive rather than
  *  hiding every option — Bibs Mode's actual running location is always one of the two concrete
@@ -66,8 +67,10 @@ fun defaultActionForLocation(location: String): HistoryAction {
 fun isBibsActionAllowedAtLocation(action: HistoryAction, location: String): Boolean {
     val trimmed = location.trim()
     return when {
-        trimmed.equals("Start", ignoreCase = true) || trimmed.equals("Finish", ignoreCase = true) ->
-            action != HistoryAction.PASS
+        // Start only records starts (TODO.md: "bibs mode at the start location can only record starts, remove the finish
+        // option"), so neither Finish nor Pass is offered there.
+        trimmed.equals("Start", ignoreCase = true) -> action != HistoryAction.PASS && action != HistoryAction.FINISH
+        trimmed.equals("Finish", ignoreCase = true) -> action != HistoryAction.PASS
         isValidCpLocation(location) ->
             action == HistoryAction.PASS || action == HistoryAction.RETIRE || action == HistoryAction.IGNORE
         else -> true

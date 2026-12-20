@@ -87,6 +87,9 @@ class BibsModeRepository(
 
     suspend fun updateEntry(id: Long, bibNumber: Int?, action: HistoryAction, note: String?) = engine.updateEntry(id, bibNumber, action, note)
 
+    /** Sets entry [id]'s time to now (or [timestampMillis]) — see [EntryLogModeEngine.restampEntry]. */
+    suspend fun restampEntry(id: Long, timestampMillis: Long = System.currentTimeMillis()) = engine.restampEntry(id, timestampMillis)
+
     suspend fun getEntry(id: Long): HistoryLineEntity? = engine.getEntry(id)
 
     suspend fun undoMostRecent(raceId: Long) = engine.undoMostRecent(raceId)

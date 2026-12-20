@@ -56,6 +56,54 @@ class SettingsRepositoryTest {
         secondScope.cancel()
     }
 
+    // The reason hardwareId exists: an uninstall deletes the DataStore file, and the phone must come back as itself.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun nameAndIdComeBackTheSameAfterTheStoredFileIsLost() = runTest {
+        val scopeA = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + SupervisorJob())
+        val before = SettingsRepository(dataStoreOverFile(tempFolder.newFile("a.preferences_pb"), scopeA)) { "a1b2c3d4e5f60718" }
+        val name = before.getOrCreateDeviceName()
+        val id = before.getOrCreateDeviceId()
+        scopeA.cancel()
+
+        // "Reinstall": a brand-new, empty file, same phone.
+        val scopeB = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + SupervisorJob())
+        val after = SettingsRepository(dataStoreOverFile(tempFolder.newFile("b.preferences_pb"), scopeB)) { "a1b2c3d4e5f60718" }
+        assertEquals(name, after.getOrCreateDeviceName())
+        assertEquals(id, after.getOrCreateDeviceId())
+        scopeB.cancel()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun defaultDeviceNameIsTheDerivedOneEvenAfterARename() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + SupervisorJob())
+        val repository = SettingsRepository(dataStoreOverFile(tempFolder.newFile("d.preferences_pb"), scope)) { "a1b2c3d4e5f60718" }
+        val derived = repository.getOrCreateDeviceName()
+        repository.setDeviceName("my-own")
+        assertEquals(derived, repository.defaultDeviceName())
+        scope.cancel()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun defaultDeviceNameIsNullWithoutAHardwareId() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + SupervisorJob())
+        val repository = SettingsRepository(dataStoreOverFile(tempFolder.newFile("e.preferences_pb"), scope))
+        assertNull(repository.defaultDeviceName())
+        scope.cancel()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aNameTheOperatorChoseBeatsTheDerivedOne() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + SupervisorJob())
+        val repository = SettingsRepository(dataStoreOverFile(tempFolder.newFile("c.preferences_pb"), scope)) { "a1b2c3d4e5f60718" }
+        repository.setDeviceName("my-own")
+        assertEquals("my-own", repository.getOrCreateDeviceName())
+        scope.cancel()
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun bibsAutoSaveActionDefaultsToFinishAndRoundTripsAcrossSimulatedRestart() = runTest {
@@ -151,7 +199,7 @@ class SettingsRepositoryTest {
         val repository = SettingsRepository(dataStoreOverFile(file, scope))
 
         assertEquals(
-            listOf("Finish", "Start", "CP1", "CP2", "CP3", "CP4", "CP5", "CP6", "CP7", "CP8", "CP9"),
+            listOf("Pen", "Start", "CP1", "CP2", "CP3", "CP4", "CP5", "CP6", "CP7", "CP8", "CP9", "Finish", "Close"),
             repository.locationHistory.first(),
         )
         scope.cancel()

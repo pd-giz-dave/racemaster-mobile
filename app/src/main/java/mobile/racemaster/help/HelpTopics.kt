@@ -43,7 +43,10 @@ object HelpTopics {
     val SetupDevice = HelpTopic(
         title = "Setup Device",
         tips = listOf(
-            "Setup Name: the label every other phone and the web app sees this device by.",
+            "Setup Name: the label every other phone and the web app sees this device by. A phone " +
+                "starts with a name worked out from its Android id, so it gets the same name " +
+                "back after a reinstall; Default Name puts that name back in the field after " +
+                "you have typed another (a name you choose yourself is lost on uninstall).",
             "Setup Server: only needed if this phone pushes data to the server directly, or " +
                 "(with Mule Mode on) also relays other phones' data — skip it to stay purely " +
                 "Bluetooth. See \"Setup Server\" below for details.",
@@ -162,7 +165,20 @@ object HelpTopics {
                 "already in this segment's list, by beacon or by typing, won't record again " +
                 "until that entry's undone.",
             "RESET closes this segment and starts a fresh count; Undo last removes only the " +
-                "most recent entry.",
+                "most recent entry. There is no backspace: C clears the digits, retype the 3.",
+            "At the Start location a start is recorded the moment the 3rd digit is typed, and " +
+                "GO (the keypad's bottom-right key, or the volume keys / a clicker) then sets " +
+                "that entry's time to now — type the bib, then press GO at the real start " +
+                "instant. Picking an event such as Seniors and pressing GO stages a mass start " +
+                "the same way. GO works once per entry. Start only records starts.",
+            "When the race's timing method is Beacons, the Start phone also listens for " +
+                "beacons: a bib whose beacon is not in range is refused (the runner may not be " +
+                "wearing it) unless you choose Start anyway, which records it flagged " +
+                "\"no-beacon\". The right-hand list shows the bibs in range that have not " +
+                "started, nearest first.",
+            "Opening Bibs Mode at Start or Finish while two or more phones are already paired " +
+                "there shows \"Already too many phones here\" — ask one of them to exit, then " +
+                "try again.",
             "Two Bibs phones at the same race/station share what they've each recorded over " +
                 "Bluetooth automatically — \"Paired with: <name>\" near the top means it's " +
                 "actually working; \"Nearby: <name>\" means a same-race phone is in range but " +

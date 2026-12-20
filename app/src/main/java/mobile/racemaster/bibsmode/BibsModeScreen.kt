@@ -6,33 +6,45 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import mobile.racemaster.MainActivity
 import mobile.racemaster.entrylog.ActionPickerDialog
 import mobile.racemaster.entrylog.EntryLogList
 import mobile.racemaster.entrylog.EntryModeHeaderInfo
@@ -70,7 +82,7 @@ private val DEFAULT_ACTION_BUTTON_PADDING = PaddingValues(horizontal = 6.dp, ver
 // choice always visible" per TODO.md's own requirement, at the cost of only offering the three
 // bib-required actions (BIBS_DEFAULT_ACTION_OPTIONS) rather than the full marker list. [options]
 // is that same list already narrowed by isBibsActionAllowedAtLocation for the race's current
-// location (see BibsModeUiState.defaultActionOptions) — just one button at a CP, two at Start/Finish.
+// location (see BibsModeUiState.defaultActionOptions) — just one button at a CP or at Start, two at Finish.
 @Composable
 private fun DefaultBibsActionSelector(
     selected: HistoryAction,
@@ -115,9 +127,22 @@ fun BibsModeScreen(
     val selectedPeerNames by viewModel.selectedPeerNames.collectAsStateWithLifecycle()
     val peerChoices by viewModel.peerChoices.collectAsStateWithLifecycle()
     val excludedNotice by viewModel.excludedNotice.collectAsStateWithLifecycle()
+    val tooCrowdedPeerNames by viewModel.tooCrowdedPeerNames.collectAsStateWithLifecycle()
+    val crowdCheckPending by viewModel.crowdCheckPending.collectAsStateWithLifecycle()
+    val startRefusal by viewModel.startRefusal.collectAsStateWithLifecycle()
 
-    // No external HID trigger here (unlike Time Mode) — entry is now bib-driven/auto-saving
-    // rather than a single "log the pending event" action a volume button could stand in for.
+    // GO (the keypad's bottom-right key, Start location only) is also what a hardware trigger fires — the volume keys, a USB or
+    // Bluetooth clicker — exactly like Time Mode's split (see MainActivity.onExternalSplitTrigger). Elsewhere entry is
+    // bib-driven and auto-saving, so there is nothing for a key to stand in for and the keys keep their normal behaviour.
+    val activity = LocalActivity.current as MainActivity
+    val currentOnGo by rememberUpdatedState(viewModel::onGo)
+    val externalGoEnabled by rememberUpdatedState(uiState.goVisible && uiState.goTarget != null)
+    DisposableEffect(activity, uiState.goVisible) {
+        if (uiState.goVisible) {
+            activity.onExternalSplitTrigger = { if (externalGoEnabled) currentOnGo() }
+        }
+        onDispose { if (uiState.goVisible) activity.onExternalSplitTrigger = null }
+    }
 
     // TODO.md's "the dropped ones should detect they've been dropped and exit count mode" (the
     // same requirement applies to Bibs/Pen/Close) — some OTHER pair of same-group phones has
@@ -133,6 +158,50 @@ fun BibsModeScreen(
                 Text(
                     "${notice.pairedName1} and ${notice.pairedName2} paired up with each other instead. " +
                         "Returning to Mode Picker.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = withClickSound(onHome)) { Text("OK") }
+            },
+        )
+    }
+
+    // Beacon timing at Start: the bib typed has no beacon in range (or none issued). Nothing has been recorded; the operator
+    // either cancels (the runner may not be wearing it) or starts the bib anyway, which is recorded flagged "no-beacon".
+    startRefusal?.let { refusal ->
+        val bib = "%03d".format(refusal.bibNumber)
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Start refused — bib $bib") },
+            text = {
+                Text(
+                    if (refusal.beaconNumber != null) {
+                        "Beacon ${"%03d".format(refusal.beaconNumber)} is not in range. The runner may not be wearing it. " +
+                            "Start anyway only if you are sure."
+                    } else {
+                        "No beacon is issued to bib $bib. Start anyway only if you are sure."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = withClickSound(viewModel::startAnyway)) { Text("Start anyway") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = withClickSound(viewModel::dismissStartRefusal)) { Text("Cancel") }
+            },
+        )
+    }
+
+    // See BibsModeViewModel.tooCrowdedPeerNames. Unlike the dialog above this never leaves the mode stopped: OK goes home and the
+    // race stays resumable, matching Count Mode's "Already too many phones here". Not shown while the excluded dialog is.
+    if (excludedNotice == null) tooCrowdedPeerNames?.let { names ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Already too many phones here") },
+            text = {
+                Text(
+                    "${names.joinToString(" and ")} already appear to be paired here. " +
+                        "Ask one of them to exit Bibs Mode, then try again.",
                 )
             },
             confirmButton = {
@@ -166,9 +235,10 @@ fun BibsModeScreen(
             onPeerSelectedChanged = viewModel::setPeerSelected,
             btPollingStatus = btPollingStatus,
             onStart = viewModel::startBibsMode,
+            startEnabled = !crowdCheckPending && tooCrowdedPeerNames == null && excludedNotice == null,
             onDigit = viewModel::onDigit,
             onDefaultBibsActionSelected = viewModel::onDefaultBibsActionSelected,
-            onBackspace = viewModel::onBackspace,
+            onGo = viewModel::onGo,
             onClear = viewModel::onClear,
             onEventTypeSelected = viewModel::onEventTypeSelected,
             onReset = viewModel::resetBibsMode,
@@ -197,9 +267,10 @@ private fun BibsModeContent(
     onPeerSelectedChanged: (shortDeviceId: Long, selected: Boolean) -> Unit,
     btPollingStatus: BtPollingStatus,
     onStart: () -> Unit,
+    startEnabled: Boolean,
     onDigit: (Int) -> Unit,
     onDefaultBibsActionSelected: (HistoryAction) -> Unit,
-    onBackspace: () -> Unit,
+    onGo: () -> Unit,
     onClear: () -> Unit,
     onEventTypeSelected: (HistoryAction) -> Unit,
     onReset: () -> Unit,
@@ -237,6 +308,20 @@ private fun BibsModeContent(
             // Save/Cancel genuinely unreachable there.
             val headerScrollState = rememberScrollState()
 
+            // TODO.md: "to allow more room for the list, move the divider up such that when the top part is scrolled to its limit
+            // just the keypad and button/prompt line is visible". Once the prompt row, keypad and button row have been measured,
+            // the header is capped at exactly their height — the info lines above them scroll away — and it opens scrolled to
+            // that limit, so the list gets everything else. [controlsHeightPx] is 0 until the first measure, so the old cap holds
+            // for that frame.
+            var controlsHeightPx by remember { mutableIntStateOf(0) }
+            val density = LocalDensity.current
+            val controlsHeight = with(density) { controlsHeightPx.toDp() }
+            val pinControls = uiState.started && controlsHeightPx > 0
+            val effectiveHeaderMax = if (pinControls) minOf(headerMaxHeight, controlsHeight) else headerMaxHeight
+            LaunchedEffect(pinControls) {
+                if (pinControls) headerScrollState.scrollTo(headerScrollState.maxValue)
+            }
+
             Column(
                 // Capped so the list below always keeps its floor (see BoxWithConstraints
                 // above) — on a short screen where the header's natural content (text lines
@@ -245,7 +330,7 @@ private fun BibsModeContent(
                 // already fits under the cap, heightIn(max=) doesn't force it larger — it
                 // just stays its natural size, so the list gets whatever's left over exactly
                 // as before.
-                modifier = Modifier.heightIn(max = headerMaxHeight).verticalScroll(headerScrollState),
+                modifier = Modifier.heightIn(max = effectiveHeaderMax).verticalScroll(headerScrollState),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 EntryModeHeaderInfo(
@@ -284,67 +369,74 @@ private fun BibsModeContent(
                     // what tells the operator which location Start is about to record into.
                     Button(
                         onClick = withClickSound(onStart),
+                        enabled = startEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(96.dp),
                     ) { Text(startButtonLabel("START", uiState.raceLocation), style = MaterialTheme.typography.displaySmall) }
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(
+                        modifier = Modifier.onSizeChanged { controlsHeightPx = it.height },
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        DefaultBibsActionSelector(
-                            selected = uiState.defaultBibsAction,
-                            options = uiState.defaultActionOptions,
-                            onSelect = onDefaultBibsActionSelected,
-                            enabled = uiState.raceId != null,
-                        )
-                        Text(
-                            text = uiState.currentDigits.ifEmpty { "Enter bib" },
-                            style = MaterialTheme.typography.headlineSmall,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DefaultBibsActionSelector(
+                                selected = uiState.defaultBibsAction,
+                                options = uiState.defaultActionOptions,
+                                onSelect = onDefaultBibsActionSelected,
+                                enabled = uiState.raceId != null,
+                            )
+                            Text(
+                                text = uiState.currentDigits.ifEmpty { "Enter bib" },
+                                style = MaterialTheme.typography.headlineSmall,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
 
-                    DigitKeypad(
-                        // A digit tap may be the 3rd one, which auto-saves — trigger the list's
-                        // click guard here, before that async save, same as every other
-                        // record-triggering tap (see ListClickGuard's own doc for why it must be
-                        // this early).
-                        onDigit = { digit -> listClickGuard.trigger(); onDigit(digit) },
-                        onBackspace = onBackspace,
-                        onClear = onClear,
-                        enabled = uiState.raceId != null,
-                        buttonHeight = 52.dp,
-                        spacing = 4.dp,
-                    )
+                        DigitKeypad(
+                            // A digit tap may be the 3rd one, which auto-saves — trigger the list's
+                            // click guard here, before that async save, same as every other
+                            // record-triggering tap (see ListClickGuard's own doc for why it must be
+                            // this early).
+                            onDigit = { digit -> listClickGuard.trigger(); onDigit(digit) },
+                            onClear = onClear,
+                            onGo = if (uiState.goVisible) onGo else null,
+                            goEnabled = uiState.goTarget != null,
+                            enabled = uiState.raceId != null,
+                            buttonHeight = 52.dp,
+                            spacing = 4.dp,
+                        )
 
-                    // No Submit button — every bib auto-saves the moment its 3rd digit is typed,
-                    // as whichever action DefaultBibsActionSelector above currently has selected
-                    // (see BibsModeViewModel.onDigit); Event is what corrects it afterward if the
-                    // default guessed wrong.
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = withClickSound { showEventPicker = true },
-                            enabled = uiState.raceId != null,
-                            contentPadding = BUTTON_ROW_CONTENT_PADDING,
-                            modifier = Modifier.weight(1f).height(BUTTON_HEIGHT_DP.dp),
-                        ) { Text("Event") }
-                        ResetButton(
-                            resetDescription = "Closes out everything recorded since this segment started — nothing is deleted, every bib entry stays in Race History. Reset again to walk back through earlier segments the same way.",
-                            onReset = onReset,
-                            enabled = uiState.raceId != null,
-                            contentPadding = BUTTON_ROW_CONTENT_PADDING,
-                            modifier = Modifier.weight(1f).height(BUTTON_HEIGHT_DP.dp),
-                        )
-                        UndoLastButton(
-                            enabled = uiState.raceId != null && uiState.canUndo,
-                            onClick = onUndo,
-                            contentPadding = BUTTON_ROW_CONTENT_PADDING,
-                            modifier = Modifier.weight(1f).height(BUTTON_HEIGHT_DP.dp),
-                        )
+                        // No Submit button — every bib auto-saves the moment its 3rd digit is typed,
+                        // as whichever action DefaultBibsActionSelector above currently has selected
+                        // (see BibsModeViewModel.onDigit); Event is what corrects it afterward if the
+                        // default guessed wrong.
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = withClickSound { showEventPicker = true },
+                                enabled = uiState.raceId != null,
+                                contentPadding = BUTTON_ROW_CONTENT_PADDING,
+                                modifier = Modifier.weight(1f).height(BUTTON_HEIGHT_DP.dp),
+                            ) { Text("Event") }
+                            ResetButton(
+                                resetDescription = "Closes out everything recorded since this segment started — nothing is deleted, every bib entry stays in Race History. Reset again to walk back through earlier segments the same way.",
+                                onReset = onReset,
+                                enabled = uiState.raceId != null,
+                                contentPadding = BUTTON_ROW_CONTENT_PADDING,
+                                modifier = Modifier.weight(1f).height(BUTTON_HEIGHT_DP.dp),
+                            )
+                            UndoLastButton(
+                                enabled = uiState.raceId != null && uiState.canUndo,
+                                onClick = onUndo,
+                                contentPadding = BUTTON_ROW_CONTENT_PADDING,
+                                modifier = Modifier.weight(1f).height(BUTTON_HEIGHT_DP.dp),
+                            )
+                        }
                     }
 
                     if (showEventPicker) {
@@ -364,12 +456,46 @@ private fun BibsModeContent(
 
             if (uiState.started) {
                 HorizontalDivider()
-                EntryLogList(
-                    entries = uiState.entries,
-                    onEntryClick = { onEditEntry(it.id) },
-                    modifier = Modifier.weight(1f),
-                    clickGuard = listClickGuard,
-                )
+                if (uiState.beaconTiming) {
+                    // Column 1 is the start events as ever; column 2 is who is in range and has not started, nearest first.
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        EntryLogList(
+                            entries = uiState.entries,
+                            onEntryClick = { onEditEntry(it.id) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            clickGuard = listClickGuard,
+                        )
+                        VerticalDivider(modifier = Modifier.padding(horizontal = 4.dp))
+                        NearbyUnstartedColumn(uiState.nearbyUnstarted, modifier = Modifier.weight(0.8f).fillMaxHeight())
+                    }
+                } else {
+                    EntryLogList(
+                        entries = uiState.entries,
+                        onEntryClick = { onEditEntry(it.id) },
+                        modifier = Modifier.weight(1f),
+                        clickGuard = listClickGuard,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Beacon timing at Start, column 2: the bibs whose beacons are in range and who have not started, nearest first. */
+@Composable
+private fun NearbyUnstartedColumn(nearby: List<NearbyStartUi>, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        Text("Nearby, not started (${nearby.size})", style = MaterialTheme.typography.labelMedium)
+        if (nearby.isEmpty()) {
+            Text("None in range.", style = MaterialTheme.typography.bodySmall)
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                items(nearby, key = { it.beaconNumber }) { runner ->
+                    Text(
+                        "%03d".format(runner.bibNumber) + "  ·  %.1fm".format(runner.distanceMeters),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
         }
     }

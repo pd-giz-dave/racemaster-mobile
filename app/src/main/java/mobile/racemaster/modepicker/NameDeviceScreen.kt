@@ -121,15 +121,22 @@ fun NameDeviceScreen(
                     enabled = editingEnabled,
                     modifier = Modifier.weight(1f),
                 ) { Text("Suggest Name") }
+                // The name this phone always starts with (from its Android id) — the way back after a rename, and
+                // the same name a reinstall gives it. Fills the field only; Save commits it.
                 Button(
-                    onClick = withClickSound {
-                        viewModel.save(nameText)
-                        onDone()
-                    },
-                    enabled = editingEnabled && nameText.isNotBlank(),
+                    onClick = withClickSound { viewModel.defaultName?.let { nameText = it } },
+                    enabled = editingEnabled && viewModel.defaultName != null,
                     modifier = Modifier.weight(1f),
-                ) { Text("Save") }
+                ) { Text("Default Name") }
             }
+            Button(
+                onClick = withClickSound {
+                    viewModel.save(nameText)
+                    onDone()
+                },
+                enabled = editingEnabled && nameText.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Save") }
         }
     }
 

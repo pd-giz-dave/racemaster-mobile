@@ -138,6 +138,7 @@ Features may depend on each other where the data genuinely crosses (every mode r
 | Change record/edit/undo/reset rules for Bibs, Count or Close | `entrylog/EntryLogModeEngine.kt` |
 | Change stopwatch rules | `timemode/TimeModeRepository.kt` |
 | Change duplicate or expected-bib flagging | `bibsmode/BibValidation.kt` |
+| Change the Start line's beacon check or nearby list | `bibsmode/StartBeaconPolicy.kt` |
 | Change the location format or what a location allows | `race/LocationValidation.kt` |
 | Change what a ledger row is or how rows fold into the visible list | `entrylog/HistoryLineEntity.kt`, `HistoryAction.kt`, `HistoryFold.kt` |
 | Change the red/orange/green sync cue | `entrylog/LineSyncState.kt`; which acks count as a sink: `mule/PeripheralSyncService.kt` (`markSynced`) |

@@ -171,6 +171,8 @@ Added after the relay pull above, each with its own KDoc in `MuleGattProfile.kt`
 | `PEER_RESEND` | dialing peer writes | A `ResendRequest` listing missing pull-data chunks. |
 | `PEER_PUSH_STATUS` | dialing peer reads | A `PeerPushStatus`: which push chunks the peripheral is missing, so the dialer can resend them. A peripheral cannot initiate a request, which is why this is polled rather than pushed. |
 
+A peer's `SyncRecord`s keep `refLineNumber` (the row an edit echo or undo refers to): the receiver stores it and folds each origin's rows with it (`peersync/PeerRowFold.kt`), so an edited or undone entry is not counted twice. A phone on an older build sends it too but ignores it on receipt, so it sees edits as separate rows.
+
 The `PEER_*` set belongs to `peersync/` (see its README) and is deliberately separate from the relay
 characteristics so the web app's client, which speaks only the relay ones, is untouched by it.
 `MULE_MODE_MARKER_SERVICE_UUID` is an advertisement-only marker, never a registered service.

@@ -400,6 +400,8 @@ chipset capability, not an OS one.
       (DRY - do not repeat yourself) alternative architectures, alternative code structures, et al,
       the objective is to make the code easier to read/navigate by a human, e.g. all tuning
       constants in one place
+- [x] if an operator chooses to turn the screen off, the underlying services/modes must continue
+      (only true for phones below sdk 35, eg the XCover4, not true for the XCover7)
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -525,6 +527,16 @@ In outline the 'beacon plan' consists of:
       in bib number order
 - [x] need to be able to see the peer lines pulled from nearby devices in the history
       (as a diagnostic aid)
+- [x] the close mode report needs to go to the web-app in real time as each beacon is closed
+      and send enough information for the web-app to be able to collate all the info it needs
+      to print the runners splits (see web-app for details)
+- [x] when a beacon is successfully closed it should disappear from the close list immediately,
+      and only come back if it is seen again after a minimum time gap of N seconds, currently it
+      is re-seen too quick before the beacon has actually powered down
+- [x] add text someplace that the web-app should be connected over wifi to the close mode phone,
+      if not give a warning that runner split times will not be printed reliably until it is,
+- [x] remove the confirm on close
+- [x] keep it in the closed list as part of the race history
 
 ## Count mode
 
@@ -1414,7 +1426,6 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 - [ ] provide a means for the phone to emulate a beacon advert, add as an option from the
       beacons hub, use a power suffix of +00 to indicate its an emulation, need a way to turn
       it on and off through the UI
-- [ ] if an operator chooses to turn the screen off, the underlying services/modes must continue
 
 ## Factor out all the BLe stuff so there is a single source of truth
 
@@ -1431,31 +1442,30 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Count mode
 
+- [ ] inform upstream (Wifi, BT, server) as soon as a beacon close is initiated,
+      not when it completes (to reduce latency to the splits printout)
 
-## Start line
+## Bibs mode at the start line
 
-- [ ] implement the 2 nearby peer sync system
+- [ ] implement the 2 nearby peer sync system for bibs mode at any location
+- [x] bibs mode at the start location can only record starts, remove the finish option
+- [x] when using beacon timing and a bib number is entered that bibs beacon must be present,
+      if not the start should be refused, some sort of feedback mechanism is required so the
+      user is aware of nearby beacons and their bib numbers, beacon 000 (sweep) can be ignored
+- [x] at the start location all that is recorded is either individual start times or mass
+      start times, there is room for a 2 column list - column 2 shows nearby bibs that have not
+      yet started (in range order) and column 1 shows start events (as now)
+- [x] to allow more room for the list, move the divider up such that when top part is scrolled
+      to its limit just the keypad and button/prompt line is visible
+- [x] remove the backspace function (its not necessary, the user can just press C and retype 3
+      digits), replace the <x] (backspace) button with one that says "GO" and when selected it
+      updates the time of the last entry to 'now', this allows a start event to be 'staged' and
+      then the real time set when 'Go' is selected, the go button should also be triggerable by
+      vol up/down, et al, just like the time mode stopwatch function.
 - [ ] when using beacon timing there is no time mode phone at the start nor the finish, all timing
-      comes from the bibs mode phones, the web-app also need to be aware of this
-- [ ] mobile app needs to be able to record the mass start time as well as individual start times
-      (bibs mode at a start location)
-- [ ] at the start location the mass start time is a manual action
-- [ ] at the start location an individual start time is also a manual action
-- [ ] this is the same as the current bibs mode at the start location with the addition that it
-      knows the runners beacon number, the operator needs feedback that the beacon is visible
-      for the runner being started individually, it not being visible could mean the runner is 
-      not wearing the beacon and if so should not be allowed to start
-- [ ] when bibs mode is at the start location the operator needs to be able to 'prepare' a
-      bib for starting by entering it's number, but it must not be committed until the operator
-      confirms it, this is so the actual start time can be recorded with sub-second accuracy
-- [ ] also, the operator needs to be able to 'prepare' for the mass start - by selecting the
-      'seniors' event - but it must not be committed until the operator confirms it, for the
-      same reason as above
-- [ ] the confirm action should be available by volume up/down, et al, like time mode
-- [ ] this behaviour change needs to be gated against the option in the web-app Setup Race
-      - using beacon timing - that is in progress.json as timingMethod = beacons
+      comes from the bibs mode phones, the web-app also needs to be aware of this
 
-## At a CP
+## Bibs mode at a CP
 
 - [ ] implement the 2 nearby peer sync system
 - [ ] bibs retired at CPn should not be expected to be seen at CPn+ or the finish, but should
@@ -1465,7 +1475,7 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       app needs to know the race timing method being used - that is now a field in progress.json 
       put there by the web app, beacons not counted can be determined from the progress.json file
 
-## Finish line
+## Bibs mode at the finish line
 
 - [ ] mobile app detects, records and times beacons crossing the finish line
       (bibs mode at the finish location)
@@ -1477,17 +1487,21 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       within 1.5 metres of a phone, much nearer than the end of the finish funnel, this
       should create a characteristic and detectable power curve (rising towards finish, falling
       towards end of funnel), but false local peaks need to be allowed for
-- [ ] there is some benefit to have 2 time mode phones at the finish even when not using beacon
-      timing, they both attempt to record every finish line crossing but can fill-in gaps should
-      one phone die and be re-started, they can be consolidated by comparing times, if one has a 
-      big gap in time that is filled by the other it can be assumed that the phone died and was 
-      re-started in that gap, this can compensate for unreliable phones as its unlikely both would
-      fail at the same time, they should be able to fill each others gaps and re-sync the split 
-      number using the peer-to-peer comms system developed for count mode
 - [ ] it would be good if 2 bibs mode phones in a non-beacon race could also pair and co-ordinate
       at the finish line if this can be done reliably (ie. without introducing phantom crossings 
       due to timing ambiguity), otherwise only 1 active bib mode should be allowed at the finish
       when not using beacon timing
+
+## Time mode at the finish line
+
+- [ ] implement the 2 nearby peer sync system
+- [ ] there is some benefit to have 2 time mode phones at the finish when not using beacon
+      timing, they both attempt to record every finish line crossing but can fill-in gaps should
+      one phone die and be re-started, they can be consolidated by comparing times, if one has a
+      big gap in time that is filled by the other it can be assumed that the phone died and was
+      re-started in that gap, this can compensate for unreliable phones as its unlikely both would
+      fail at the same time, they should be able to fill each others gaps and re-sync the split
+      number using the peer-to-peer comms system developed for count mode
 
 ## Sweep mode
 
@@ -1511,11 +1525,6 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Close mode
 
-- [ ] add text someplace that the web-app should be connected over wifi to the close mode phone,
-      if not give a warning that runner split times will not be printed until it is,
-- [ ] the close mode report needs to go to the web-app in real time as each beacon is closed
-      and send enough information for the web-app to be able to collate all the info it needs
-      to print the runners splits (see web-app for details)
 
 ## Samsung XCover 4 setup
 

@@ -14,7 +14,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import mobile.racemaster.entrylog.HistoryAction
+import mobile.racemaster.util.deriveDeviceId
+import mobile.racemaster.util.deriveDeviceName
 import mobile.racemaster.util.generateDeviceName
+import mobile.racemaster.util.usableHardwareId
 
 @Serializable
 data class ServerSetupDraft(val url: String, val username: String, val password: String)
@@ -58,6 +61,9 @@ const val DEFAULT_BEACON_IDENTIFY_DISTANCE_METERS = 0.5
 
 class SettingsRepository(
     private val dataStore: DataStore<Preferences>,
+    // The phone's ANDROID_ID (null in tests): what the default name and id are derived from, so a fresh install on a phone
+    // that has run the app before comes back with the same ones. See getOrCreateDeviceId / getOrCreateDeviceName.
+    private val hardwareId: () -> String? = { null },
 ) {
     private object Keys {
         val APP_MODE = stringPreferencesKey("app_mode")
@@ -174,13 +180,14 @@ class SettingsRepository(
         }
     }
 
-    // Identifies this phone (not any particular race) to Mule/sync — generated once on first
+    // Identifies this phone (not any particular race) to Mule/sync — created once on first
     // access and persisted, since Room's local autoincrement ids collide once records from
-    // multiple phones are merged.
+    // multiple phones are merged. Derived from the hardware id when there is one, so it survives
+    // an uninstall (the stored copy does not); random otherwise.
     suspend fun getOrCreateDeviceId(): String {
         var deviceId: String? = null
         dataStore.edit { prefs ->
-            deviceId = prefs[Keys.DEVICE_ID] ?: java.util.UUID.randomUUID().toString().also {
+            deviceId = prefs[Keys.DEVICE_ID] ?: (usableHardwareId(hardwareId())?.let(::deriveDeviceId) ?: java.util.UUID.randomUUID().toString()).also {
                 prefs[Keys.DEVICE_ID] = it
             }
         }
@@ -189,19 +196,26 @@ class SettingsRepository(
 
     // The human-facing counterpart to deviceId — memorable ("clever-cricket") rather than a
     // UUID, since this is what an operator reads out loud or picks out of a list of nearby
-    // phones. Generated once on first access (same get-or-create pattern as deviceId above),
-    // then freely renamable by the operator via setDeviceName.
+    // phones. Created once on first access (same get-or-create pattern as deviceId above) and
+    // derived from the hardware id when there is one, then freely renamable by the operator via
+    // setDeviceName. A name the operator chose is stored here only, so an uninstall drops it and
+    // the derived default comes back.
     val deviceName: Flow<String?> = dataStore.data.map { prefs -> prefs[Keys.DEVICE_NAME] }
 
     suspend fun getOrCreateDeviceName(): String {
         var deviceName: String? = null
         dataStore.edit { prefs ->
-            deviceName = prefs[Keys.DEVICE_NAME] ?: generateDeviceName().also {
+            deviceName = prefs[Keys.DEVICE_NAME] ?: (usableHardwareId(hardwareId())?.let(::deriveDeviceName) ?: generateDeviceName()).also {
                 prefs[Keys.DEVICE_NAME] = it
             }
         }
         return requireNotNull(deviceName)
     }
+
+    /** The name this phone gets by default — derived from its hardware id, so it is the same after any reinstall — or null
+     *  when the phone has no usable id (then only a random suggestion is possible). The Name Device screen offers it
+     *  as a way back after a rename. */
+    fun defaultDeviceName(): String? = usableHardwareId(hardwareId())?.let(::deriveDeviceName)
 
     suspend fun setDeviceName(name: String) {
         dataStore.edit { prefs -> prefs[Keys.DEVICE_NAME] = name }

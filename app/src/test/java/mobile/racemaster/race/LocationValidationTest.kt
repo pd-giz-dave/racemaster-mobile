@@ -115,7 +115,7 @@ class LocationValidationTest {
     }
 
     @Test
-    fun startAndFinishAllowEverythingExceptPass() {
+    fun startAllowsNoFinishAndFinishAllowsEverythingExceptPass() {
         assertFalse(isBibsActionAllowedAtLocation(HistoryAction.PASS, "Start"))
         assertFalse(isBibsActionAllowedAtLocation(HistoryAction.PASS, "FINISH"))
         assertTrue(isBibsActionAllowedAtLocation(HistoryAction.START, "Start"))
@@ -123,6 +123,13 @@ class LocationValidationTest {
         assertTrue(isBibsActionAllowedAtLocation(HistoryAction.RETIRE, "Start"))
         assertTrue(isBibsActionAllowedAtLocation(HistoryAction.IGNORE, "Finish"))
         assertTrue(isBibsActionAllowedAtLocation(HistoryAction.SENIORS, "Start"))
+    }
+
+    @Test
+    fun startRecordsStartsOnly() {
+        assertFalse(isBibsActionAllowedAtLocation(HistoryAction.FINISH, "Start"))
+        assertFalse(isBibsActionAllowedAtLocation(HistoryAction.FINISH, "START"))
+        assertTrue(isBibsActionAllowedAtLocation(HistoryAction.START, "Finish"))
     }
 
     @Test

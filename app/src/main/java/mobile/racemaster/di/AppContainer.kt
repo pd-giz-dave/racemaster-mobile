@@ -82,7 +82,10 @@ class DefaultAppContainer(context: Context) : AppContainer {
     }
 
     override val settingsRepository: SettingsRepository by lazy {
-        SettingsRepository(context.dataStore)
+        SettingsRepository(context.dataStore) {
+            // Survives an uninstall (stable per phone and signing key), so the default name and id do too.
+            android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+        }
     }
 
     override val bleConnectionLog: BleConnectionLog by lazy {

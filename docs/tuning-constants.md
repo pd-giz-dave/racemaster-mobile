@@ -22,11 +22,12 @@ Nothing here is a setting: these are compile-time constants. User-visible settin
 | `MuleTuning` | `mule/MuleTuning.kt` | Pull client timeouts and retry counts, address-reuse windows, sync-engine intervals and drop thresholds, peripheral-service caches and wedge detection, records per server push request (150). |
 | `ProgressTuning` | `progress/ProgressTuning.kt` | Records per Bluetooth progress page (20), pages per visit (25), authors reported in `DeviceInfo.progressVector` (3), server fetch rounds (40). The web app's `js/progress-delivery.js` has the matching page sizes. |
 | `LocalServerTuning` | `localserver/LocalServerTuning.kt` | Records per reply to a web-app history pull over WiFi (150), and how long a held "wait" request is kept open when nothing new is written (default 10 s, bounds 1-25 s). |
-| `PeerSyncTuning` | `peersync/PeerSyncTuning.kt` | Partner link reuse window, presence timeout, pull cadence and jitter, collision backoff, pick-missing grace. |
+| `PeerSyncTuning` | `peersync/PeerSyncTuning.kt` | Partner link reuse window, presence timeout, pull cadence and jitter, collision backoff, pick-missing grace, and the start-of-mode crowd check's settle and pairing waits (shared by Count and Bibs Mode). |
 | `BleHardwareTuning` | `ble/BleHardwareTuning.kt` | `:ble` process: scan-silence/stall detection, connect settle delay, read/write/chunk timeouts, advertising restart and liveness, and the stale-state sweep (`STALE_INBOUND_LINK_IDLE`, `HELD_CONNECTION_MAX_AGE`, `CONNECT_LEASE_MAX_HOLD`). |
 | `BeaconTuning` | `beacons/BeaconTuning.kt` | Fob client timeouts and settle delays, reconnect-after-apply, fob list staleness. |
-| `CountModeTuning` | `countmode/CountModeTuning.kt` | Partner pairing, visibility window, walked-away detection and snooze. |
-| `CloseModeTuning` | `closemode/CloseModeTuning.kt` | Beacon staleness and result display. |
+| `CountModeTuning` | `countmode/CountModeTuning.kt` | Visibility window, walked-away detection and snooze. |
+| `CloseModeTuning` | `closemode/CloseModeTuning.kt` | Beacon staleness, result display, the gap a just-closed beacon is ignored for, and how stale the web app's WiFi contact may be before the warning shows. |
+| `BibsModeTuning` | `bibsmode/BibsModeTuning.kt` | How long a beacon stays "here" at the Start line (beacon timing). |
 | `PlatformStatusTuning` | `platformstatus/PlatformStatusTuning.kt` | Connect-health window and warning thresholds, advertising failure threshold, log size cap. |
 | `ModePickerTuning` | `modepicker/ModePickerTuning.kt` | Mule-presence recompute and staleness. |
 | `ServerStatusTuning` | `serverstatus/ServerStatusTuning.kt` | Server ping poll interval. |

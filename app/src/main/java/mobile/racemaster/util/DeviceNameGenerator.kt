@@ -1,12 +1,14 @@
 package mobile.racemaster.util
 
+import java.security.MessageDigest
+import java.util.UUID
 import kotlin.random.Random
 
 // Short, easy-to-say-aloud words — this name gets read out over a phone call or shouted
 // across a car park, not typed, so it favours familiar words over uniqueness guarantees.
 // Collisions are fine: the device's real join key is its UUID deviceId, this is purely a
 // spoken/display identity.
-private val ADJECTIVES = listOf(
+internal val ADJECTIVES = listOf(
     "clever", "swift", "bright", "quiet", "bold", "happy", "gentle", "brave", "calm", "eager",
     "fuzzy", "jolly", "lively", "mighty", "nimble", "plucky", "sunny", "tidy", "witty", "zesty",
     "amber", "coral", "golden", "silver", "scarlet", "violet", "misty", "rusty", "dusty", "breezy",
@@ -19,7 +21,7 @@ private val ADJECTIVES = listOf(
     "mellow", "natty", "pert", "quaint", "saucy", "speedy", "sporty", "suave", "trim", "wiry",
 )
 
-private val NOUNS = listOf(
+internal val NOUNS = listOf(
     "cricket", "otter", "falcon", "badger", "heron", "sparrow", "beetle", "rabbit", "salmon", "raven",
     "wombat", "gecko", "puffin", "weasel", "marten", "linnet", "plover", "kestrel", "cygnet", "vole",
     "meadow", "harbour", "summit", "valley", "orchard", "thicket", "brook", "ridge", "hollow", "cove",
@@ -38,3 +40,33 @@ fun generateDeviceName(random: Random = Random.Default): String {
     val noun = NOUNS[random.nextInt(NOUNS.size)]
     return "$adjective-$noun"
 }
+
+/**
+ * The same "adjective-noun" name every time for the same [hardwareId], so a phone that loses its stored name (uninstall,
+ * "Clear data", an instrumented-test run) comes back with the name it had. Pass the phone's `ANDROID_ID`: it survives an
+ * uninstall and changes only on a factory reset. The words come from a SHA-256 of the id, not `hashCode()`, so the choice
+ * never changes between runs or Kotlin versions. Changing either word list renames every phone that has not stored its name.
+ */
+fun deriveDeviceName(hardwareId: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest("racemaster-device-name:$hardwareId".toByteArray())
+    // Four bytes each, as unsigned, so the modulo is never negative.
+    fun word(offset: Int, size: Int): Int {
+        var value = 0L
+        for (i in 0 until 4) value = (value shl 8) or (digest[offset + i].toLong() and 0xFF)
+        return (value % size).toInt()
+    }
+    return "${ADJECTIVES[word(0, ADJECTIVES.size)]}-${NOUNS[word(4, NOUNS.size)]}"
+}
+
+/** The device id for [hardwareId]: a name-based UUID, so it is stable for a phone and looks like the random ones. */
+fun deriveDeviceId(hardwareId: String): String =
+    UUID.nameUUIDFromBytes("racemaster-device-id:$hardwareId".toByteArray()).toString()
+
+/**
+ * `ANDROID_ID` is null on some builds, empty on others, and one old emulator/handset bug gave every phone the same value;
+ * none of those can identify a phone, so they return null and the caller falls back to a random name/id.
+ */
+fun usableHardwareId(raw: String?): String? =
+    raw?.trim()?.takeIf { it.isNotEmpty() && it != KNOWN_DUPLICATE_ANDROID_ID }
+
+private const val KNOWN_DUPLICATE_ANDROID_ID = "9774d56d682e549c"

@@ -3,6 +3,14 @@ package mobile.racemaster.peersync
 import kotlin.time.Duration.Companion.seconds
 
 internal object PeerSyncTuning {
+    // See awaitCrowdCheck's own doc (Count and Bibs Mode both start with it). SETTLE is a short, bounded grace window for a scan
+    // that simply hasn't found anyone yet (a fresh app launch); PAIRING_TIMEOUT is a much more generous safety net for the
+    // "found someone, waiting for the pairing to resolve" case — several times the pairing discovery interval (2 s), so a
+    // normal negotiation always finishes well inside it and this is never the common path.
+    const val CROWD_CHECK_SETTLE_MILLIS = 2_000L
+
+    const val CROWD_CHECK_PAIRING_TIMEOUT_MILLIS = 8_000L
+
     val DISCOVERY_RETRY_DELAY = 10.seconds
 
     val PRUNE_INTERVAL = 5.seconds

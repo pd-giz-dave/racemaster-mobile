@@ -15,8 +15,10 @@ interfered with it.
 | `PeerSyncEngine.kt` | Discovery, pairing choice, the dialled exchange with a held partner link, and the pull loop. |
 | `PeerPairing.kt` | The pairing decision on its own: recompute this phone's pick, and resolve the mutual-pick outcome. |
 | `PeerSyncRepository.kt` | Merges a peer's records into this phone's cache. |
+| `PeerCrowdCheck.kt` | `awaitCrowdCheck`: what a phone starting a mode learns about the phones already there (proceed, excluded, too crowded). Used by Count and Bibs Mode. |
 | `PeerGroupDetector.kt` | "Is a same-race, same-mode, same-station peer nearby right now?" |
-| `PeerSeenRecordEntity.kt` / `PeerSeenRecordDao.kt` | Cached rows seen from peers, per origin device. |
+| `PeerSeenRecordEntity.kt` / `PeerSeenRecordDao.kt` | Cached rows seen from peers, per origin device. A row keeps the `refLineNumber` of the row it edits or undoes. |
+| `PeerRowFold.kt` | `foldPeerRows`: folds each origin's rows the way local history is folded (edits replace, undos hide, only the current location), so a peer's retag or re-stamped start is one entry. |
 | `PeerSyncTuning.kt` | Link reuse window, presence timeout, pull cadence and jitter, collision backoff. |
 
 ## Connections
@@ -24,4 +26,4 @@ interfered with it.
 Uses `mule` (scan, GATT profile and pull client), `ble`, `entrylog`, `settings`, `platformstatus`.
 Used by `countmode` and `bibsmode`.
 
-Tests: `PeerGroupDetectorTest`, `PeerSyncRepositoryTest`, `PeerSyncEngineSelectionTest`.
+Tests: `PeerGroupDetectorTest`, `PeerSyncRepositoryTest`, `PeerRowFoldTest`, `PeerCrowdCheckTest`, `PeerSyncEngineSelectionTest`.

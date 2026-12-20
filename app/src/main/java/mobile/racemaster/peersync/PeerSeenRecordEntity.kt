@@ -61,4 +61,9 @@ data class PeerSeenRecordEntity(
     // red->orange->green way a local row's own HistoryLineEntity.syncedAtMillis already does,
     // instead of defaulting to "never synced" just because this device didn't author the row.
     val syncedAtMillis: Long? = null,
+    // Carried straight through from SyncRecord.refLineNumber: the ROOT row (the origin's own lineNumber) this row edits or
+    // undoes, null for a row that is its own root. Without it a peer's retag, re-stamp (Bibs GO) or undo looked like a
+    // second, unrelated entry — a phantom duplicate start for the same bib. [foldPeerRows] uses it to collapse them exactly
+    // as HistoryFold does for this device's own rows. Null on every row merged before schema 44 (they were stored without it).
+    val refLineNumber: Long? = null,
 )

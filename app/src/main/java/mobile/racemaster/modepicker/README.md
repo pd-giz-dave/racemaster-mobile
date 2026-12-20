@@ -9,7 +9,7 @@ setup (device name, Bluetooth and server options, Setup Server, Race History, He
 |---|---|
 | `ModePickerScreen.kt` / `ModePickerViewModel.kt` | The home screen with race summary and mode buttons. |
 | `SetupDeviceScreen.kt` | The hub every mode reaches device setup through (status summary plus links). |
-| `NameDeviceScreen.kt` / `NameDeviceViewModel.kt` | See and rename this phone's memorable identity, which tags every entry it records. |
+| `NameDeviceScreen.kt` / `NameDeviceViewModel.kt` | See and rename this phone's memorable identity, which tags every entry it records; "Default Name" fills in the name derived from its Android id (the one a reinstall gives it). |
 | `ModePickerTuning.kt` | How often Mule presence is recomputed and when it counts as stale. |
 
 ## Connections

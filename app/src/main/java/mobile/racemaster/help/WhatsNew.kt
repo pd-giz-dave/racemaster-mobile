@@ -17,6 +17,37 @@ data class VersionNotes(val version: String, val highlights: List<String>)
 object WhatsNew {
     val versions: List<VersionNotes> = listOf(
         VersionNotes(
+            version = "0.0.35",
+            highlights = listOf(
+                "Bibs Mode at the Start location is now a staged start. It only records starts. " +
+                    "Type the bib, then press GO (the keypad's bottom-right key, the volume keys " +
+                    "or a clicker) at the real start instant to set its time to now; GO also " +
+                    "stages a mass start such as Seniors. The backspace key is gone (use C).",
+                "With beacon timing, Start refuses a bib whose beacon is not in range (or that " +
+                    "has none) and offers Start anyway, which records it flagged. A second " +
+                    "column lists the bibs nearby that have not started yet, nearest first. " +
+                    "The keypad and bib prompt now stay on screen so the list gets the rest.",
+                "Bibs Mode at Start and Finish now checks for a crowd before it starts, like " +
+                    "Count Mode: two phones pair up, a third is told there are already too many. " +
+                    "A paired phone's retag, undo and GO now show up on the other phone as the " +
+                    "same entry instead of a duplicate.",
+                "Close Mode closes a beacon with one tap (no confirm box), holds a closed " +
+                    "beacon out for a short gap in case it is still in range, and warns when " +
+                    "the web app is not on WiFi, so a close is always heard.",
+                "Beacon detection keeps running with the screen off on Android 14 and older. " +
+                    "Android 15 and newer phones still pause it when the screen is off, so use " +
+                    "an older phone (such as the XCover4) for beacon detection.",
+                "A phone's name and device id are now worked out from its Android id, so " +
+                    "reinstalling the app gives it back the same ones. Setup Name has a Default " +
+                    "Name button to return to it.",
+                "Steadier Bluetooth: a stuck connection, a GATT server that will not open and " +
+                    "a stalled scan now repair themselves (down to resetting the adapter), the " +
+                    "app starts faster, a runner can be recorded again at the same checkpoint " +
+                    "after a gap, forgetting a device also forgets its relayed copies, and " +
+                    "every phone lays out the same whatever its font-size setting.",
+            ),
+        ),
+        VersionNotes(
             version = "0.0.34",
             highlights = listOf(
                 "Count Mode is steadier over a long session: a pairing no longer gets stuck on " +

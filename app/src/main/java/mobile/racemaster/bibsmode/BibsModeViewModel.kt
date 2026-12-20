@@ -6,10 +6,14 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.di.applicationContext
 import mobile.racemaster.entrylog.BIBS_DEFAULT_ACTION_OPTIONS
@@ -35,8 +40,15 @@ import mobile.racemaster.entrylog.lineSyncState
 import mobile.racemaster.entrylog.linesWithAnySync
 import mobile.racemaster.mule.ProgressEntry
 import mobile.racemaster.mule.toHistoryAction
+import mobile.racemaster.beacons.BeaconScanDecoder
+import mobile.racemaster.beacons.DetectionTuning
+import mobile.racemaster.mule.MuleRepository
+import mobile.racemaster.mule.collectScanResiliently
+import mobile.racemaster.peersync.CrowdCheckOutcome
 import mobile.racemaster.peersync.PeerGroupDetector
 import mobile.racemaster.peersync.PeerSeenRecordEntity
+import mobile.racemaster.peersync.awaitCrowdCheck
+import mobile.racemaster.peersync.foldPeerRows
 import mobile.racemaster.peersync.PeerSyncEngine
 import mobile.racemaster.peersync.PeerSyncRepository
 import mobile.racemaster.platformstatus.BleConnectionLog
@@ -127,7 +139,7 @@ data class BibsModeUiState(
     val defaultBibsAction: HistoryAction = HistoryAction.FINISH,
     // Which buttons DefaultBibsActionSelector should actually render — BIBS_DEFAULT_ACTION_OPTIONS
     // narrowed by isBibsActionAllowedAtLocation for the race's current location: just [PASS] at a
-    // CP, [START, FINISH] (no Pass) at Start or Finish.
+    // CP or at Start, [START, FINISH] (no Pass) at Finish.
     val defaultActionOptions: List<HistoryAction> = BIBS_DEFAULT_ACTION_OPTIONS,
     val nextSplitNumber: Int = 1,
     val dupCount: Int = 0,
@@ -162,7 +174,20 @@ data class BibsModeUiState(
     // an earlier Relocate rather than hunting for its exact name via Relocate's own history
     // dropdown.
     val otherOpenLocations: List<String> = emptyList(),
+    // Beacon timing at the Start line (TODO.md: "when using beacon timing ... that bibs beacon must be present"): true only when
+    // the race's timing method is Beacons and this phone is at Start. [nearbyUnstarted] is column 2 of the list: beacons in
+    // range whose runner has not started yet, nearest first.
+    val beaconTiming: Boolean = false,
+    val nearbyUnstarted: List<NearbyStartUi> = emptyList(),
+    // The entry GO would re-stamp to "now" (see [BibsModeViewModel.onGo]): the top entry when it is a start or a start-type
+    // marker that GO has not already been pressed for. Null disables GO. [goVisible] is true at the Start location only.
+    val goTarget: GoTargetUi? = null,
+    val goVisible: Boolean = false,
 )
+
+/** [id] is the row to re-stamp; [rootLineNumber] identifies the logical entry across its edit echoes, so GO is spent once per
+ *  entry even after the re-stamp (or a retag) gives it a new row. */
+data class GoTargetUi(val id: Long, val rootLineNumber: Long)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BibsModeViewModel(
@@ -171,6 +196,7 @@ class BibsModeViewModel(
     private val settingsRepository: SettingsRepository,
     private val serverStatusRepository: ServerStatusRepository,
     private val progressRepository: ProgressRepository,
+    private val muleRepository: MuleRepository,
     bluetoothStateRepository: BluetoothStateRepository,
     locationStateRepository: LocationStateRepository,
     private val beeper: Beeper,
@@ -213,6 +239,31 @@ class BibsModeViewModel(
     // See CountModeViewModel's own identical field.
     val excludedNotice: StateFlow<PeerSyncEngine.ExcludedNotice?> = peerSyncEngine.excludedNotice
 
+    // TODO.md: "any phone starting in any mode must first determine it has no nearby peers before beginning to perform its
+    // function". At Start and Finish (where two phones pair, one either side of the line) this runs once on entering the
+    // screen, the same wait Count Mode does before scanning (see awaitCrowdCheck): if two or more phones are already here and
+    // nothing resolves, the names land in [tooCrowdedPeerNames] and the screen tells the operator to free one up and retry.
+    // [crowdCheckPending] holds the START button off while the answer is still being worked out. The race stays resumable —
+    // nothing is written or stopped.
+    private val tooCrowdedPeerNamesFlow = MutableStateFlow<List<String>?>(null)
+    val tooCrowdedPeerNames: StateFlow<List<String>?> = tooCrowdedPeerNamesFlow.asStateFlow()
+    private val crowdCheckPendingFlow = MutableStateFlow(true)
+    val crowdCheckPending: StateFlow<Boolean> = crowdCheckPendingFlow.asStateFlow()
+
+    private suspend fun runCrowdCheck() {
+        try {
+            val raceId = withTimeoutOrNull(RACE_RESOLVE_TIMEOUT_MILLIS) { raceIdFlow.filterNotNull().first() } ?: return
+            val location = raceRepository.observeRace(raceId).first()?.location.orEmpty()
+            if (!location.equals("Start", ignoreCase = true) && !location.equals("Finish", ignoreCase = true)) return
+            when (val outcome = peerSyncEngine.awaitCrowdCheck()) {
+                is CrowdCheckOutcome.TooCrowded -> tooCrowdedPeerNamesFlow.value = outcome.otherPeerNames
+                CrowdCheckOutcome.Excluded, CrowdCheckOutcome.Proceed -> Unit
+            }
+        } finally {
+            crowdCheckPendingFlow.value = false
+        }
+    }
+
     fun setPeerSelected(shortDeviceId: Long, selected: Boolean) {
         peerSyncEngine.setPeerSelected(shortDeviceId, selected)
     }
@@ -237,6 +288,7 @@ class BibsModeViewModel(
         // own doc.
         bleConnectionLog.log("lifecycle", "BibsModeViewModel init (instance=${System.identityHashCode(this)})")
         peerSyncEngine.setActive(true)
+        viewModelScope.launch { runCrowdCheck() }
         // Hydrate the above three from whatever is actually on top of this race's history the
         // moment it's selected — not just what THIS ViewModel instance has personally
         // auto-saved. Without this, they default to blank/false on every fresh ViewModel (a
@@ -332,12 +384,13 @@ class BibsModeViewModel(
         if (groupKey == null) flowOf(emptyMap()) else peerSyncRepository.observeLatestOriginByBib(groupKey, HistoryMode.BIBS)
     }
 
-    // Phase 5 (Dedup/canonicalization): the same group's raw rows, alongside peerSeenBibsFlow's
+    // Phase 5 (Dedup/canonicalization): the same group's rows — folded (see foldPeerRows) so a peer's retag, re-stamp or undo
+    // replaces the entry it edits instead of counting as a second one —  alongside peerSeenBibsFlow's
     // own collapsed-to-latest-origin view — findCanonicalDuplicates below needs every row, not
     // just the most recent one per bib, to tell a genuine same-slot conflict (two Finishes for
     // bib 42) apart from an unrelated mention (a Start and a Finish legitimately coexisting).
     private val peerGroupRowsFlow: Flow<List<PeerSeenRecordEntity>> = peerGroupKeyFlow.flatMapLatest { groupKey ->
-        if (groupKey == null) flowOf(emptyList()) else peerSyncRepository.observeGroup(groupKey, HistoryMode.BIBS)
+        if (groupKey == null) flowOf(emptyList()) else peerSyncRepository.observeGroup(groupKey, HistoryMode.BIBS).map { foldPeerRows(it) }
     }
 
     // Packed into one Pair rather than added as the outer combine's own 6th argument — see
@@ -346,13 +399,53 @@ class BibsModeViewModel(
     private val peerSyncFlow: Flow<Pair<Map<Int, String>, List<PeerSeenRecordEntity>>> =
         combine(peerSeenBibsFlow, peerGroupRowsFlow) { peerSeenBibs, peerGroupRows -> peerSeenBibs to peerGroupRows }
 
+    // True while beacon timing applies to this screen: the race's timing method is Beacons and it is at Start. Eagerly, with a
+    // .value read in onDigit, like the flows above.
+    private val beaconTimingActive: StateFlow<Boolean> = raceIdFlow.flatMapLatest { raceId ->
+        if (raceId == null) {
+            flowOf(false)
+        } else {
+            combine(progressRepository.observeTimingMethod(raceId), raceRepository.observeRace(raceId).map { it?.location }) { timing, location ->
+                usesBeaconTiming(timing) && location.equals("Start", ignoreCase = true)
+            }.distinctUntilChanged()
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    // bib -> issued beacon, from the race's progress (the web app pairs them at registration).
+    private val beaconByBib: StateFlow<Map<Int, Int>> = raceIdFlow.flatMapLatest { raceId ->
+        if (raceId == null) flowOf(emptyMap()) else progressRepository.observeIssuedBeacons(raceId).map { issued ->
+            issued.mapNotNull { entry -> entry.beaconNumber?.takeIf { it != SWEEP_BEACON_NUMBER }?.let { entry.bibNumber to it } }.toMap()
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val startBeaconTracker = StartBeaconTracker(BibsModeTuning.START_BEACON_STALE_AFTER_MILLIS)
+    private val nearbyBeaconsFlow = MutableStateFlow<List<NearbyBeacon>>(emptyList())
+
+    // A start refused because its beacon is not in range — see [onDigit] and [startAnyway].
+    private val startRefusalFlow = MutableStateFlow<StartRefusalUi?>(null)
+    val startRefusal: StateFlow<StartRefusalUi?> = startRefusalFlow.asStateFlow()
+
+    private val startBeaconFlow: Flow<Pair<Boolean, List<NearbyBeacon>>> =
+        combine(beaconTimingActive, nearbyBeaconsFlow) { active, nearby -> active to nearby }
+
+    // The entry whose GO has already been used (by logical entry, see GoTargetUi): GO re-stamps once per entry, so a key bounce
+    // or a second press cannot move a time that was just fixed. A new entry (or an undo exposing an older one) re-arms it.
+    private val goSpentRootFlow = MutableStateFlow<Long?>(null)
+
+    // Started here, below the properties it reads, and not in the main init block above: a property declared after an init block
+    // is still null while that block runs, and the watch reads [beaconTimingActive] the moment it starts (it crashed the screen).
+    init {
+        viewModelScope.launch { runStartBeaconWatch() }
+    }
     val uiState: StateFlow<BibsModeUiState> = combine(
         raceAndEntriesFlow,
         digitsFlow,
         canRetagFlow,
         defaultBibsActionFlow,
-        peerSyncFlow,
-    ) { context, digits, canRetag, defaultBibsAction, (peerSeenBibs, peerGroupRows) ->
+        combine(peerSyncFlow, startBeaconFlow, goSpentRootFlow) { peerSync, startBeacon, goSpentRoot -> Triple(peerSync, startBeacon, goSpentRoot) },
+    ) { context, digits, canRetag, defaultBibsAction, (peerSync, startBeacon, goSpentRoot) ->
+        val (peerSeenBibs, peerGroupRows) = peerSync
+        val (beaconTiming, nearbyBeacons) = startBeacon
         val (race, entries, unsyncedCount, lastSyncedAtMillis, linesWithAnySync, serverStatus, progressEntries, openLocations) = context
         val dupRefs = findDuplicateSplitRefs(entries)
         val raceLocation = race?.location.orEmpty()
@@ -391,6 +484,24 @@ class BibsModeViewModel(
                 .filter { isBibsActionAllowedAtLocation(it, raceLocation) },
             defaultBibsAction = defaultBibsAction,
             defaultActionOptions = BIBS_DEFAULT_ACTION_OPTIONS.filter { isBibsActionAllowedAtLocation(it, raceLocation) },
+            goVisible = raceLocation.equals("Start", ignoreCase = true),
+            goTarget = entries.firstOrNull { it.action != HistoryAction.LOCATION }
+                ?.takeIf { it.action in GO_TARGET_ACTIONS }
+                ?.let { GoTargetUi(it.id, it.refLineNumber ?: it.lineNumber) }
+                ?.takeIf { it.rootLineNumber != goSpentRoot },
+            beaconTiming = beaconTiming,
+            nearbyUnstarted = if (beaconTiming) {
+                // Started = this phone's own visible Starts plus the paired phone's (folded) ones.
+                val startedBibs = entries.filter { it.action == HistoryAction.START }.mapNotNull { it.bibNumber }.toSet() +
+                    peerGroupRows.filter { it.toHistoryAction() == HistoryAction.START }.mapNotNull { it.bibNumber }
+                nearbyUnstarted(
+                    nearbyBeacons,
+                    progressEntries.mapNotNull { e -> e.beaconNumber?.takeIf { it != SWEEP_BEACON_NUMBER }?.let { it to e.bibNumber } }.toMap(),
+                    startedBibs,
+                )
+            } else {
+                emptyList()
+            },
             nextSplitNumber = race?.bibsModeNextSplit ?: 1,
             dupCount = countDuplicateExtras(entries),
             // LOCATION rows are deliberately left out of the rendered list — the race's own
@@ -464,6 +575,8 @@ class BibsModeViewModel(
     fun startBibsMode() {
         val raceId = raceIdFlow.value ?: return
         if (uiState.value.started) return
+        // Not while the crowd check is still running, or after it found the place already taken.
+        if (crowdCheckPendingFlow.value || tooCrowdedPeerNamesFlow.value != null || excludedNotice.value != null) return
         viewModelScope.launch { bibsModeRepository.startBibsMode(raceId) }
     }
 
@@ -497,18 +610,85 @@ class BibsModeViewModel(
             val typedDigits = digitsFlow.value
             val bib = typedDigits.toIntOrNull() ?: return
             viewModelScope.launch {
-                bibsModeRepository.recordEntry(raceId, defaultBibsActionFlow.value, bib, note = null)
-                digitsFrozenFlow.value = true
-                canRetagFlow.value = true
-                // Spoken digits (preserving any leading zeros exactly as typed, unlike bib
-                // above) serve as the richer confirmation when the operator's opted in — see
-                // SettingsRepository.speakBibsAloud's own doc — so this replaces, rather than
-                // adds to, the plain beep rather than overlapping both sounds.
-                if (speakBibsAloudFlow.value) {
-                    bibSpeaker.speak(typedDigits, bibSpeechVoiceFlow.value)
-                } else {
-                    beeper.beep()
+                val action = defaultBibsActionFlow.value
+                // Beacon timing at Start: the bib's own beacon must be in range, else the start is held back for the operator
+                // to cancel or deliberately override (see startAnyway).
+                if (action == HistoryAction.START && beaconTimingActive.value) {
+                    val nearby = startBeaconTracker.snapshot(System.currentTimeMillis(), DetectionTuning.MAX_DETECTION_DISTANCE_METERS)
+                    val refusedBeacon = when (val check = checkStart(bib, beaconByBib.value, nearby)) {
+                        StartCheck.Present -> null
+                        is StartCheck.Absent -> check.beaconNumber
+                        StartCheck.NoBeaconIssued -> NO_BEACON_ISSUED
+                    }
+                    if (refusedBeacon != null) {
+                        digitsFrozenFlow.value = true
+                        canRetagFlow.value = false
+                        startRefusalFlow.value = StartRefusalUi(bib, refusedBeacon.takeIf { it != NO_BEACON_ISSUED })
+                        return@launch
+                    }
                 }
+                saveTypedBib(raceId, action, bib, typedDigits, note = null)
+            }
+        }
+    }
+
+    // Everything that follows a bib being committed: freeze the digits, make the entry retaggable, and confirm by voice or beep.
+    private suspend fun saveTypedBib(raceId: Long, action: HistoryAction, bib: Int, typedDigits: String, note: String?) {
+        bibsModeRepository.recordEntry(raceId, action, bib, note = note)
+        digitsFrozenFlow.value = true
+        canRetagFlow.value = true
+        // Spoken digits (preserving any leading zeros exactly as typed, unlike bib above) serve as the richer confirmation when
+        // the operator's opted in — see SettingsRepository.speakBibsAloud's own doc — so this replaces, rather than adds to,
+        // the plain beep rather than overlapping both sounds.
+        if (speakBibsAloudFlow.value) {
+            bibSpeaker.speak(typedDigits, bibSpeechVoiceFlow.value)
+        } else {
+            beeper.beep()
+        }
+    }
+
+    /** The operator confirms a refused start (its beacon was not in range) and starts the bib anyway. Recorded with
+     *  [START_NO_BEACON_NOTE] so the start can be told apart from a beacon-checked one. */
+    fun startAnyway() {
+        val refusal = startRefusalFlow.value ?: return
+        val raceId = raceIdFlow.value ?: return
+        startRefusalFlow.value = null
+        viewModelScope.launch {
+            saveTypedBib(raceId, HistoryAction.START, refusal.bibNumber, "%03d".format(refusal.bibNumber), START_NO_BEACON_NOTE)
+        }
+    }
+
+    /** The operator drops a refused start: nothing is recorded and the keypad is cleared for the next bib. */
+    fun dismissStartRefusal() {
+        startRefusalFlow.value = null
+        digitsFlow.value = ""
+        digitsFrozenFlow.value = false
+    }
+
+    // Listens for beacons while beacon timing applies (Beacons timing, at Start), at full scan duty like the other beacon
+    // screens, and republishes the nearest-first list a few times a second. collectLatest cancels it the moment timing stops
+    // applying, which also gives the low-latency request back.
+    private suspend fun runStartBeaconWatch() {
+        beaconTimingActive.collectLatest { active ->
+            startBeaconTracker.clear()
+            nearbyBeaconsFlow.value = emptyList()
+            if (!active) return@collectLatest
+            muleRepository.setLowLatencyScanning(LOW_LATENCY_OWNER, true)
+            try {
+                coroutineScope {
+                    launch {
+                        while (isActive) {
+                            nearbyBeaconsFlow.value = startBeaconTracker.snapshot(System.currentTimeMillis(), DetectionTuning.MAX_DETECTION_DISTANCE_METERS)
+                            delay(DetectionTuning.LIVE_LIST_RECOMPUTE_INTERVAL)
+                        }
+                    }
+                    collectScanResiliently("start-beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
+                        val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
+                        startBeaconTracker.heard(beacon.beaconNumber, beacon.measuredPowerDbm, beacon.rssi, System.currentTimeMillis())
+                    }
+                }
+            } finally {
+                muleRepository.setLowLatencyScanning(LOW_LATENCY_OWNER, false)
             }
         }
     }
@@ -517,12 +697,16 @@ class BibsModeViewModel(
         viewModelScope.launch { settingsRepository.setBibsAutoSaveAction(action) }
     }
 
-    fun onBackspace() {
-        // A frozen value has already been saved — there's nothing left to edit character by
-        // character, so treat Backspace the same as Clear rather than lopping a digit off an
-        // already-committed number.
-        if (digitsFrozenFlow.value) { onClear(); return }
-        digitsFlow.value = digitsFlow.value.dropLast(1)
+    /** GO (TODO.md: replaces backspace; also fired by the volume and clicker keys): sets the time of the last entry to now, so a
+     *  start can be staged — the bib typed (or the mass-start event picked) and saved — and its real time fixed at the instant
+     *  GO is pressed. Only the top entry, only a start or a start-type marker, once per entry (see [GoTargetUi]). */
+    fun onGo() {
+        val target = uiState.value.takeIf { it.goVisible }?.goTarget ?: return
+        goSpentRootFlow.value = target.rootLineNumber
+        viewModelScope.launch {
+            bibsModeRepository.restampEntry(target.id)
+            beeper.beep()
+        }
     }
 
     fun onClear() {
@@ -608,7 +792,21 @@ class BibsModeViewModel(
     }
 
     companion object {
+        // How long the crowd check waits for the active race to resolve before giving up (it normally already has).
+        private const val RACE_RESOLVE_TIMEOUT_MILLIS = 3_000L
+
         private const val MAX_BIB_DIGITS = 3
+
+        // What GO may re-stamp: a start, or one of the markers an operator picks to stage a mass start (Event).
+        private val GO_TARGET_ACTIONS = setOf(
+            HistoryAction.START, HistoryAction.SENIORS, HistoryAction.JUNIORS, HistoryAction.MALE, HistoryAction.FEMALE,
+        )
+
+        // This screen's name in MuleRepository.setLowLatencyScanning's registry of who wants the scan at full duty.
+        private const val LOW_LATENCY_OWNER = "bibs-start"
+
+        // Stands for "this bib has no beacon" inside onDigit's refusal path (no real beacon has a negative number).
+        private const val NO_BEACON_ISSUED = -1
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
@@ -619,6 +817,7 @@ class BibsModeViewModel(
                     container.settingsRepository,
                     container.serverStatusRepository,
                     container.progressRepository,
+                    container.muleRepository,
                     container.bluetoothStateRepository,
                     container.locationStateRepository,
                     Beeper(applicationContext()),

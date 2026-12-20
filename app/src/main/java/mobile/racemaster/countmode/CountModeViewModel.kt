@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -23,7 +22,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import mobile.racemaster.beacons.BeaconScanDecoder
 import mobile.racemaster.beacons.DetectionTuning
 import mobile.racemaster.di.appContainer
@@ -38,7 +36,9 @@ import mobile.racemaster.mule.collectScanResiliently
 import mobile.racemaster.mule.toHistoryAction
 import mobile.racemaster.peersync.PeerGroupDetector
 import mobile.racemaster.peersync.PeerSeenRecordEntity
+import mobile.racemaster.peersync.CrowdCheckOutcome
 import mobile.racemaster.peersync.PeerSyncEngine
+import mobile.racemaster.peersync.awaitCrowdCheck
 import mobile.racemaster.peersync.PeerSyncRepository
 import mobile.racemaster.platformstatus.BleConnectionLog
 import mobile.racemaster.platformstatus.BluetoothStateRepository
@@ -627,7 +627,9 @@ class CountModeViewModel(
     // reads of the same underlying group, for two different purposes" precedent).
     private fun peerStatusRowsFlow(raceId: Long): Flow<List<PeerSeenRecordEntity>> = peerRowsFlow(raceId)
 
-    /** TODO.md "if a phone starts count mode and it can see 2 other nearby peers it must abandon
+    /** The decision itself lives in [awaitCrowdCheck] (shared with Bibs Mode); this explains why Count Mode waits on it.
+     *
+     *  TODO.md "if a phone starts count mode and it can see 2 other nearby peers it must abandon
      *  the mode (on the assumption they are paired)... before it starts scanning for beacons",
      *  plus the follow-up: "when a paired phone disappears and a new one arrives it must pair
      *  with the existing one before it starts to scan for beacons, and that pairing must be as
@@ -637,7 +639,7 @@ class CountModeViewModel(
      *  never runs any slower than [peerSyncEngine]'s own normal pairing negotiation (bounded by
      *  its `PAIRING_DISCOVERY_INTERVAL`) does for a first-ever encounter:
      *
-     *  1. [CountModeTuning.PEER_DISCOVERY_SETTLE_MILLIS] gives the background discovery scan (already running
+     *  1. [mobile.racemaster.peersync.PeerSyncTuning.CROWD_CHECK_SETTLE_MILLIS] gives the background discovery scan (already running
      *     continuously, independent of this screen) a brief, bounded moment to have actually
      *     received an advertisement from an already-nearby peer, in case this screen opened
      *     before any scan result existed yet (a fresh app launch) — skipped entirely (returns
@@ -648,7 +650,7 @@ class CountModeViewModel(
      *     outcomes before ever deciding anything: actually confirm a pair
      *     ([PeerSyncEngine.selectedPeerNames] non-empty), get excluded
      *     ([PeerSyncEngine.excludedNotice] non-null), or surface a genuine multi-way tie needing
-     *     an operator's choice ([PeerSyncEngine.peerChoices] non-empty). [CountModeTuning.PEER_PAIRING_TIMEOUT_MILLIS]
+     *     an operator's choice ([PeerSyncEngine.peerChoices] non-empty). [mobile.racemaster.peersync.PeerSyncTuning.CROWD_CHECK_PAIRING_TIMEOUT_MILLIS]
      *     is a generous safety net only (several times the engine's own negotiation interval),
      *     not the expected path, so a stalled or incompatible peer can't block this screen from
      *     ever starting to count.
@@ -680,30 +682,12 @@ class CountModeViewModel(
      *  resolution nor a pending choice, meaning (from this device's own perspective) there's
      *  nothing left for it to do here but ask the operator to free one of them up and retry. */
     private suspend fun startDetectionAfterCrowdCheck() {
-        withTimeoutOrNull(CountModeTuning.PEER_DISCOVERY_SETTLE_MILLIS) {
-            peerSyncEngine.nearbyPeerNames.first { it.isNotEmpty() }
+        when (val outcome = peerSyncEngine.awaitCrowdCheck()) {
+            CrowdCheckOutcome.Excluded -> return
+            CrowdCheckOutcome.Proceed -> collectAdvertisements()
+            is CrowdCheckOutcome.TooCrowded ->
+                _uiState.update { it.copy(tooCrowdedNotice = TooCrowdedNotice(outcome.otherPeerNames)) }
         }
-        if (peerSyncEngine.nearbyPeerNames.value.isNotEmpty()) {
-            withTimeoutOrNull(CountModeTuning.PEER_PAIRING_TIMEOUT_MILLIS) {
-                combine(
-                    peerSyncEngine.selectedPeerNames,
-                    peerSyncEngine.excludedNotice,
-                    peerSyncEngine.peerChoices,
-                ) { selected, excluded, choices -> selected.isNotEmpty() || excluded != null || choices.isNotEmpty() }
-                    .first { it }
-            }
-        }
-        if (peerSyncEngine.excludedNotice.value != null) return
-        if (peerSyncEngine.peerChoices.value.isNotEmpty()) {
-            collectAdvertisements()
-            return
-        }
-        val others = peerSyncEngine.nearbyPeerNames.value
-        if (others.size >= 2) {
-            _uiState.update { it.copy(tooCrowdedNotice = TooCrowdedNotice(others)) }
-            return
-        }
-        collectAdvertisements()
     }
 
     /** Confirmed live as the actual cause of a "no beacons seen" false alarm despite 5 being in

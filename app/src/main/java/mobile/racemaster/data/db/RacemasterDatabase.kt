@@ -35,13 +35,14 @@ import mobile.racemaster.race.RaceEntity
         TargetedProgressEntity::class,
         PeerSeenRecordEntity::class,
     ],
+    // 44: PeerSeenRecordEntity.refLineNumber (MIGRATION_43_44), so a peer's edits and undos fold on the receiving phone.
     // 43: progress becomes per-author append-only logs (ProgressLogEntity, docs/progress-log.md) with
     // MIGRATION_42_43; the older bump to 42 carried PeerSeenRecordEntity.syncedAtMillis (see its own doc) — unlike the last
     // several bumps, an explicit Migration (MIGRATION_41_42 below) is registered for this one
     // rather than leaning on AppContainer's fallbackToDestructiveMigration, since this version is
     // routinely reached by phones mid-field-test with hours of live race data already on them; a
     // plain ADD COLUMN costs nothing and avoids wiping it.
-    version = 43,
+    version = 44,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -85,6 +86,14 @@ val MIGRATION_42_43 = object : Migration(42, 43) {
     }
 }
 
+/** A peer's edit/undo rows now keep the row they refer to (see [PeerSeenRecordEntity.refLineNumber]). A plain ADD COLUMN, so
+ *  rows already merged are kept (with a null reference, as they were stored before). */
+val MIGRATION_43_44 = object : Migration(43, 44) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE peer_seen_records ADD COLUMN refLineNumber INTEGER")
+    }
+}
+
 /** Every explicit Migration, in one list: [mobile.racemaster.di.AppContainer] registers all of them,
  *  and MigrationCoverageTest checks the latest exported schema version has one ending at it.
  *
@@ -92,4 +101,4 @@ val MIGRATION_42_43 = object : Migration(42, 43) {
  *  open it, loudly, rather than silently erasing a race's records (debug builds still wipe, which
  *  is what makes a throwaway schema bump cheap on a test phone). So a version bump that is going
  *  to reach a release build needs its Migration added here first. */
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_41_42, MIGRATION_42_43)
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_41_42, MIGRATION_42_43, MIGRATION_43_44)

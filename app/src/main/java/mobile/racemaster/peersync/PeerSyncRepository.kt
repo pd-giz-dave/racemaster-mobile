@@ -98,6 +98,7 @@ class PeerSyncRepository(
                 note = record.note,
                 timestampMillis = record.timestampMillis,
                 syncedAtMillis = record.syncedAtMillis,
+                refLineNumber = record.refLineNumber,
             )
         }
         if (rows.isEmpty()) return
@@ -181,6 +182,7 @@ class PeerSyncRepository(
                     originDeviceId = row.originDeviceId,
                     originDeviceName = row.originDeviceName,
                     syncedAtMillis = row.syncedAtMillis,
+                    refLineNumber = row.refLineNumber,
                 )
             }
         }
@@ -232,9 +234,14 @@ class PeerSyncRepository(
      *  (the existing [mobile.racemaster.bibsmode.unexpectedBibWarning] warn-don't-block
      *  convention, reused rather than a second UI mechanism). */
     fun observeLatestOriginByBib(raceGroupId: String, mode: HistoryMode): Flow<Map<Int, String>> =
-        observeGroup(raceGroupId, mode).map { rows -> latestOriginByKey(rows) { it.bibNumber } }
+        observeGroup(raceGroupId, mode).map { rows -> latestOriginByBib(rows) }
 
     companion object {
+        /** [observeLatestOriginByBib]'s own collapse, on rows the caller has already scoped. Folds the rows first
+         *  ([foldPeerRows]) so a retagged or undone entry no longer counts as its old bib. */
+        fun latestOriginByBib(rows: List<PeerSeenRecordEntity>): Map<Int, String> =
+            latestOriginByKey(foldPeerRows(rows)) { it.bibNumber }
+
         /** [observeLatestOriginByBeacon]'s own collapse, on rows the caller has already scoped (e.g.
          *  to the current segment — see mobile.racemaster.countmode.peerRowsSince). */
         fun latestOriginByBeacon(rows: List<PeerSeenRecordEntity>): Map<Int, String> =

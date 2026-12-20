@@ -1,15 +1,6 @@
 package mobile.racemaster.countmode
 
 internal object CountModeTuning {
-    // See startDetectionAfterCrowdCheck's own doc. SETTLE is a short, bounded grace window
-    // for a scan that simply hasn't found anyone yet (a fresh app launch); PAIRING_TIMEOUT is
-    // a much more generous safety net for the "found exactly one, waiting for it to actually
-    // confirm" case — several times PeerSyncEngine's own PAIRING_DISCOVERY_INTERVAL (2s), so
-    // a normal negotiation always finishes well inside it and this is never the common path.
-    const val PEER_DISCOVERY_SETTLE_MILLIS = 2_000L
-
-    const val PEER_PAIRING_TIMEOUT_MILLIS = 8_000L
-
     // Purely cosmetic (TODO.md's own "highlighted" ask, not a detection/gating concern) — how
     // long since a beacon's last advertisement before it stops counting as "currently
     // visible," and how often that's re-evaluated. Generous relative to DEBOUNCE_GAP_MILLIS so
