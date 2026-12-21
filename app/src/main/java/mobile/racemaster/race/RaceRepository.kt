@@ -10,6 +10,7 @@ import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.entrylog.DELETED_RACE_NOTE
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryLineDao
+import mobile.racemaster.entrylog.pingIntervalNote
 import mobile.racemaster.entrylog.HistoryLineEntity
 import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.entrylog.LineSyncDao
@@ -633,7 +634,15 @@ class RaceRepository(
     // line number like every other row but touches no counter/started-at column and is excluded
     // from every mode-screen list (see HistoryFold.currentSegmentRows' own displayExcluded
     // filter).
-    suspend fun recordPing(raceId: Long, mode: HistoryMode, timestampMillis: Long = System.currentTimeMillis()) {
+    //
+    // [intervalSeconds] is this phone's own configured heartbeat interval, carried in the row's note (see [pingIntervalNote]) so
+    // the web app can judge Offline against it per device instead of one fixed threshold.
+    suspend fun recordPing(
+        raceId: Long,
+        mode: HistoryMode,
+        timestampMillis: Long = System.currentTimeMillis(),
+        intervalSeconds: Int? = null,
+    ) {
         db.withTransaction {
             val race = raceDao.getById(raceId) ?: return@withTransaction
             historyLineDao.insert(
@@ -644,6 +653,7 @@ class RaceRepository(
                     splitNumber = null,
                     lineNumber = race.nextLineNumber,
                     timestampMillis = timestampMillis,
+                    note = intervalSeconds?.let(::pingIntervalNote),
                 ),
             )
             raceDao.incrementLineNumber(raceId)
@@ -670,6 +680,8 @@ class RaceRepository(
         if (lineNumbers.isEmpty()) return
         historyLineDao.markSynced(raceId, lineNumbers, syncedAtMillis)
     }
+
+    suspend fun hasUnsyncedHistory(raceId: Long): Boolean = historyLineDao.hasUnsynced(raceId)
 
     // See PeripheralSyncService.backfillSinkAck's own doc. Inclusive of sinceLineNumber itself.
     suspend fun unsyncedLineNumbersUpTo(raceId: Long, sinceLineNumber: Long): List<Long> =

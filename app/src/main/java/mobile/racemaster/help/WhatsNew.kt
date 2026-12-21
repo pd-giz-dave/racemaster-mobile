@@ -17,6 +17,24 @@ data class VersionNotes(val version: String, val highlights: List<String>)
 object WhatsNew {
     val versions: List<VersionNotes> = listOf(
         VersionNotes(
+            version = "0.0.36",
+            highlights = listOf(
+                "Much less mobile data for phones that talk to the server over a SIM. A race " +
+                    "with everything already on the server is now checked every 5 minutes " +
+                    "instead of every 5 seconds (anything new is still sent at once), the " +
+                    "server reachability check and the progress fetch run once a minute, and " +
+                    "the login check once every 5 minutes. WiFi to the web app uses no mobile " +
+                    "data and is unchanged.",
+                "The heartbeat now says how often the phone sends it, so the web app judges " +
+                    "each phone Offline after three of its own beats. Set a longer interval " +
+                    "(such as 300 seconds) in Setup Options on SIM phones to save data without " +
+                    "them flickering Offline. Needs the matching web app.",
+                "Two paired Bibs phones no longer swap each other's heartbeat rows, which cuts " +
+                    "the sync traffic between them. The Start chip in Bibs Mode is now just a " +
+                    "\"Starting\" label; mass starts are under the Event button.",
+            ),
+        ),
+        VersionNotes(
             version = "0.0.35",
             highlights = listOf(
                 "Bibs Mode at the Start location is now a staged start. It only records starts. " +

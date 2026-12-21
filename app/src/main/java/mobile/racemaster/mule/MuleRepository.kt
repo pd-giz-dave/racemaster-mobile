@@ -110,12 +110,15 @@ class MuleRepository(
     // actual HTTP push — too conflated to answer "is this phone still successfully talking to
     // the server" on its own (confirmed as a source of confusion: a device could look "synced"
     // purely from BLE relay confirmations while its own server connection had been broken for
-    // hours). Set at the end of every pushToServer() call that returns normally (even with
-    // nothing new to send — a no-op reconcile still proves the server round trip itself
-    // succeeded), so Mule Mode can show this as its own plain "last push to server" timestamp.
+    // hours). Set at the end of every pushToServer() call that returns normally having actually asked
+    // the server about a race (even with nothing new to send — a no-op reconcile still proves the
+    // server round trip itself succeeded; a call that skipped every quiet race proves nothing), so Mule Mode can show this as its own plain "last push to server" timestamp.
     // In-memory only (unlike lastSyncedAtMillis, which is DB-backed) — this is a liveness signal
     // for the current process, not sync history worth persisting across restarts.
     private val lastPushAttemptAtMillisFlow = MutableStateFlow<Long?>(null)
+
+    // When pushToServer() last asked the server about each race label, for the quiet-race backstop there.
+    private val lastServerCheckAtMillisByLabel = java.util.concurrent.ConcurrentHashMap<String, Long>()
     val lastPushAttemptAtMillis: StateFlow<Long?> = lastPushAttemptAtMillisFlow.asStateFlow()
 
     // Exposed for Race History to show a *Mule-pulled* source as "too old, no longer checked
@@ -896,6 +899,9 @@ class MuleRepository(
         // Told (race label, records sent so far for it, records due for it) before a race's first
         // chunk and after each chunk, for the Mule screen's transfer line. No-op by default.
         onChunk: (raceLabel: String, sent: Int, total: Int) -> Unit = { _, _, _ -> },
+        // True for an operator's own Force Sync: ask the server about every race now, whatever the
+        // quiet-race rule below would have skipped.
+        force: Boolean = false,
     ): Int {
         val baseUrl = requireNotNull(settingsRepository.serverBaseUrl.first()) { "Not logged in" }
         var token = requireNotNull(settingsRepository.authToken.first()) { "Not logged in" }
@@ -914,6 +920,7 @@ class MuleRepository(
         val raceLabels = pulledByLabel.keys + localRacesByLabel.keys
 
         var added = 0
+        var contactedServer = false
         // Scoped to once per pushToServer() call (not once per race label) — see
         // reauthenticate's own doc for why a single stale/invalidated token should only ever
         // cost one extra login attempt here, not one per race label this pass happens to touch.
@@ -926,6 +933,19 @@ class MuleRepository(
             val localTouchedAtMillis = localRace?.let { raceRepository.observeLastActivityAtMillis(it.id).first() }
             val touchedAtMillis = maxOfNullable(pulledTouchedAtMillis, localTouchedAtMillis) ?: continue
             if (isRaceStale(touchedAtMillis, maxAgeDays)) continue
+
+            // Mobile data is metered in this fleet: asking the server what it holds (two GETs) costs the
+            // same whether or not there is anything to send, and the loop calls this every few seconds.
+            // So a race with every row already confirmed is only re-checked every
+            // MuleTuning.SERVER_RECONCILE_BACKSTOP (which still notices a server that lost its copy), and
+            // a race with anything unconfirmed (a new row, or one sent but not yet seen in a status
+            // check) is checked straight away, as before.
+            val checkedAt = System.currentTimeMillis()
+            val hasUnconfirmed = pulledForRace.any { it.syncedAtMillis == null } ||
+                (localRace != null && raceRepository.hasUnsyncedHistory(localRace.id))
+            if (!serverCheckDue(force, hasUnconfirmed, lastServerCheckAtMillisByLabel[raceLabel], checkedAt)) continue
+            lastServerCheckAtMillisByLabel[raceLabel] = checkedAt
+            contactedServer = true
 
             val status = runCatching { syncClient.getSyncStatus(baseUrl, token, raceLabel) }.getOrDefault(emptyMap())
             // Which generation (NewRace) of each device's history the server holds — see
@@ -1094,7 +1114,8 @@ class MuleRepository(
                 }
             }
         }
-        lastPushAttemptAtMillisFlow.value = System.currentTimeMillis()
+        // Only a call that actually asked the server proves the round trip works (see lastPushAttemptAtMillisFlow).
+        if (contactedServer) lastPushAttemptAtMillisFlow.value = System.currentTimeMillis()
         return added
     }
 }

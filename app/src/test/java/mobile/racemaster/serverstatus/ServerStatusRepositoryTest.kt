@@ -64,4 +64,31 @@ class ServerStatusRepositoryTest {
         assertEquals(ServerStatus.INVALID, interpretServerStatus(ServerStatus.INVALID, hasToken = true, authAccepted = true))
         assertEquals(ServerStatus.UNKNOWN, interpretServerStatus(ServerStatus.UNKNOWN, hasToken = false, authAccepted = null))
     }
+
+    // --- AuthProbeMemory: only the tiny ping repeats on most polls (mobile data) ---
+
+    private val recheck = ServerStatusTuning.AUTH_RECHECK_INTERVAL.inWholeMilliseconds
+
+    @Test
+    fun theFirstProbeIsAlwaysDue() {
+        assertEquals(true, AuthProbeMemory().probeDue("tok", 0L))
+    }
+
+    @Test
+    fun anAcceptedTokenIsTrustedUntilTheRecheckInterval() {
+        val memory = AuthProbeMemory().after("tok", true, 1_000L)
+        assertEquals(false, memory.probeDue("tok", 1_000L + recheck - 1))
+        assertEquals(true, memory.probeDue("tok", 1_000L + recheck))
+    }
+
+    @Test
+    fun aNewTokenIsProbedAtOnce() {
+        assertEquals(true, AuthProbeMemory().after("old", true, 1_000L).probeDue("new", 1_001L))
+    }
+
+    @Test
+    fun aRejectedOrInconclusiveAnswerIsProbedAgainOnTheNextPoll() {
+        assertEquals(true, AuthProbeMemory().after("tok", false, 1_000L).probeDue("tok", 1_001L))
+        assertEquals(true, AuthProbeMemory().after("tok", null, 1_000L).probeDue("tok", 1_001L))
+    }
 }

@@ -161,6 +161,11 @@ interface HistoryLineDao {
     // getSinceLineNumber query — "lineNumber > :sinceLineNumber" — already treats as already
     // possessed), even absent an ack (a dropped connection between the puller durably storing
     // the data and it writing the ack back loses the ack, not the data).
+    // Whether any row of [raceId] is not yet confirmed on a sink: the cheap "is there anything to push" test (stops at the first
+    // hit, reads no rows) that lets MuleRepository.pushToServer leave a fully-confirmed race alone between its slow backstop checks.
+    @Query("SELECT EXISTS(SELECT 1 FROM history_lines WHERE raceId = :raceId AND syncedAtMillis IS NULL)")
+    suspend fun hasUnsynced(raceId: Long): Boolean
+
     @Query("SELECT lineNumber FROM history_lines WHERE raceId = :raceId AND lineNumber <= :sinceLineNumber AND syncedAtMillis IS NULL")
     suspend fun getUnsyncedLineNumbersUpTo(raceId: Long, sinceLineNumber: Long): List<Long>
 }

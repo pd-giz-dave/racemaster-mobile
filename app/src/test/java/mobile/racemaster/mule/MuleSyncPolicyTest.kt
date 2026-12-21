@@ -100,4 +100,29 @@ class MuleSyncPolicyTest {
     fun aNonPositiveCapIsRefused() {
         splitPushIntoChunks(mapOf("quiet-thicket" to lines(1, 3)), 0)
     }
+
+    // --- serverCheckDue: a quiet race is not asked about the server every push tick (mobile data) ---
+
+    private val backstop = MuleTuning.SERVER_RECONCILE_BACKSTOP.inWholeMilliseconds
+
+    @Test
+    fun aRaceWithAnUnconfirmedRowIsCheckedAtOnce() {
+        assertTrue(serverCheckDue(force = false, hasUnconfirmed = true, lastCheckAtMillis = 10_000L, nowMillis = 10_001L))
+    }
+
+    @Test
+    fun aFullyConfirmedRaceIsLeftAloneUntilTheBackstop() {
+        assertEquals(false, serverCheckDue(force = false, hasUnconfirmed = false, lastCheckAtMillis = 10_000L, nowMillis = 10_000L + backstop - 1))
+        assertTrue(serverCheckDue(force = false, hasUnconfirmed = false, lastCheckAtMillis = 10_000L, nowMillis = 10_000L + backstop))
+    }
+
+    @Test
+    fun aRaceNeverCheckedIsDueEvenWhenConfirmed() {
+        assertTrue(serverCheckDue(force = false, hasUnconfirmed = false, lastCheckAtMillis = null, nowMillis = 1L))
+    }
+
+    @Test
+    fun aForcedSyncAlwaysChecks() {
+        assertTrue(serverCheckDue(force = true, hasUnconfirmed = false, lastCheckAtMillis = 10_000L, nowMillis = 10_001L))
+    }
 }

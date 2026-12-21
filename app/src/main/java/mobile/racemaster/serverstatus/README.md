@@ -10,7 +10,7 @@ as offline (worth retrying); a rejected login is reported differently.
 | `ServerStatusRepository.kt` | Polls a ping and interprets the outcome into a status. |
 | `AppBanner.kt` / `AppBannerViewModel.kt` | The always-visible banner above every screen, composed once in `MainActivity`. |
 | `ServerStatusLine.kt` | The "Server: Online (seen HH:MM)" line. |
-| `ServerStatusTuning.kt` | Poll interval. |
+| `ServerStatusTuning.kt` | Poll interval and how long an accepted login is trusted before it is probed again (the poll is mostly the tiny ping; see `AuthProbeMemory`). |
 
 ## Connections
 

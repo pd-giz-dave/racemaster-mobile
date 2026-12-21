@@ -238,8 +238,8 @@ class MuleSyncClient {
     // server/routes/mobile.js) needs nothing more than a valid bearer token to succeed and costs
     // one fs.statSync per already-stored device file (see that route's own doc) — deliberately
     // not getSyncStatus/pushRecords themselves, which both need a real race label this device
-    // may not even have one for yet. The response body (this account's whole Mobile Files
-    // listing) is never read, only the status code.
+    // may not even have one for yet. The response body (the Mobile Files listing, limited to
+    // the last day's races below) is never read, only the status code.
     //
     // Returns null — "inconclusive", not "rejected" — for anything other than a clean 2xx or a
     // clean 401/403, network failures included (unlike every other call in this client, this one
@@ -251,6 +251,9 @@ class MuleSyncClient {
             http().get("${baseUrl.trimEnd('/')}/api/mobile/status") {
                 expectSuccess = false
                 bearerAuth(token)
+                // Only the status code is read; this asks the server for just the last day's races rather than the
+                // account's whole listing (a server that does not know the parameter ignores it).
+                parameter("maxAgeDays", 1)
             }
         } catch (_: Exception) {
             return null

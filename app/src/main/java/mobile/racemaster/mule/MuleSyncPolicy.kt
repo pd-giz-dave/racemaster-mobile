@@ -216,3 +216,13 @@ internal fun withLastPulledAtMillis(
         device.copy(lastPulledAtMillis = lastPulledAtMillis)
     }
 }
+
+/**
+ * Whether [MuleRepository.pushToServer] should ask the server about a race now (its status and generations GETs, which cost
+ * mobile data whether or not anything is sent): always for an operator's [force]d sync, always while the race has a row not yet
+ * confirmed on the server, and otherwise only once [MuleTuning.SERVER_RECONCILE_BACKSTOP] has passed since the last check
+ * ([lastCheckAtMillis] null: never checked, so due).
+ */
+internal fun serverCheckDue(force: Boolean, hasUnconfirmed: Boolean, lastCheckAtMillis: Long?, nowMillis: Long): Boolean =
+    force || hasUnconfirmed || lastCheckAtMillis == null ||
+        nowMillis - lastCheckAtMillis >= MuleTuning.SERVER_RECONCILE_BACKSTOP.inWholeMilliseconds

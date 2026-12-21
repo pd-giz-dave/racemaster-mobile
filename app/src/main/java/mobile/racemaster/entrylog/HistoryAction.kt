@@ -73,7 +73,9 @@ enum class HistoryAction {
     // A periodic heartbeat, written only when nothing else has happened for a mode in a while
     // (see the new ping-interval setting and its own scheduling loop in MuleSyncEngine) — lets
     // the web app tell a phone is still alive and well even when nobody's actively recording
-    // anything. Carries no bib/split/note, consumes a real line number like every other row, but
+    // anything. Carries no bib/split, and its note is only this phone's heartbeat interval (see
+    // [pingIntervalNote]: "interval=<seconds>", absent from older builds), which the web app uses to judge the device
+    // Offline after three missed beats rather than a fixed time. Consumes a real line number like every other row, but
     // is excluded from every mode-screen list/computation the same way MODE_START/NEW_RACE/RESET
     // already are — shows only in Race History's own full chronology. Deliberately unrelated to,
     // and easily confused with, the pre-existing PingOutcome/MuleSyncClient.ping() (a plain HTTP
@@ -185,3 +187,8 @@ val BIB_REQUIRED_ACTIONS = setOf(HistoryAction.START, HistoryAction.FINISH, Hist
  *  reachable in that view in the first place (all filtered out before the view is built — see
  *  HistoryFold's own doc), so they're omitted here rather than listed defensively. */
 val NON_ENTRY_ACTIONS = setOf(HistoryAction.CLOCK, HistoryAction.LOCATION)
+
+/** The note a PING heartbeat row carries: the phone's own configured heartbeat interval, so the web app can tell how long
+ *  this particular device may stay quiet before it is Offline (it cannot see the phone's settings). Read by the web app's
+ *  js/mobile-files-devices.js (heartbeatIntervalSeconds); change both together. */
+fun pingIntervalNote(intervalSeconds: Int): String = "interval=$intervalSeconds"

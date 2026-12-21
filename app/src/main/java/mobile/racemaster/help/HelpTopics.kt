@@ -110,7 +110,9 @@ object HelpTopics {
                 "Pick Male/Female voice once it's on; \"Fix text-to-speech\" appears if the " +
                 "phone's own speech engine is disabled and needs enabling in system settings.",
             "\"Skip races older than\" and the heartbeat interval are tuning knobs — the " +
-                "defaults are fine for most races.",
+                "defaults are fine for most races. A longer heartbeat (say 300 seconds) saves " +
+                "mobile data on a SIM phone; the web app judges the phone Offline after three " +
+                "of its own beats, so it does not flag it early.",
         ),
     )
 

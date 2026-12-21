@@ -52,7 +52,7 @@ data class ServerStatusState(
     // DiscoveredDevice.lastReachableAtMillis/WifiWebAppStatusRepository.lastSeenAtMillis):
     // only bumped when a check actually succeeds (status == ServerStatus.ONLINE that tick), so
     // an ongoing outage doesn't misleadingly look "just checked fine" from checkedAtMillis
-    // alone advancing every 15s regardless. Null until the very first successful check against
+    // alone advancing every poll regardless. Null until the very first successful check against
     // the currently configured server URL.
     val lastOnlineAtMillis: Long? = null,
     // The account this device's saved token actually belongs to (SettingsRepository.authUsername),
@@ -106,6 +106,16 @@ fun interpretServerStatus(pingStatus: ServerStatus, hasToken: Boolean, authAccep
  * (rendered as blank, not an error — that's the expected state before Mule Mode's Setup Server
  * form has been used).
  */
+/** What the last authenticated probe said and for which token, so the poll loop repeats only the cheap ping unless the
+ *  probe is worth repeating. Only a clean "accepted" is remembered: a rejection or an inconclusive answer (null) is
+ *  probed again on the next poll, so recovery after a re-login shows within one poll. */
+internal data class AuthProbeMemory(val token: String? = null, val accepted: Boolean? = null, val atMillis: Long = 0L) {
+    fun probeDue(currentToken: String, nowMillis: Long): Boolean =
+        token != currentToken || accepted != true || nowMillis - atMillis >= ServerStatusTuning.AUTH_RECHECK_INTERVAL.inWholeMilliseconds
+
+    fun after(currentToken: String, result: Boolean?, nowMillis: Long) = AuthProbeMemory(currentToken, result, nowMillis)
+}
+
 class ServerStatusRepository(private val syncClient: MuleSyncClient) {
     private val _state = MutableStateFlow(ServerStatusState(ServerStatus.UNKNOWN, null))
     val state: StateFlow<ServerStatusState> = _state.asStateFlow()
@@ -152,8 +162,20 @@ class ServerStatusRepository(private val syncClient: MuleSyncClient) {
                 // previous one), so a "last seen" time against the *old* URL is correctly
                 // dropped rather than carried over and shown against the new one.
                 var lastOnlineAtMillis: Long? = null
+                // The authenticated probe's last answer, so most ticks are just the tiny ping (see AuthProbeMemory).
+                var authMemory = AuthProbeMemory()
                 while (isActive) {
-                    val status = checkNow(baseUrl, tokenFlow.first())
+                    val token = tokenFlow.first()
+                    val pingStatus = interpretPingOutcome(syncClient.ping(baseUrl))
+                    val authAccepted = if (pingStatus == ServerStatus.ONLINE && token != null) {
+                        if (authMemory.probeDue(token, System.currentTimeMillis())) {
+                            authMemory = authMemory.after(token, syncClient.checkAuth(baseUrl, token), System.currentTimeMillis())
+                        }
+                        authMemory.accepted
+                    } else {
+                        null
+                    }
+                    val status = interpretServerStatus(pingStatus, hasToken = token != null, authAccepted = authAccepted)
                     val now = System.currentTimeMillis()
                     if (status == ServerStatus.ONLINE) lastOnlineAtMillis = now
                     _state.value = ServerStatusState(status, now, lastOnlineAtMillis, usernameFlow.first())

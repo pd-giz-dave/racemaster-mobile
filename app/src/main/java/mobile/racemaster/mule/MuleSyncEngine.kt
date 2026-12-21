@@ -654,7 +654,7 @@ class MuleSyncEngine(
         // fire before Start is ever pressed.
         val lastActivity = raceRepository.lastActivityAtMillis(raceId, mode) ?: return
         if (now - lastActivity >= intervalSeconds.seconds.inWholeMilliseconds) {
-            raceRepository.recordPing(raceId, mode, now)
+            raceRepository.recordPing(raceId, mode, now, intervalSeconds)
         }
     }
 
@@ -1501,12 +1501,12 @@ class MuleSyncEngine(
         pushBusyFlow.value = true
         val result = try {
             runCatching {
-                muleRepository.pushToServer { raceLabel, sent, total ->
+                muleRepository.pushToServer(force = !auto, onChunk = { raceLabel, sent, total ->
                     transferTracker.set(
                         SERVER_PUSH_SLOT,
                         MuleTransfer(TransferKind.SERVER_PUSH, raceLabel, sent, total),
                     )
-                }
+                })
             }
         } finally {
             pushBusyFlow.value = false

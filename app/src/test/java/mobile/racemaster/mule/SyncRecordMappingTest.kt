@@ -363,4 +363,13 @@ class SyncRecordMappingTest {
             SyncRecord(action = "SomeFutureAction", bibNumber = null, splitTime = null, splitNumber = 1, lineNumber = 1L, note = null, timestampMillis = 0L).toHistoryAction(),
         )
     }
+
+    @Test
+    fun aPingCarriesTheHeartbeatIntervalNoteOntoTheWire() {
+        val record = line(HistoryMode.TIME, HistoryAction.PING, 0, 5_000L, note = mobile.racemaster.entrylog.pingIntervalNote(300))
+            .toSyncRecord(raceStartedAtMillis = null)
+        assertEquals("Ping", record.action)
+        assertEquals("interval=300", record.note)
+        assertNull(record.splitTime)
+    }
 }

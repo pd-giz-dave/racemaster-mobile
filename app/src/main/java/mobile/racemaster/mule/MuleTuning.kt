@@ -144,7 +144,14 @@ internal object MuleTuning {
     // because anything here requires the two to agree. Deliberately much coarser than
     // AUTO_SYNC_INTERVAL: this is a plain HTTP request against the configured server, not a
     // BLE radio operation competing with this engine's own scan/connect budget.
-    val PROGRESS_POLL_INTERVAL = 30_000L.milliseconds
+    val PROGRESS_POLL_INTERVAL = 60_000L.milliseconds
+
+    // How long a race whose every row is already confirmed on the server goes without pushToServer()
+    // asking the server what it holds (its status and generations GETs). A race with anything
+    // unconfirmed is checked on every push tick regardless. This is only the backstop that notices a
+    // server which lost its copy, or a row the web app acked over WiFi that never reached the server,
+    // so it can be slow; it exists because those GETs cost mobile data whether or not anything changed.
+    val SERVER_RECONCILE_BACKSTOP = 5.minutes
 
     // How often startPingLoop() above re-checks whether any started mode has gone quiet
     // long enough to need a heartbeat — deliberately much finer-grained than

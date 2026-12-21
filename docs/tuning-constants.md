@@ -30,7 +30,7 @@ Nothing here is a setting: these are compile-time constants. User-visible settin
 | `BibsModeTuning` | `bibsmode/BibsModeTuning.kt` | How long a beacon stays "here" at the Start line (beacon timing). |
 | `PlatformStatusTuning` | `platformstatus/PlatformStatusTuning.kt` | Connect-health window and warning thresholds, advertising failure threshold, log size cap. |
 | `ModePickerTuning` | `modepicker/ModePickerTuning.kt` | Mule-presence recompute and staleness. |
-| `ServerStatusTuning` | `serverstatus/ServerStatusTuning.kt` | Server ping poll interval. |
+| `ServerStatusTuning` | `serverstatus/ServerStatusTuning.kt` | Server ping poll interval (60 s) and how long an accepted login is trusted before the authenticated probe repeats (5 min). |
 
 ## Deliberately not here
 
@@ -80,6 +80,12 @@ dependency, its comment says so.
   (3-5 s measured) and below where Count Mode's false "Left the pen?" and pull timeouts begin (~12 s). `SCAN_GAP_WINDOW` (10 min)
   is judged in two halves, each needing `SCAN_GAP_MIN_STALLS_PER_HALF` stalls, so it also sets the earliest the trigger can fire
   after a reset; it must stay shorter than `ADAPTER_RESET_MIN_INTERVAL` (15 min) so the interval, not the window, is the limit.
+- **Mobile data (server calls):** the SIMs in the fleet are capped, so server traffic is kept to deltas plus a slow trickle.
+  `MuleTuning.SERVER_RECONCILE_BACKSTOP` (5 min) is how often a race whose rows are all confirmed is still asked about
+  (status + generations GETs); a race with an unconfirmed row is asked on every push tick (~5 s), so it must stay far above
+  that tick. `MuleTuning.PROGRESS_POLL_INTERVAL` (60 s) and `ServerStatusTuning.POLL_INTERVAL` (60 s) are each one GET per
+  tick; `ServerStatusTuning.AUTH_RECHECK_INTERVAL` (5 min) bounds how stale the banner's "Online" login can be. WiFi to the
+  web app never touches mobile data.
 - **Transfer wedge streak (mule):** `MuleTuning.TRANSFER_OTHER_PEER_SUCCESS_WINDOW` (10 min) is how recently a
   different peer must have completed a pull for one peer's failures not to count toward `TRANSFER_WEDGE_STREAK_THRESHOLD`.
 
