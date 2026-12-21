@@ -7,6 +7,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -14,6 +15,7 @@ import io.ktor.client.statement.HttpResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
@@ -22,10 +24,12 @@ import kotlinx.serialization.json.Json
 import mobile.racemaster.progress.ProgressPage
 import mobile.racemaster.mule.SyncRecord
 import mobile.racemaster.serverstatus.ServerStatusRepository
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.GZIPOutputStream
 
 @Serializable
 data class LoginRequest(val username: String, val password: String)
@@ -297,14 +301,38 @@ class MuleSyncClient {
         devices: Map<String, List<SyncRecord>>,
         authoritative: List<String> = emptyList(),
     ): MobileSyncResponse {
-        val response = http().post("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}") {
+        val payload = MobileSyncPayload(devices.mapValues { (_, records) -> records.map { it.toServerSyncRecord() } }, authoritative)
+        val json = withContext(Dispatchers.Default) { wireJson.encodeToString(MobileSyncPayload.serializer(), payload).toByteArray(Charsets.UTF_8) }
+        val response = postJson("${baseUrl.trimEnd('/')}/api/mobile/${encodePathSegment(raceLabel)}", token, json)
+        checkSuccess(response)
+        return response.body()
+    }
+
+    // True once a server has refused a gzipped body (an older racemaster server that predates request
+    // decompression answers 400/415): from then on this process sends plain JSON, as before.
+    @Volatile private var gzipRefused = false
+
+    // POSTs [json] to [url], gzipped when it is big enough to be worth it — a device's history push can be a couple of
+    // megabytes of very repetitive JSON, which is the bulk of what this app sends over mobile data. A server that can't
+    // read the gzipped body is detected by its 400/415 and the same request is resent plain (and remembered).
+    // Responses need nothing here: OkHttp asks for gzip on every request and inflates the reply itself.
+    internal suspend fun postJson(url: String, token: String, json: ByteArray): HttpResponse {
+        val zipped = if (!gzipRefused && json.size >= GZIP_MIN_BYTES) withContext(Dispatchers.Default) { gzip(json) } else null
+        val response = http().post(url) {
             expectSuccess = false
             bearerAuth(token)
             contentType(ContentType.Application.Json)
-            setBody(MobileSyncPayload(devices.mapValues { (_, records) -> records.map { it.toServerSyncRecord() } }, authoritative))
+            if (zipped != null) header(HttpHeaders.ContentEncoding, "gzip")
+            setBody(zipped ?: json)
         }
-        checkSuccess(response)
-        return response.body()
+        if (zipped == null || (response.status.value != 400 && response.status.value != 415)) return response
+        gzipRefused = true
+        return http().post(url) {
+            expectSuccess = false
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(json)
+        }
     }
 
     // Fetches race-wide progress directly from the server, bypassing Bluetooth entirely — the
@@ -381,6 +409,18 @@ class MuleSyncClient {
     fun close() {
         client.close()
     }
+}
+
+// A body smaller than this isn't worth compressing.
+internal const val GZIP_MIN_BYTES = 1024
+
+// The same JSON settings the client's ContentNegotiation uses, for the one body that is encoded by hand (see postJson).
+private val wireJson = Json { ignoreUnknownKeys = true }
+
+internal fun gzip(bytes: ByteArray): ByteArray {
+    val out = ByteArrayOutputStream(bytes.size / 4 + 64)
+    GZIPOutputStream(out).use { it.write(bytes) }
+    return out.toByteArray()
 }
 
 // Plain CPU-bound string encoding, not I/O — pulled out of the suspend functions above since
