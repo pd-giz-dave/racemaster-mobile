@@ -430,15 +430,24 @@ class CloseModeViewModel(
             showCloseResult(beacon.beaconNumber, success = false)
             return
         }
+        // Recorded as soon as the battery is read, without waiting for the power-off to be confirmed (TODO.md): the web app
+        // prints the runner's splits once the beacon is closed, so this takes the power-off round trip out of that latency.
+        // The gate goes up first, so adverts arriving while the ledger write runs (and while the beacon shuts down) are
+        // already being ignored.
+        closedGate.beaconClosed(beacon.beaconNumber, System.currentTimeMillis())
+        closeModeRepository.recordClose(raceId, beacon.beaconNumber, beacon.bibNumber, batteryPercent)
         beaconRepository.powerOff()
             .onSuccess {
-                // Before the ledger write, so adverts arriving while it runs are already being ignored.
-                closedGate.beaconClosed(beacon.beaconNumber, System.currentTimeMillis())
-                closeModeRepository.recordClose(raceId, beacon.beaconNumber, beacon.bibNumber, batteryPercent)
                 dropFromNearby(beacon)
                 showCloseResult(beacon.beaconNumber, success = true)
             }
-            .onFailure { showCloseResult(beacon.beaconNumber, success = false) }
+            .onFailure {
+                // The beacon is still on: it is already recorded closed, so lift the gate and let it be heard again — that
+                // lists it, and writes the CLOSE_REOPENED row that marks it outstanding (see handleReopenDetection). The
+                // operator taps Close again, which adds a second CLOSE row, the same as any re-presented beacon.
+                closedGate.release(beacon.beaconNumber)
+                showCloseResult(beacon.beaconNumber, success = false, message = "Beacon ${"%03d".format(beacon.beaconNumber)} recorded closed but power-off failed — tap Close again")
+            }
     }
 
     /** A beacon that has just been powered off is no longer there: remove it from the nearby list now rather than letting
@@ -465,9 +474,9 @@ class CloseModeViewModel(
     private var resultClearJob: Job? = null
 
     /** Shows the outcome for [CloseModeTuning.RESULT_DISPLAY_MILLIS]. */
-    private fun showCloseResult(beaconNumber: Int, success: Boolean) {
+    private fun showCloseResult(beaconNumber: Int, success: Boolean, message: String? = null) {
         val label = "%03d".format(beaconNumber)
-        val message = if (success) "Beacon $label closed" else "Failed to close beacon $label"
+        val message = message ?: if (success) "Beacon $label closed" else "Failed to close beacon $label"
         _uiState.update {
             it.copy(
                 isBusy = false,

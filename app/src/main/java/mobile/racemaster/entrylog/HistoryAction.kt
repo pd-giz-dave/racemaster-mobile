@@ -96,7 +96,7 @@ enum class HistoryAction {
     // undoMostRecent filtering) and only ever shown in Race History's full chronology.
     NEW_RACE,
 
-    // Close Mode only — one beacon's post-race battery read + power-off. bibNumber is the
+    // Close Mode only — one beacon's post-race battery read + power-off (written once the battery is read, before the power-off is confirmed). bibNumber is the
     // resolved bib if known at the time (nullable — a beacon can be closed before its bib
     // pairing is known), note carries "beacon=<n> battery=<pct>" (see CloseModeRepository's own
     // doc). Deliberately NOT deduplicated/upserted: a beacon re-presented after already being

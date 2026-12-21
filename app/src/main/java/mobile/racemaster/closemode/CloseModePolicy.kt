@@ -18,6 +18,12 @@ internal class ClosedBeaconGate(private val minGapMillis: Long) {
         ignoredUntilMillis[beaconNumber] = nowMillis + minGapMillis
     }
 
+    /** Ends the gap for [beaconNumber] early: its power-off turned out not to have happened, so it is still advertising and
+     *  must be heard (and listed) again at once rather than after the gap. */
+    fun release(beaconNumber: Int) {
+        ignoredUntilMillis.remove(beaconNumber)
+    }
+
     /** True while a sighting of [beaconNumber] must be ignored. The entry is dropped once its gap has passed. */
     fun shouldIgnore(beaconNumber: Int, nowMillis: Long): Boolean {
         val until = ignoredUntilMillis[beaconNumber] ?: return false

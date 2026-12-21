@@ -537,6 +537,9 @@ In outline the 'beacon plan' consists of:
       if not give a warning that runner split times will not be printed reliably until it is,
 - [x] remove the confirm on close
 - [x] keep it in the closed list as part of the race history
+- [x] when a beacon is closed it should be reported upstream as soon as the battery level
+      has been read and not wait for the power-off to be confirmed, the objective is to
+      reduce the latency of the splits print-out by the web-app
 
 ## Count mode
 
@@ -1442,8 +1445,6 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Count mode
 
-- [ ] inform upstream (Wifi, BT, server) as soon as a beacon close is initiated,
-      not when it completes (to reduce latency to the splits printout)
 
 ## Bibs mode at the start line
 
@@ -1462,8 +1463,6 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       updates the time of the last entry to 'now', this allows a start event to be 'staged' and
       then the real time set when 'Go' is selected, the go button should also be triggerable by
       vol up/down, et al, just like the time mode stopwatch function.
-- [ ] when using beacon timing there is no time mode phone at the start nor the finish, all timing
-      comes from the bibs mode phones, the web-app also needs to be aware of this
 
 ## Bibs mode at a CP
 
@@ -1477,6 +1476,7 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Bibs mode at the finish line
 
+- [ ] implement the 2 nearby peer sync system
 - [ ] mobile app detects, records and times beacons crossing the finish line
       (bibs mode at the finish location)
 - [ ] timing is critical so two co-ordinated phones are required, one either side of the finish line
@@ -1494,7 +1494,6 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Time mode at the finish line
 
-- [ ] implement the 2 nearby peer sync system
 - [ ] there is some benefit to have 2 time mode phones at the finish when not using beacon
       timing, they both attempt to record every finish line crossing but can fill-in gaps should
       one phone die and be re-started, they can be consolidated by comparing times, if one has a

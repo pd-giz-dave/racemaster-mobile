@@ -37,6 +37,18 @@ class ClosedBeaconGateTest {
     }
 }
 
+class ClosedBeaconGateReleaseTest {
+    @Test
+    fun `releasing a beacon hears it again at once and leaves the others gated`() {
+        val gate = ClosedBeaconGate(15_000)
+        gate.beaconClosed(7, nowMillis = 1_000)
+        gate.beaconClosed(8, nowMillis = 1_000)
+        gate.release(7)
+        assertFalse(gate.shouldIgnore(7, 2_000))
+        assertTrue(gate.shouldIgnore(8, 2_000))
+    }
+}
+
 class WebAppWifiConnectedTest {
     @Test
     fun `never seen is not connected`() {
