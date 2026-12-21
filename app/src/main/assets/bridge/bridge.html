@@ -7,9 +7,11 @@
 <style>
   body { font-family: sans-serif; padding: 24px; color: #222; background: #fafafa; }
   #status { font-size: 14px; color: #555; }
+  #device { font-size: 20px; font-weight: bold; margin: 0 0 12px; }
 </style>
 </head>
 <body>
+<p id="device"></p>
 <p id="status">Connecting to RaceMaster web app&hellip;</p>
 <script>
 // Served by the phone's own local HTTP server (see LocalHttpServer.kt) so it can talk to that
@@ -22,6 +24,21 @@
   var params = new URLSearchParams(window.location.search);
   var expectedOrigin = params.get("origin");
   var statusEl = document.getElementById("status");
+  var deviceEl = document.getElementById("device");
+
+  // The popup's own title and text carry this phone's name, so several of these windows open at once
+  // can be told apart (the address in the title bar says nothing about which phone is which). The
+  // name comes from the no-auth ping route, same-origin like every other request from this page.
+  // Cosmetic only: if it fails the page just stays unnamed.
+  fetch("/api/local/ping")
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d && typeof d.deviceName === "string" && d.deviceName) {
+        deviceEl.textContent = d.deviceName;
+        document.title = d.deviceName + " - RaceMaster phone bridge";
+      }
+    })
+    .catch(function () { /* the name is cosmetic */ });
 
   if (!window.opener || !expectedOrigin) {
     statusEl.textContent = "This page is only useful opened as a popup from the RaceMaster web app.";
