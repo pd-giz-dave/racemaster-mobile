@@ -5,10 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.settings.SettingsRepository
 
@@ -20,18 +17,10 @@ class AppBannerViewModel(
     settingsRepository: SettingsRepository,
 ) : ViewModel() {
 
-    // Overrides whatever the raw reachability poll reports with PAUSED whenever the operator
-    // has turned server sync off from Mule Mode (MuleRepository.setServerSyncOff) — while
-    // paused, no push is going to happen regardless of whether the server itself is reachable,
-    // so "Online"/"Offline"/"Invalid server" would be misleading right now. UNKNOWN (no server
-    // configured at all) is left alone — there's nothing to pause yet, same reasoning as why
-    // the banner already renders blank for it (see AppBanner's own doc).
-    val serverStatus: StateFlow<ServerStatusState> = combine(
-        serverStatusRepository.state,
-        settingsRepository.serverSyncOff,
-    ) { state, syncOff ->
-        if (syncOff && state.status != ServerStatus.UNKNOWN) state.copy(status = ServerStatus.PAUSED) else state
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), serverStatusRepository.state.value)
+    // PAUSED (the operator has turned server sync off from Mule Mode) comes from the repository itself, which stops
+    // polling the server while it is on — see ServerStatusRepository.startPolling. UNKNOWN (no server configured at
+    // all) is left alone: there is nothing to pause yet.
+    val serverStatus: StateFlow<ServerStatusState> = serverStatusRepository.state
 
     init {
         serverStatusRepository.startPolling(
@@ -39,6 +28,7 @@ class AppBannerViewModel(
             settingsRepository.serverBaseUrl,
             settingsRepository.authToken,
             settingsRepository.authUsername,
+            settingsRepository.serverSyncOff,
         )
     }
 

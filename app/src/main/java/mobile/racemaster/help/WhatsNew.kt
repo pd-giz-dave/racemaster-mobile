@@ -23,8 +23,9 @@ object WhatsNew {
                     "with everything already on the server is now checked every 5 minutes " +
                     "instead of every 5 seconds (anything new is still sent at once), the " +
                     "server reachability check and the progress fetch run once a minute, and " +
-                    "the login check once every 5 minutes. WiFi to the web app uses no mobile " +
-                    "data and is unchanged.",
+                    "the login check once every 5 minutes. With Server sync off the phone no " +
+                    "longer contacts the server at all (the header and mode screens show " +
+                    "Paused). WiFi to the web app uses no mobile data and is unchanged.",
                 "The heartbeat now says how often the phone sends it, so the web app judges " +
                     "each phone Offline after three of its own beats. Set a longer interval " +
                     "(such as 300 seconds) in Setup Options on SIM phones to save data without " +

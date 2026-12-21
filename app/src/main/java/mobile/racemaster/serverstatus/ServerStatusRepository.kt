@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -16,11 +17,10 @@ import mobile.racemaster.serversync.MuleSyncClient
 import mobile.racemaster.serversync.PingOutcome
 import kotlin.time.Duration.Companion.milliseconds
 
-// PAUSED is never produced by interpretPingOutcome/interpretServerStatus/checkNow below — this
-// repository only reports raw reachability (+ auth). It's an AppBannerViewModel-level override
-// applied on top of whatever this reports, for when the operator has deliberately turned server
-// sync off (see AppBannerViewModel's own doc) — reachability is still polled underneath so the
-// real status is ready to show the moment sync is turned back on.
+// PAUSED is never produced by interpretPingOutcome/interpretServerStatus/checkNow below — those
+// only report raw reachability (+ auth). The poll loop in startPolling sets it itself while the
+// operator has deliberately turned server sync off, and then makes no request at all (the SIMs in
+// the fleet are on capped mobile data); turning sync back on polls straight away.
 //
 // UNAUTHORIZED and NOT_LOGGED_IN both sit between ONLINE and OFFLINE/INVALID: the server itself
 // is confirmed up and genuinely a Racemaster server (ping alone already says so), but this
@@ -147,6 +147,9 @@ class ServerStatusRepository(private val syncClient: MuleSyncClient) {
         baseUrlFlow: Flow<String?>,
         tokenFlow: Flow<String?>,
         usernameFlow: Flow<String?>,
+        // The operator's "Server sync: OFF" (SettingsRepository.serverSyncOff). While it is on nothing is sent to the server
+        // at all (no ping, no login probe: mobile data is metered) and the state reads PAUSED; turning it back on polls at once.
+        syncOffFlow: Flow<Boolean>,
     ) {
         pollingJob?.cancel()
         // Off the main thread: building and sending each ping (and decoding its reply) is CPU work too, and the first one runs
@@ -164,22 +167,29 @@ class ServerStatusRepository(private val syncClient: MuleSyncClient) {
                 var lastOnlineAtMillis: Long? = null
                 // The authenticated probe's last answer, so most ticks are just the tiny ping (see AuthProbeMemory).
                 var authMemory = AuthProbeMemory()
-                while (isActive) {
-                    val token = tokenFlow.first()
-                    val pingStatus = interpretPingOutcome(syncClient.ping(baseUrl))
-                    val authAccepted = if (pingStatus == ServerStatus.ONLINE && token != null) {
-                        if (authMemory.probeDue(token, System.currentTimeMillis())) {
-                            authMemory = authMemory.after(token, syncClient.checkAuth(baseUrl, token), System.currentTimeMillis())
-                        }
-                        authMemory.accepted
-                    } else {
-                        null
+                syncOffFlow.distinctUntilChanged().collectLatest { syncOff ->
+                    if (syncOff) {
+                        // Keeps lastOnlineAtMillis: "seen 11:20" is still the truth while paused.
+                        _state.value = ServerStatusState(ServerStatus.PAUSED, System.currentTimeMillis(), lastOnlineAtMillis, usernameFlow.first())
+                        return@collectLatest
                     }
-                    val status = interpretServerStatus(pingStatus, hasToken = token != null, authAccepted = authAccepted)
-                    val now = System.currentTimeMillis()
-                    if (status == ServerStatus.ONLINE) lastOnlineAtMillis = now
-                    _state.value = ServerStatusState(status, now, lastOnlineAtMillis, usernameFlow.first())
-                    delay(ServerStatusTuning.POLL_INTERVAL)
+                    while (isActive) {
+                        val token = tokenFlow.first()
+                        val pingStatus = interpretPingOutcome(syncClient.ping(baseUrl))
+                        val authAccepted = if (pingStatus == ServerStatus.ONLINE && token != null) {
+                            if (authMemory.probeDue(token, System.currentTimeMillis())) {
+                                authMemory = authMemory.after(token, syncClient.checkAuth(baseUrl, token), System.currentTimeMillis())
+                            }
+                            authMemory.accepted
+                        } else {
+                            null
+                        }
+                        val status = interpretServerStatus(pingStatus, hasToken = token != null, authAccepted = authAccepted)
+                        val now = System.currentTimeMillis()
+                        if (status == ServerStatus.ONLINE) lastOnlineAtMillis = now
+                        _state.value = ServerStatusState(status, now, lastOnlineAtMillis, usernameFlow.first())
+                        delay(ServerStatusTuning.POLL_INTERVAL)
+                    }
                 }
             }
         }

@@ -84,7 +84,7 @@ dependency, its comment says so.
   `MuleTuning.SERVER_RECONCILE_BACKSTOP` (5 min) is how often a race whose rows are all confirmed is still asked about
   (status + generations GETs); a race with an unconfirmed row is asked on every push tick (~5 s), so it must stay far above
   that tick. `MuleTuning.PROGRESS_POLL_INTERVAL` (60 s) and `ServerStatusTuning.POLL_INTERVAL` (60 s) are each one GET per
-  tick; `ServerStatusTuning.AUTH_RECHECK_INTERVAL` (5 min) bounds how stale the banner's "Online" login can be. WiFi to the
+  tick; `ServerStatusTuning.AUTH_RECHECK_INTERVAL` (5 min) bounds how stale the banner's "Online" login can be. With Server sync off the status poll makes no request at all (state PAUSED). WiFi to the
   web app never touches mobile data.
 - **Transfer wedge streak (mule):** `MuleTuning.TRANSFER_OTHER_PEER_SUCCESS_WINDOW` (10 min) is how recently a
   different peer must have completed a pull for one peer's failures not to count toward `TRANSFER_WEDGE_STREAK_THRESHOLD`.
