@@ -34,6 +34,8 @@ data class PulledSourceSummary(
     // as this source's own DeviceInfo.lastLineNumber would, letting another mule pulling this
     // one apply the exact same delta-sync comparison it already uses for a direct leaf pull.
     val lastLineNumber: Long,
+    // How many rows held for this source have not yet been confirmed by a sink (syncedAtMillis null): what is still to push upstream.
+    val unpushedCount: Int = 0,
 )
 
 // One row per distinct race label this Mule has ever pulled a genuinely different device's data
@@ -62,6 +64,7 @@ interface PulledRecordDao {
                sourceDeviceId,
                MAX(pulledAtMillis) AS lastPulledAtMillis,
                MAX(lineNumber) AS lastLineNumber,
+               SUM(CASE WHEN syncedAtMillis IS NULL THEN 1 ELSE 0 END) AS unpushedCount,
                (SELECT deviceName FROM pulled_records p2
                 WHERE p2.sourceRaceLabel = p.sourceRaceLabel AND p2.sourceDeviceId = p.sourceDeviceId
                 ORDER BY p2.pulledAtMillis DESC LIMIT 1) AS deviceName

@@ -42,6 +42,10 @@ screen it is on.
 `PulledRecordEntity` / `PulledRecordDao` (records pulled from other phones), `KnownDeviceEntity` /
 `KnownDeviceDao` (devices ever seen), `MuleModeScreen` / `MuleModeViewModel`, `SetupOptionsScreen`.
 
+A device in the Mule screen's list is red while it still has data this Mule has not pulled (or cannot be reached), orange once
+everything is pulled but some has not yet gone to a sink, and green once all of it has (`DeviceSyncStage` in `DiscoveredDevice.kt`;
+the unpushed count comes from `PulledSourceSummary`).
+
 `MuleTuning.kt` holds the timeouts, intervals and thresholds; see `docs/tuning-constants.md` for how
 they depend on each other.
 

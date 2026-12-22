@@ -507,6 +507,29 @@ In outline the 'beacon plan' consists of:
       (bibs mode at a CP location)
 - [x] at a checkpoint the detection algorithm is 'first seen'
 
+## Peer sync
+
+The objective of peer-sync needs to be clarified.
+The issue that initially raised the requirement was to cope with BT congestion in the start pen
+when counting. Another issue is finish line accuracy when more than one runner crosses in close
+time proximity. What was not considered initially was compensating for phone un-reliability or
+connectivity problems. That requirement has crept in 'under-the-radar'. I think its wrong.
+When phones are peer-paired they will be nearby so the operators can shout at each other to
+give instructions rather than automating it via BT instructions.
+So simplify peer-sync to this:
+- [x] 2 peers can pair, more than 2 are refused - as now
+- [x] the author of an action is merely reflected in its peer so that operator can see it
+- [x] if the user of a peer phone wants to eject a runner logged by the author they just shout
+  at the author to do it (it will be reflected on the peers phone in due course)
+- [x] both peers sync to a mule or the web-app over wifi or the server independently
+- [x] the web-app de-dups which includes dealing with ambiguities
+- [x] a count mode ambiguity is if both phones have seen a beacon at a similar time but it was
+  ejected by one, it must not be counted by the other, it may be re-counted at a later time
+  if it gets un-ejected
+- [x] a similar ambiguity could arise at CPs if one phone retires a bib but the other, which
+  has recorded it as a pass at a similar time, does not, that must be resolved as a retire
+- [x] remove all author-via-peer file handling rig-ma-role in the mobile-app and the web-app
+
 ## Close mode
 
 - [x] a new mode is required to 'close' a beacon - **done**: Close is now a full Setup Race mode
@@ -787,6 +810,7 @@ In outline the 'beacon plan' consists of:
       updates the time of the last entry to 'now', this allows a start event to be 'staged' and
       then the real time set when 'Go' is selected, the go button should also be triggerable by
       vol up/down, et al, just like the time mode stopwatch function.
+- [x] there needs to be feedback that a staged start has been GO'd
 
 ## Tweaks/Bugs
 
@@ -1463,31 +1487,10 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Peer sync
 
-The objective of peer-sync needs to be clarified.
-The issue that initially raised the requirement was to cope with BT congestion in the start pen
-when counting. Another issue is finish line accuracy when more than one runner crosses in close 
-time proximity. What was not considered initially was compensating for phone un-reliability or 
-connectivity problems. That requirement has crept in 'under-the-radar'. I think its wrong.
-When phones are peer-paired they will be nearby so the operators can shout at each other to
-give instructions rather than automating it via BT instructions.
-So simplify peer-sync to this:
-- [ ] 2 peers can pair, more than 2 are refused - as now
-- [ ] the author of an action is merely reflected in its peer so that operator can see it
-- [ ] if the user of a peer phone wants to eject a runner logged by the author they just shout
-      at the author to do it (it will be reflected on the peers phone in due course)
-- [ ] both peers sync to a mule or the web-app over wifi or the server independently
-- [ ] the web-app de-dups which includes dealing with ambiguities
-- [ ] a count mode ambiguity is if both phones have seen a beacon at a similar time but it was 
-      ejected by one, it must not be counted by the other, it may be re-counted at a later time
-      if it gets un-ejected 
-- [ ] a similar ambiguity could arise at CPs if one phone retires a bib but the other, which
-      has recorded it as a pass at a similar time, does not, that must be resolved as a retire
-- [ ] remove all author-via-peer file handling rig-ma-role in the mobile-app and the web-app
-
 ## Mule mode
 
 - [ ] mule mode needs to differentiate between device pull complete and device push to sink
-      complete - red not up to date, orange pull complete, green push complete, the objective
+      complete - red=not up to date, orange=pull complete, green=push complete, the objective
       is to tell the user when they are near another phone that they have grabbed everything
       and to tell them when they are online or near the web-app wifi that all data has gone
       upstream, so the user knows when to move to and from a CP to ferry data
@@ -1496,9 +1499,8 @@ So simplify peer-sync to this:
 
 ## Bibs mode at the start line
 
-- [ ] the GO option should be available against a peer-sync'd staged start as well as self
-- [ ] there needs to be feedback that a staged start has been GO'd
-- [ ] undo last should also be do-able on a peer-sync'd line
+- [ ] a reflected staged start that has been GO'd truncates the note, put the device name
+      part of the note on the line below under the "Start GO /"
 
 ## Bibs mode at a CP
 

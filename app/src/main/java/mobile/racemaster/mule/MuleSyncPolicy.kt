@@ -209,11 +209,11 @@ internal fun withLastPulledAtMillis(
     devices: List<DiscoveredDevice>,
     summaries: List<PulledSourceSummary>,
 ): List<DiscoveredDevice> {
-    val lastPulledAtByOrigin = summaries.associate { (it.sourceDeviceId to it.sourceRaceLabel) to it.lastPulledAtMillis }
+    val summaryByOrigin = summaries.associateBy { it.sourceDeviceId to it.sourceRaceLabel }
     return devices.map { device ->
         val deviceId = device.deviceId ?: return@map device
-        val lastPulledAtMillis = lastPulledAtByOrigin[deviceId to device.raceLabel] ?: return@map device
-        device.copy(lastPulledAtMillis = lastPulledAtMillis)
+        val summary = summaryByOrigin[deviceId to device.raceLabel] ?: return@map device
+        device.copy(lastPulledAtMillis = summary.lastPulledAtMillis, unpushedCount = summary.unpushedCount)
     }
 }
 

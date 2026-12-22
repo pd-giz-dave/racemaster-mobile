@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -52,13 +53,10 @@ fun BibEntryRow(
             Text(formatSplitRef(splitNumber), style = mainStyle, color = rowColor, modifier = Modifier.width(if (compact) 32.dp else 40.dp))
             Text(bibNumber?.toString() ?: "–", style = mainStyle, color = rowColor, modifier = Modifier.width(if (compact) 40.dp else 48.dp))
             if (compact) {
-                // The narrow half of a two-column list: the type is never wrapped (it was breaking "Start" over two lines once a
-                // note sat beside it); the note takes what is left and is cut short instead.
+                // The narrow half of a two-column list: the type and GO label are never wrapped or cut; the note (for a reflected
+                // entry, the other phone's name) goes on the line below, under the type, where it has the full width.
                 Text(typeLabel, style = mainStyle, color = rowColor, maxLines = 1, softWrap = false)
                 GoLabel(go, rowColor)
-                if (!note.isNullOrBlank()) {
-                    Text(note, style = MaterialTheme.typography.labelSmall, color = rowColor, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                }
             } else {
                 Text(typeLabel, style = mainStyle, color = rowColor, modifier = Modifier.weight(1f))
                 GoLabel(go, rowColor)
@@ -66,6 +64,13 @@ fun BibEntryRow(
                     Text(note, style = MaterialTheme.typography.bodySmall, color = rowColor, modifier = Modifier.weight(1f))
                 }
             }
+        }
+        if (compact && !note.isNullOrBlank()) {
+            // Indented to the type column: split (32) + bib (40) + the two 8 dp gaps.
+            Text(
+                note, style = MaterialTheme.typography.labelSmall, color = rowColor, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(start = 88.dp),
+            )
         }
         HistoryRowTrailingLines(
             rowColor,

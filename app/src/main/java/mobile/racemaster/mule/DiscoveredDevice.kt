@@ -111,7 +111,23 @@ data class DiscoveredDevice(
     // Cleared (null) the moment a read actually succeeds — see [mergeDeviceInfo] — so it never
     // shows a stale reason once the device is genuinely reachable again.
     val lastFailureReason: String? = null,
+    // Rows this Mule holds from this device (and race) that no sink has confirmed yet — filled in from [PulledSourceSummary] with
+    // [lastPulledAtMillis]. Zero when nothing is held, or all of it has gone upstream. See [syncStage].
+    val unpushedCount: Int = 0,
 )
+
+/** Where a device stands for the Mule operator, who needs to know when to move on from a phone and when everything is upstream:
+ *  [BEHIND] (red) the device still has data this Mule has not pulled, or it cannot be reached; [PULLED] (orange) everything is
+ *  pulled but some has not yet gone to a sink; [PUSHED] (green) everything pulled has been confirmed by a sink (or there was
+ *  nothing to take). */
+enum class DeviceSyncStage { BEHIND, PULLED, PUSHED }
+
+internal val DiscoveredDevice.syncStage: DeviceSyncStage
+    get() = when {
+        unreachable || unsyncedCount > 0 -> DeviceSyncStage.BEHIND
+        unpushedCount > 0 -> DeviceSyncStage.PULLED
+        else -> DeviceSyncStage.PUSHED
+    }
 
 // discoveredFlow (see below) only ever holds devices that came from a live BLE scan result
 // (see startScan()) — the self entry is added separately, purely at uiState's final merge

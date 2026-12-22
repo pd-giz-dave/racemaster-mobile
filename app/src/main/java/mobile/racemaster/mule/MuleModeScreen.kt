@@ -49,6 +49,7 @@ import mobile.racemaster.settings.BibVoice
 import mobile.racemaster.uikit.CompactTopAppBarHeight
 import mobile.racemaster.uikit.HelpOutline
 import mobile.racemaster.uikit.SyncStatusLine
+import mobile.racemaster.uikit.RelayedOrange
 import mobile.racemaster.uikit.SyncedGreen
 import mobile.racemaster.uikit.UnsyncedRed
 import mobile.racemaster.util.formatTimeOfDay
@@ -451,8 +452,8 @@ private fun NearbyDevicesSection(uiState: MuleModeUiState, onForget: (String) ->
         }
         Text("Nearby devices ($countSuffix)", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Red means it has unsynced data, green means it's all synced, grey means it's " +
-                "gone quiet — most recently seen first.",
+            "Red means it still has data you haven't pulled, orange means you've pulled it all but it hasn't gone " +
+                "upstream yet, green means it has all gone upstream, grey means it's gone quiet — most recently seen first.",
             style = MaterialTheme.typography.bodySmall,
         )
         if (uiState.bluetoothOff) {
@@ -492,7 +493,6 @@ private fun NearbyDevicesSection(uiState: MuleModeUiState, onForget: (String) ->
                         modifier = Modifier.weight(1f),
                     )
                     else -> {
-                        val unsynced = device.unsyncedCount
                         // Below MuleTuning.UNREACHABLE_FAILURE_THRESHOLD, a missed read is still just ordinary
                         // BLE noise (see DiscoveredDevice's own doc) — naming the running count here
                         // rather than staying silent lets the operator see a device is having trouble
@@ -519,7 +519,11 @@ private fun NearbyDevicesSection(uiState: MuleModeUiState, onForget: (String) ->
                                 // Unreachable overrides whatever unsynced count was last read — that
                                 // count is stale the moment a read fails, so trusting it would show a
                                 // reassuring green right next to a "couldn't reach" warning.
-                                color = if (device.unreachable || unsynced > 0) UnsyncedRed else SyncedGreen,
+                                color = when (device.syncStage) {
+                                    DeviceSyncStage.BEHIND -> UnsyncedRed
+                                    DeviceSyncStage.PULLED -> RelayedOrange
+                                    DeviceSyncStage.PUSHED -> SyncedGreen
+                                },
                             )
                             // Self pushes straight to the server rather than being "seen"/
                             // "pulled" by this device at all (see DiscoveredDevice.lastPulledAtMillis's

@@ -601,4 +601,22 @@ class PullInPagesTest {
         assertEquals("link dropped", failure?.message)
         assertEquals(300L, source.stored)
     }
+
+    // syncStage — red until everything is pulled, orange until everything pulled has gone upstream, then green.
+
+    @Test
+    fun aDeviceStageGoesRedThenOrangeThenGreen() {
+        val device = DiscoveredDevice(deviceKey = "a", advertisement = null, deviceId = "a")
+        assertEquals(DeviceSyncStage.BEHIND, device.copy(unsyncedCount = 3, unpushedCount = 9).syncStage)
+        assertEquals(DeviceSyncStage.BEHIND, device.copy(unreachable = true).syncStage)
+        assertEquals(DeviceSyncStage.PULLED, device.copy(unsyncedCount = 0, unpushedCount = 9).syncStage)
+        assertEquals(DeviceSyncStage.PUSHED, device.copy(unsyncedCount = 0, unpushedCount = 0).syncStage)
+    }
+
+    @Test
+    fun theUnpushedCountComesFromTheSourceSummary() {
+        val devices = listOf(DiscoveredDevice(deviceKey = "phone-a", advertisement = null, deviceId = "phone-a", raceLabel = "race-1"))
+        val result = withLastPulledAtMillis(devices, listOf(summary("phone-a").copy(unpushedCount = 4)))
+        assertEquals(4, result.single().unpushedCount)
+    }
 }
