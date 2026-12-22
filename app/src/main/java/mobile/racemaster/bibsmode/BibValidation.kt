@@ -369,11 +369,17 @@ fun outstandingAtLocation(
     localEntries: List<HistoryLineEntity>,
     progressEntries: List<ProgressEntry>,
     raceLocation: String,
+    peerAccountedFor: Set<Int> = emptySet(),
 ): List<Int> {
     val expected = expectedBibsAtLocation(progressEntries, raceLocation)
-    val accountedFor = distinctAccountedForBibs(localEntries)
+    val accountedFor = distinctAccountedForBibs(localEntries) + peerAccountedFor
     return (expected - accountedFor).sorted()
 }
+
+/** The bibs a paired phone at this same location has accounted for (see [distinctAccountedForBibs]) — what [outstandingAtLocation]
+ *  must not wait for, since the other phone already recorded them. [peerActions] are the peer's folded entries as (bib, action). */
+fun peerAccountedForBibs(peerActions: List<Pair<Int?, HistoryAction>>): Set<Int> =
+    peerActions.filter { (_, action) -> action in ACCOUNTED_FOR_ACTIONS }.mapNotNull { (bib, _) -> bib }.toSet()
 
 /** Distinct bib numbers this device has locally recorded (see [distinctAccountedForBibs]) that
  *  aren't in the expected set for this location at all — flagged for operator awareness

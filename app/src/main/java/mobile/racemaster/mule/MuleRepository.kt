@@ -554,20 +554,16 @@ class MuleRepository(
      *  [mobile.racemaster.peersync.PeerSyncEngine]'s own doc for why peer-sync needs its own
      *  primitive separate from [pullFrom]/[pull]: that pair unconditionally stages whatever it
      *  receives into this device's own relay-to-server inbox (storePulledRecords ->
-     *  PulledRecordEntity) — correct for an ordinary Mule pull, but wrong for peer-sync, whose
-     *  whole convergence feature is explicitly a phone-local, on-screen-only convenience, never a
-     *  new path for a peer's data to reach the server via this device. See
+     *  PulledRecordEntity) — correct for an ordinary Mule pull, but not what peer-sync does
+     *  itself: it merges into its own on-screen cache (reflect-only — see [mobile.racemaster.peersync.PeerRecordExchange]). See
      *  [MulePullClient.exchangePeerData]'s own doc, and
      *  [mobile.racemaster.peersync.PeerSyncEngine]'s for the central/peripheral role
      *  negotiation this belongs to. */
     suspend fun exchangePeerData(
         advertisement: AdvertisementDto,
-        countStatusOnly: Boolean,
         expectPeerPullData: Boolean,
         myLastLineNumber: Long,
-        myLastCountStatusLineNumber: Long,
         sinceByOrigin: Map<String, Long> = emptyMap(),
-        sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
         mySyncedSinceMillis: Long = 0,
         myRecordsSince: suspend (sinceLineNumber: Long, since: PeerSince) -> List<SyncRecord>,
         onPeerRecordsReceived: suspend (List<SyncRecord>) -> Unit,
@@ -575,8 +571,8 @@ class MuleRepository(
         val myDeviceId = settingsRepository.getOrCreateDeviceId()
         val myDeviceName = settingsRepository.getOrCreateDeviceName()
         pullClient.exchangePeerData(
-            advertisement, myDeviceId, myDeviceName, countStatusOnly, expectPeerPullData,
-            myLastLineNumber, myLastCountStatusLineNumber, sinceByOrigin, sinceCountStatusByOrigin, mySyncedSinceMillis,
+            advertisement, myDeviceId, myDeviceName, expectPeerPullData,
+            myLastLineNumber, sinceByOrigin, mySyncedSinceMillis,
             myRecordsSince = myRecordsSince, onPeerRecordsReceived = onPeerRecordsReceived,
         )
     }
@@ -676,6 +672,13 @@ class MuleRepository(
             direct = true,
             onInserted = onInserted,
         )
+
+    /** Startup cleanup of what an earlier build left behind: peer sync used to stage the paired phone's rows as a source of its own
+     *  (`<author>~via~<holder>`), which showed up as a device and was pushed upstream. Remove in a later release. */
+    suspend fun purgeViaLeftovers() {
+        pulledRecordDao.deleteViaSources()
+        knownDeviceDao.deleteViaDevices()
+    }
 
     suspend fun login(baseUrl: String, username: String, password: String) {
         val normalizedUrl = normalizeBaseUrl(baseUrl)

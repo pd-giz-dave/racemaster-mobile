@@ -12,6 +12,7 @@ currently visible by folding the rows.
 | File | Role |
 |---|---|
 | `HistoryLineEntity.kt`, `HistoryLineDao.kt` | The ledger table and its queries. |
+| `GoNote.kt` | The `GO` row: what its note names (`GoTarget`), the actions GO may re-stamp, and the staged/GO'd state a row shows. |
 | `HistoryAction.kt`, `HistoryMode.kt` | What a row records (split, bib, pass, retire, undo, count, close …) and which mode family it belongs to. |
 | `LineSyncEntity.kt`, `LineSyncDao.kt` | Which device or server each line has been delivered to. |
 

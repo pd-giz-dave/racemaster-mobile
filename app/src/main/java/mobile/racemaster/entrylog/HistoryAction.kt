@@ -82,6 +82,14 @@ enum class HistoryAction {
     // server-reachability probe) — the name collision is coincidental, not a shared concept.
     PING,
 
+    // Bibs Mode at the Start location: "GO was pressed for that start" (see BibsModeRepository.go). The `note` names the entry
+    // ([mobile.racemaster.bibsmode.goNote]: the phone that wrote it and its line number), the row's own time is when GO was
+    // pressed. Written on the phone whose operator pressed GO, for its own entry or a paired phone's staged one: the paired
+    // phone, on receiving it (peer sync), re-stamps its entry to that time (PeerRecordExchange.inbound), and both phones show the
+    // entry as GO'd from it. A durable, diagnosable record that GO happened, sent upstream like any row. Not an entry: excluded
+    // from every live list and undo target the same way MODE_START/PING are, shown only in Race History's full chronology.
+    GO,
+
     // Written once, always as a brand-new race's very own first history line (before even its
     // first LOCATION/MODE_START pair — see RaceRepository.recordModeStart, gated on
     // `race.mode == null`, the same "is this the race's genuine first-ever call" signal already

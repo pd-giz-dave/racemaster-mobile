@@ -43,13 +43,6 @@ class PeerSyncRepository(
     suspend fun lastMergedLineNumber(originDeviceId: String): Long =
         peerSeenRecordDao.getLastMergedLineNumber(originDeviceId) ?: 0L
 
-    /** Count Mode's own cursor — see [PeerSeenRecordDao.getLastMergedCountStatusLineNumber]'s own
-     *  doc for why this must be a separate query from [lastMergedLineNumber] rather than reusing
-     *  it. Compared against [mobile.racemaster.mule.DeviceInfo.lastCountStatusLineNumber],
-     *  never [mobile.racemaster.mule.DeviceInfo.lastLineNumber]. */
-    suspend fun lastMergedCountStatusLineNumber(originDeviceId: String): Long =
-        peerSeenRecordDao.getLastMergedCountStatusLineNumber(originDeviceId) ?: 0L
-
     /** Merges a batch of [SyncRecord]s received from [senderDeviceId]/[senderDeviceName] over one
      *  connection, already known (by [PeerSyncEngine], via [PeerGroupDetector.groupKeyOf]) to
      *  belong to [raceGroupId] — see [groupKey]. Each record's own real author is
@@ -139,14 +132,9 @@ class PeerSyncRepository(
         raceGroupId: String,
         mode: HistoryMode,
         excludeOriginDeviceId: String,
-        countStatusOnly: Boolean,
     ): Map<String, Long> =
         relayableOrigins(raceGroupId, mode, excludeOriginDeviceId).associateWith { originId ->
-            if (countStatusOnly) {
-                peerSeenRecordDao.getLastMergedCountStatusLineNumberInGroup(raceGroupId, mode, originId) ?: 0L
-            } else {
-                peerSeenRecordDao.getLastMergedLineNumberInGroup(raceGroupId, mode, originId) ?: 0L
-            }
+            peerSeenRecordDao.getLastMergedLineNumberInGroup(raceGroupId, mode, originId) ?: 0L
         }
 
     /** Everything this device has already merged (peer-sync only, never this device's own local
@@ -164,13 +152,10 @@ class PeerSyncRepository(
         raceGroupId: String,
         mode: HistoryMode,
         excludeOriginDeviceId: String,
-        countStatusOnly: Boolean,
         sinceByOrigin: Map<String, Long>,
     ): List<SyncRecord> =
         relayableOrigins(raceGroupId, mode, excludeOriginDeviceId).flatMap { originId ->
-            val rows = peerSeenRecordDao.getForOriginSince(raceGroupId, mode, originId, sinceByOrigin[originId] ?: 0L)
-            val filtered = if (countStatusOnly) rows.filter { it.action in COUNT_STATUS_ACTIONS } else rows
-            filtered.map { row ->
+            peerSeenRecordDao.getForOriginSince(raceGroupId, mode, originId, sinceByOrigin[originId] ?: 0L).map { row ->
                 SyncRecord(
                     action = row.action,
                     bibNumber = row.bibNumber,
@@ -260,10 +245,5 @@ class PeerSyncRepository(
 
         private fun extractBeaconNumber(note: String?): Int? =
             note?.let { BEACON_NOTE_PATTERN.find(it)?.groupValues?.get(1)?.toIntOrNull() }
-
-        // Mirrors PeerSeenRecordDao.getLastMergedCountStatusLineNumber's own action-string set —
-        // see that query's own doc for why these must be these exact wire strings, not
-        // HistoryAction's own .name spelling.
-        private val COUNT_STATUS_ACTIONS = setOf("CountSeen", "CountEjected", "CountUnejected")
     }
 }

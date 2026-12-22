@@ -21,7 +21,7 @@ const val CLOCK_SPLIT_NUMBER = 0
 // input — see HistoryFold.currentSegmentRows), but listed for the same belt-and-braces reason.
 private val NON_EDITABLE_ROOT_ACTIONS = setOf(
     HistoryAction.RESET, HistoryAction.UNDO,
-    HistoryAction.MODE_START, HistoryAction.LOCATION, HistoryAction.NEW_RACE, HistoryAction.PING,
+    HistoryAction.MODE_START, HistoryAction.LOCATION, HistoryAction.NEW_RACE, HistoryAction.PING, HistoryAction.GO,
 )
 
 // RETIRE never crosses the timing point at all, so it gets no splitNumber and doesn't consume
@@ -120,7 +120,7 @@ internal class EntryLogModeEngine(
             { it.action == HistoryAction.LOCATION },
             { it.action == HistoryAction.RESET },
             { it.action == HistoryAction.UNDO },
-            { it.action == HistoryAction.MODE_START || it.action == HistoryAction.NEW_RACE || it.action == HistoryAction.RESET || it.action == HistoryAction.PING },
+            { it.action == HistoryAction.MODE_START || it.action == HistoryAction.NEW_RACE || it.action == HistoryAction.RESET || it.action == HistoryAction.PING || it.action == HistoryAction.GO },
             // Only Bibs is location-aware (TODO.md: "A rationalisation" — "bibs (location aware)
             // and time (as now)") — Time's own current segment merges every not-yet-reset visit
             // regardless of note, since it records irrespective of where the device is.
@@ -226,6 +226,35 @@ internal class EntryLogModeEngine(
             raceDao.incrementLineNumber(existing.raceId)
         }
     }
+
+    // GO pressed for [target], this phone's own entry (see HistoryAction.GO): writes the GO row and sets the entry's time ([restampId],
+    // its current row) to [atMillis] in the same transaction so the two never disagree. GO only ever acts on this phone's own start;
+    // a paired phone's reflected start is changed by asking its author.
+    suspend fun recordGo(raceId: Long, target: GoTarget, restampId: Long, atMillis: Long) {
+        db.withTransaction {
+            val race = raceDao.getById(raceId) ?: return@withTransaction
+            historyLineDao.insert(
+                HistoryLineEntity(
+                    raceId = raceId,
+                    mode = mode,
+                    action = HistoryAction.GO,
+                    bibNumber = null,
+                    splitNumber = null,
+                    lineNumber = race.nextLineNumber,
+                    note = goNote(target),
+                    timestampMillis = atMillis,
+                ),
+            )
+            raceDao.incrementLineNumber(raceId)
+            restampEntry(restampId, atMillis)
+        }
+    }
+
+    // The entries GO has been pressed for by this phone: the GO rows it wrote. The paired phone's GO rows arrive as peer rows, and name its own
+    // device id, so they never affect the state of this phone's entries.
+    fun observeGoTargets(raceId: Long): Flow<Set<GoTarget>> =
+        historyLineDao.observeAllForRaceAndMode(raceId, mode)
+            .map { raw -> raw.filter { it.action == HistoryAction.GO }.mapNotNull { parseGoNote(it.note) }.toSet() }
 
     // Scoped to the current segment (see observeCurrentSegmentEntries above and
     // HistoryFold.currentSegmentRows) — a Reset marker (and everything it closed) is never

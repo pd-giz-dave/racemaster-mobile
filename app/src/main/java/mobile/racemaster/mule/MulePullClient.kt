@@ -952,15 +952,12 @@ class MulePullClient(
         advertisement: AdvertisementDto,
         myDeviceId: String,
         myDeviceName: String,
-        countStatusOnly: Boolean,
         expectPeerPullData: Boolean,
         myLastLineNumber: Long,
-        myLastCountStatusLineNumber: Long,
         // This device's own cursor for every OTHER origin it's ever relayed/merged — see
         // PeerHello.sinceByOrigin's own doc. Forwarded as-is into PeerHello, same as
         // myLastLineNumber/myLastCountStatusLineNumber above.
         sinceByOrigin: Map<String, Long> = emptyMap(),
-        sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
         // Forwarded into PeerHello.syncedSinceMillis — see its own doc.
         mySyncedSinceMillis: Long = 0,
         // Receives the peripheral's own reply (PeerSince) alongside the plain cursor, so a caller
@@ -1008,7 +1005,7 @@ class MulePullClient(
                         helloUuid,
                         json.encodeToString(
                             PeerHello(
-                                myDeviceId, myDeviceName, myLastLineNumber, myLastCountStatusLineNumber, sinceByOrigin, sinceCountStatusByOrigin,
+                                deviceId = myDeviceId, deviceName = myDeviceName, sinceLineNumber = myLastLineNumber, sinceByOrigin = sinceByOrigin,
                                 syncedSinceMillis = mySyncedSinceMillis,
                             ),
                         ).toByteArray(Charsets.UTF_8),
@@ -1031,7 +1028,7 @@ class MulePullClient(
             } catch (e: TimeoutCancellationException) {
                 throw MulePhaseTimeoutException("reading peer since", e)
             } catch (e: SerializationException) {
-                PeerSince(0, 0)
+                PeerSince(0)
             }
 
             // Pull direction: pullObserveDeferred was already collecting (subscribed before
@@ -1088,8 +1085,7 @@ class MulePullClient(
             // for why no WithoutResponse split here, unlike the notify side above. One
             // writeChunksPaced call per batch (initial + at most one resend), not one IPC call
             // per chunk — see IBleHardwareCommands' own doc.
-            val sinceForPush = if (countStatusOnly) since.sinceCountStatusLineNumber else since.sinceLineNumber
-            val myRecords = myRecordsSince(sinceForPush, since)
+            val myRecords = myRecordsSince(since.sinceLineNumber, since)
             if (myRecords.isNotEmpty()) {
                 val bytes = json.encodeToString(myRecords).toByteArray(Charsets.UTF_8)
                 val chunkPayloadSize = MuleGattProfile.MAX_SAFE_CHUNK_SIZE_BYTES - MuleGattProfile.PEER_CHUNK_HEADER_BYTES

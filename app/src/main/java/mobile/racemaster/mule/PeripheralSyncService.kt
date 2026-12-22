@@ -1114,7 +1114,7 @@ class PeripheralSyncService : Service() {
         val handlerStartedAtMillis = System.currentTimeMillis()
         val bleSubprocessConnection = container.bleSubprocessConnection
         if (characteristicUuid == MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID) {
-            val bytes = json.encodeToString(peerSinceByAddress[address] ?: PeerSince(0, 0)).toByteArray(Charsets.UTF_8)
+            val bytes = json.encodeToString(peerSinceByAddress[address] ?: PeerSince(0)).toByteArray(Charsets.UTF_8)
             if (offset > bytes.size) {
                 bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
             } else {
@@ -1423,14 +1423,8 @@ class PeripheralSyncService : Service() {
             val since = runCatching {
                 PeerSince(
                     sinceLineNumber = container.peerSyncRepository.lastMergedLineNumber(hello.deviceId),
-                    sinceCountStatusLineNumber = container.peerSyncRepository.lastMergedCountStatusLineNumber(hello.deviceId),
                     sinceByOrigin = if (groupKey != null && mode != null) {
-                        container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = false)
-                    } else {
-                        emptyMap()
-                    },
-                    sinceCountStatusByOrigin = if (groupKey != null && mode != null) {
-                        container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId, countStatusOnly = true)
+                        container.peerSyncRepository.knownOriginCursors(groupKey, mode, hello.deviceId)
                     } else {
                         emptyMap()
                     },
@@ -1440,23 +1434,16 @@ class PeripheralSyncService : Service() {
                         0L
                     },
                 )
-            }.getOrDefault(PeerSince(0, 0))
+            }.getOrDefault(PeerSince(0))
             peerSinceByAddress[address] = since
             if (responseNeeded) {
                 bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
             container.bleConnectionLog.log("peer-sync", "PEER_HELLO answered after ${System.currentTimeMillis() - helloReceivedAtMillis}ms: address=$address")
-            // This device's own pull-direction payload for the dialing side — its own
-            // countStatusOnly-ness picks which of hello's two cursors applies, the same
-            // way the CONTROL branch's countStatusOnly comes from the *requester* for an
-            // ordinary Mule pull, except here both sides are already known to share one
-            // mode/group (see PeerHello's own doc), so this device's own currentMode is
-            // the right source rather than anything carried on the wire.
+            // This device's own pull-direction payload for the dialing side. Both sides are already known to share one
+            // mode/group (see PeerHello's own doc), so this device's own currentMode is the right source for it.
             runCatching {
-                val countStatusOnly = mode == HistoryMode.COUNT
-                val sinceLineNumber = if (countStatusOnly) hello.sinceCountStatusLineNumber else hello.sinceLineNumber
-                val sinceByOrigin = if (countStatusOnly) hello.sinceCountStatusByOrigin else hello.sinceByOrigin
-                val payload = computePeerPullPayload(countStatusOnly, sinceLineNumber, groupKey, mode, hello.deviceId, sinceByOrigin, hello.syncedSinceMillis)
+                val payload = computePeerPullPayload(hello.sinceLineNumber, groupKey, mode, hello.deviceId, hello.sinceByOrigin, hello.syncedSinceMillis)
                 if (payload != null) sendPeerPullData(address, payload)
             }.onFailure { Log.e(TAG, "peer pull-data payload computation failed for $address", it) }
         }
@@ -1646,30 +1633,21 @@ class PeripheralSyncService : Service() {
     // branch's Mule relay pull (a wholly different, unrelated feature — see PeerSyncRepository's
     // own class doc), which must never pick up this relay behavior.
     private suspend fun computePeerPullPayload(
-        countStatusOnly: Boolean,
         sinceLineNumber: Long,
         groupKey: String?,
         mode: HistoryMode?,
-        excludeOriginDeviceId: String,
+        partnerDeviceId: String,
         sinceByOrigin: Map<String, Long>,
-        // See PeerHello.syncedSinceMillis — Count Mode only; the general path never refreshes.
-        syncedSinceMillis: Long = 0,
+        // See PeerHello.syncedSinceMillis.
+        syncedSinceMillis: Long,
     ): String? {
         val raceId = servingState.raceId ?: return null
+        if (groupKey == null || mode == null) return null
         val race = container.raceRepository.getRace(raceId)
-        val local = if (countStatusOnly) {
-            container.countModeRepository.countStatusEventsSince(raceId, sinceLineNumber, null, syncedSinceMillis)
-                .map { row -> row.toSyncRecord(race?.timeModeStartedAtMillis) }
-        } else {
-            container.raceRepository.getPeerHistorySinceLineNumber(raceId, sinceLineNumber)
-                .map { row -> row.toSyncRecord(race?.timeModeStartedAtMillis) }
-        }
-        val relayed = if (groupKey != null && mode != null) {
-            container.peerSyncRepository.relayedRecordsSince(groupKey, mode, excludeOriginDeviceId, countStatusOnly, sinceByOrigin)
-        } else {
-            emptyList()
-        }
-        return json.encodeToString(local + relayed)
+        val outbound = container.peerRecordExchange.outbound(
+            raceId, groupKey, mode, partnerDeviceId, race?.timeModeStartedAtMillis, sinceLineNumber, sinceByOrigin, syncedSinceMillis,
+        )
+        return json.encodeToString(outbound)
     }
 
     // Answers a mule-to-mule relay pull request — the pulled-inbox equivalent of
@@ -1739,7 +1717,7 @@ class PeripheralSyncService : Service() {
         if (records.isEmpty()) return
         val groupKey = container.peerGroupDetector.ownGroupKey(servingState.raceLabel, servingState.location, appMode.toHistoryMode())
         val ownDeviceId = container.settingsRepository.getOrCreateDeviceId()
-        container.peerSyncRepository.mergeRecords(groupKey, mode, hello.deviceId, hello.deviceName, ownDeviceId, records)
+        container.peerRecordExchange.inbound(groupKey, mode, hello.deviceId, hello.deviceName, ownDeviceId, records)
     }
 
     // Peer-sync's own mirror of sendChunked below, for PEER_PULL_DATA_CHARACTERISTIC_UUID — see
@@ -1751,7 +1729,8 @@ class PeripheralSyncService : Service() {
     // its own doc) — rather than each popping its own in-process queue off onNotificationSent,
     // which also eliminates the need for a separate chunk-stream watchdog: a stalled stream now
     // times out and force-disconnects inside that one call instead of a separate polling loop.
-    private suspend fun sendPeerPullData(address: String, recordsJson: String) {
+    /** True when the whole stream went out (not stalled). */
+    private suspend fun sendPeerPullData(address: String, recordsJson: String): Boolean {
         val negotiatedMtu = deviceMtus[address]
         val chunkSize = ((negotiatedMtu?.let { (it - 3).coerceAtLeast(1) } ?: MuleGattProfile.FALLBACK_CHUNK_SIZE_BYTES)
             .coerceAtMost(MuleGattProfile.MAX_SAFE_CHUNK_SIZE_BYTES) - MuleGattProfile.PEER_CHUNK_HEADER_BYTES)
@@ -1767,6 +1746,7 @@ class PeripheralSyncService : Service() {
         if (result.stalled) {
             Log.w(TAG, "Peer pull-data stream to $address stalled after ${result.chunksSent}/${framed.size} chunks")
         }
+        return !result.stalled
     }
 
     // ATT header is 3 bytes, so the usable notification payload is (MTU - 3): sized to whatever MTU actually

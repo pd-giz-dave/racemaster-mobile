@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import kotlinx.coroutines.runBlocking
 import mobile.racemaster.BuildConfig
 import mobile.racemaster.battery.BatteryRepository
 import mobile.racemaster.beacons.BeaconRepository
@@ -26,6 +27,7 @@ import mobile.racemaster.mule.MulePullClient
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.MuleSyncEngine
 import mobile.racemaster.peersync.PeerGroupDetector
+import mobile.racemaster.peersync.PeerRecordExchange
 import mobile.racemaster.peersync.PeerSyncEngine
 import mobile.racemaster.peersync.PeerSyncRepository
 import mobile.racemaster.platformstatus.BleConnectionLog
@@ -62,6 +64,7 @@ interface AppContainer {
     val peerSyncRepository: PeerSyncRepository
     val peerGroupDetector: PeerGroupDetector
     val peerSyncEngine: PeerSyncEngine
+    val peerRecordExchange: PeerRecordExchange
     val bleConnectionLog: BleConnectionLog
     val bleSubprocessConnection: BleSubprocessConnection
     val localServerRepository: LocalServerRepository
@@ -145,8 +148,12 @@ class DefaultAppContainer(context: Context) : AppContainer {
         PeerGroupDetector(peerSyncRepository)
     }
 
+    override val peerRecordExchange: PeerRecordExchange by lazy {
+        PeerRecordExchange(raceRepository, peerSyncRepository)
+    }
+
     override val peerSyncEngine: PeerSyncEngine by lazy {
-        PeerSyncEngine(muleRepository, raceRepository, settingsRepository, peerGroupDetector, peerSyncRepository, bluetoothStateRepository, bleConnectionLog, countModeRepository)
+        PeerSyncEngine(muleRepository, raceRepository, settingsRepository, peerGroupDetector, peerSyncRepository, bluetoothStateRepository, bleConnectionLog, peerRecordExchange)
     }
 
     override val beaconScanEngine: BeaconScanEngine by lazy {
@@ -193,6 +200,10 @@ class DefaultAppContainer(context: Context) : AppContainer {
                 muleRepository
                 muleSyncEngine
                 peerSyncEngine
+                runBlocking {
+                    progressRepository.purgeViaTargets()
+                    muleRepository.purgeViaLeftovers()
+                }
             } catch (e: Throwable) {
                 Log.w("DefaultAppContainer", "background warm-up failed; the main thread will build these on first use", e)
             }

@@ -58,6 +58,10 @@ private class FakeTargetedProgressDao : TargetedProgressDao {
     override suspend fun deleteByTarget(targetDeviceId: String) {
         rows.remove(targetDeviceId)
     }
+
+    override suspend fun deleteViaTargets() {
+        rows.keys.removeAll { "~via~" in it }
+    }
 }
 
 private const val A = "aaaa0001"
@@ -320,6 +324,17 @@ class ProgressRepositoryTest {
 
         assertEquals(1, repository.pendingTargetedProgress("device-b", maxAgeDays = 2)?.pages?.size)
         assertNull(repository.pendingTargetedProgress("device-c", maxAgeDays = 2))
+    }
+
+    @Test
+    fun purgingDropsProgressAnEarlierBuildCachedForAStagedCopyAndKeepsRealTargets() = runTest {
+        targetedDao.upsert(TargetedProgressEntity(targetDeviceId = "wren-id~via~hare-id", payloadJson = "{}", receivedAtMillis = System.currentTimeMillis()))
+        repository.cacheTargetedProgress("device-b", targeted(listOf(pageOf(bibs = intArrayOf(1)))))
+
+        repository.purgeViaTargets()
+
+        assertNull(repository.pendingTargetedProgress("wren-id~via~hare-id", maxAgeDays = 2))
+        assertEquals(1, repository.pendingTargetedProgress("device-b", maxAgeDays = 2)?.pages?.size)
     }
 
     @Test

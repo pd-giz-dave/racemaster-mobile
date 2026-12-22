@@ -26,7 +26,7 @@ import mobile.racemaster.timemode.TimeModeRepository
 // behind each one; this is the same set, just local to this screen's own display.
 private val NON_ELAPSED_TIME_ACTIONS = setOf(
     HistoryAction.MODE_START, HistoryAction.PING, HistoryAction.LOCATION,
-    HistoryAction.RESET, HistoryAction.NEW_RACE,
+    HistoryAction.RESET, HistoryAction.NEW_RACE, HistoryAction.GO,
 )
 
 data class ArchivedHistoryLineUi(

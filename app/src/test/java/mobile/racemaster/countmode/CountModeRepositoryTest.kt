@@ -442,41 +442,6 @@ class CountModeRepositoryTest {
         assertEquals(5, countedBeaconTally(rows, beaconNumber = 5))
     }
 
-    // syncedSinceMillis — the peer-sync sync-state refresh (PeerHello.syncedSinceMillis).
-
-    @Test
-    fun countStatusEventsFromAlsoReturnsOlderRowsConfirmedSyncedAfterTheGivenTime() {
-        val rows = listOf(
-            row(HistoryAction.COUNT_SEEN, lineNumber = 1, beaconNumber = 1, syncedAtMillis = 100),
-            row(HistoryAction.COUNT_UNEJECTED, lineNumber = 2, beaconNumber = 1, syncedAtMillis = 900),
-            row(HistoryAction.COUNT_SEEN, lineNumber = 3, beaconNumber = 2),
-            row(HistoryAction.COUNT_SEEN, lineNumber = 4, beaconNumber = 3),
-        )
-        // The peer already holds lines up to 3, and knows sync state up to t=500.
-        val events = countStatusEventsFrom(rows, sinceLineNumber = 3, maxRecords = null, syncedSinceMillis = 500)
-        // Line 2 (synced at 900, past the peer's 500) is a refresh; line 1 (100) is already known;
-        // line 3 is unsynced and already held; line 4 is simply new.
-        assertEquals(listOf(2L, 4L), events.map { it.lineNumber })
-    }
-
-    @Test
-    fun countStatusEventsFromWithoutASyncedSinceBehavesExactlyAsBefore() {
-        val rows = listOf(
-            row(HistoryAction.COUNT_SEEN, lineNumber = 1, beaconNumber = 1, syncedAtMillis = 900),
-            row(HistoryAction.COUNT_SEEN, lineNumber = 2, beaconNumber = 2),
-        )
-        assertEquals(listOf(2L), countStatusEventsFrom(rows, sinceLineNumber = 1, maxRecords = null).map { it.lineNumber })
-    }
-
-    @Test
-    fun countStatusEventsFromWithASyncedSinceOfZeroReturnsEveryConfirmedRowOnce() {
-        val rows = listOf(
-            row(HistoryAction.COUNT_SEEN, lineNumber = 1, beaconNumber = 1, syncedAtMillis = 100),
-            row(HistoryAction.COUNT_SEEN, lineNumber = 2, beaconNumber = 2),
-        )
-        assertEquals(listOf(1L), countStatusEventsFrom(rows, sinceLineNumber = 2, maxRecords = null, syncedSinceMillis = 0).map { it.lineNumber })
-    }
-
     @Test
     fun countStatusEventsFromExcludesNonCountActionsEvenWhenInterspersed() {
         val rows = listOf(

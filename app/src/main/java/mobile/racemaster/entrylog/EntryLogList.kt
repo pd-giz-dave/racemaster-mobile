@@ -26,6 +26,11 @@ data class EntryLogUi(
     // See mobile.racemaster.bibsmode.unexpectedBibWarning — null unless this bib was
     // recorded outside this location's expected set, flagged rather than rejected.
     val expectationWarning: String? = null,
+    // The other phone's name when this row was recorded by the paired peer and merely listed here (see
+    // mobile.racemaster.bibsmode.peerEntries): read-only, so never clickable. Null for this phone's own rows.
+    val origin: String? = null,
+    // Null except for a start (or a mass-start marker) listed at the Start location: whether GO has been pressed for it yet.
+    val go: GoState? = null,
 )
 
 /** Bibs Mode's own live current-segment entry list — auto-scrolls to the newest entry (list
@@ -41,6 +46,8 @@ fun EntryLogList(
     onEntryClick: (EntryLogUi) -> Unit,
     modifier: Modifier = Modifier,
     clickGuard: ListClickGuard? = null,
+    // Smaller type for a list squeezed into half the width (see BibEntryRow's compact).
+    compact: Boolean = false,
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(entries.firstOrNull()?.id) {
@@ -57,11 +64,13 @@ fun EntryLogList(
                 splitNumber = entry.splitNumber,
                 bibNumber = entry.bibNumber,
                 typeLabel = entry.type.displayName(),
-                note = entry.note,
+                note = entry.origin ?: entry.note,
                 dupSplitRefs = entry.dupSplitRefs,
                 syncState = entry.syncState,
                 expectationWarning = entry.expectationWarning,
-                onClick = if (isMarkerRow || clickGuard?.isSuppressed == true) null else { { onEntryClick(entry) } },
+                go = entry.go,
+                compact = compact,
+                onClick = if (isMarkerRow || entry.origin != null || clickGuard?.isSuppressed == true) null else { { onEntryClick(entry) } },
             )
         }
     }

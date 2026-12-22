@@ -564,6 +564,7 @@ class CountModeViewModel(
                     status = status,
                     currentlyVisible = (lastDetectedAtMillis[beaconNumber]?.let { now - it <= CountModeTuning.VISIBLE_WINDOW_MILLIS }) ?: false,
                     syncState = syncState,
+                    ownStatus = status == null || (localRow != null && localStatus == status),
                 )
             }
             .sortedBy { it.bibNumber }
@@ -625,7 +626,12 @@ class CountModeViewModel(
     // peerSeenBeaconsFlow above (duplicated rather than shared — see BibsModeViewModel's own
     // observeLatestOriginByBib/observeGroup pair for the same already-established "two separate
     // reads of the same underlying group, for two different purposes" precedent).
-    private fun peerStatusRowsFlow(raceId: Long): Flow<List<PeerSeenRecordEntity>> = peerRowsFlow(raceId)
+    // Peer sync now carries every row (same exchange in every mode); Count only reads its three status actions.
+    private fun peerStatusRowsFlow(raceId: Long): Flow<List<PeerSeenRecordEntity>> = peerRowsFlow(raceId).map { rows ->
+        rows.filter { row ->
+            row.toHistoryAction().let { it == HistoryAction.COUNT_SEEN || it == HistoryAction.COUNT_EJECTED || it == HistoryAction.COUNT_UNEJECTED }
+        }
+    }
 
     /** The decision itself lives in [awaitCrowdCheck] (shared with Bibs Mode); this explains why Count Mode waits on it.
      *
@@ -746,45 +752,29 @@ class CountModeViewModel(
     }
 
     /** "Eject" one seen beacon (TODO.md), or re-eject one already tagged WAS_EJECTED (TODO.md:
-     *  the outstanding list's own "was-ejected" tag is itself a re-eject link) — [beaconNumber]
-     *  must currently be seen (by this device OR a same-group peer, see [statusByBeacon]/
-     *  [peerSeenOriginByBeacon] — TODO.md: "a bib must be ejectable no matter what phone did the
-     *  initial detection") or WAS_EJECTED; a no-op otherwise. The UI only ever offers this from
-     *  the seen list or a WAS_EJECTED tag, both behind their own confirm dialog. */
+     *  the outstanding list's own "was-ejected" tag is itself a re-eject link). Peer sync is feedback only: this acts on what THIS
+     *  phone did — [beaconNumber] must be one it counted itself ([seenBeaconNumbers]) or one whose WAS_EJECTED status is its own
+     *  un-eject. A beacon only a paired phone counted, or that phone ejected, is changed by asking that phone's author; a no-op
+     *  here. The UI offers this only from the seen list (own entries) or an own WAS_EJECTED tag, both behind their own confirm. */
     fun ejectBeacon(beaconNumber: Int) {
-        val unionSeen = seenBeaconNumbers + peerSeenOriginByBeacon.keys
-        if (beaconNumber !in unionSeen && statusByBeacon[beaconNumber] != CountBeaconStatus.WAS_EJECTED) return
+        val ownReeject = statusByBeacon[beaconNumber] == CountBeaconStatus.WAS_EJECTED && localStatusRowByBeacon[beaconNumber]?.action == HistoryAction.COUNT_UNEJECTED
+        if (beaconNumber !in seenBeaconNumbers && !ownReeject) return
         val raceId = raceIdFlow.value ?: return
         viewModelScope.launch {
-            countModeRepository.recordEject(
-                raceId,
-                beaconNumber,
-                fallbackBibNumber = bibByBeaconNumber[beaconNumber],
-                // Already verified above against the peer-merged union/status, so this device's
-                // own lack of a local COUNT_SEEN row for a peer-only beacon is not itself a
-                // reason to refuse — see recordEject's own doc.
-                allowWithoutLocalRecord = true,
-            )
+            countModeRepository.recordEject(raceId, beaconNumber, fallbackBibNumber = bibByBeaconNumber[beaconNumber])
         }
     }
 
-    /** The operator's own "let this one back in" (TODO.md) — [beaconNumber] must currently be
-     *  EJECTED (by this device OR a same-group peer — same TODO.md reasoning [ejectBeacon] itself
-     *  documents, applied symmetrically to un-eject); a no-op otherwise (the UI only ever offers
-     *  this via the outstanding list's own "ejected" link, behind its own confirm dialog). Once
-     *  this returns, [beaconNumber] is a normal outstanding beacon again — the next detection
-     *  recounts it exactly like one that was never ejected at all; only its WAS_EJECTED tag (see
-     *  [CountBeaconStatus]) marks it as having been ejected before, until that happens. */
+    /** The operator's own "let this one back in" (TODO.md) — [beaconNumber] must currently be EJECTED by THIS phone's own eject (an
+     *  eject a paired phone made is undone by asking its author — peer sync is feedback only); a no-op otherwise (the UI only ever
+     *  offers this via the outstanding list's own "ejected" link, behind its own confirm dialog). Once this returns, [beaconNumber]
+     *  is a normal outstanding beacon again — the next detection recounts it exactly like one that was never ejected at all; only
+     *  its WAS_EJECTED tag (see [CountBeaconStatus]) marks it as having been ejected before, until that happens. */
     fun unejectBeacon(beaconNumber: Int) {
-        if (statusByBeacon[beaconNumber] != CountBeaconStatus.EJECTED) return
+        if (statusByBeacon[beaconNumber] != CountBeaconStatus.EJECTED || localStatusRowByBeacon[beaconNumber]?.action != HistoryAction.COUNT_EJECTED) return
         val raceId = raceIdFlow.value ?: return
         viewModelScope.launch {
-            countModeRepository.recordUneject(
-                raceId,
-                beaconNumber,
-                fallbackBibNumber = bibByBeaconNumber[beaconNumber],
-                allowWithoutLocalRecord = true,
-            )
+            countModeRepository.recordUneject(raceId, beaconNumber, fallbackBibNumber = bibByBeaconNumber[beaconNumber])
         }
     }
 

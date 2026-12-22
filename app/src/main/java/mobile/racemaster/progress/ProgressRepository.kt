@@ -320,6 +320,10 @@ class ProgressRepository(
         return runCatching { json.decodeFromString<ProgressPayload>(row.payloadJson) }.getOrNull()
     }
 
+    /** Drops progress cached for the `<author>~via~<holder>` pseudo-devices an earlier build created (peer sync no longer stages the
+     *  partner's rows as a source of its own); nothing ever collected it. Startup cleanup — remove in a later release. */
+    suspend fun purgeViaTargets() = targetedProgressDao.deleteViaTargets()
+
     /** Clears a targeted-relay inbox entry once its own handoff genuinely succeeds — see
      *  [pendingTargetedProgress]'s own doc; the one place an entry actually leaves the inbox short of
      *  it simply going stale (handled by [pendingTargetedProgress]'s own filter, no separate sweep

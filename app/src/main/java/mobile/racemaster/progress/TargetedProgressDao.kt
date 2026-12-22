@@ -17,4 +17,8 @@ interface TargetedProgressDao {
 
     @Query("DELETE FROM targeted_progress WHERE targetDeviceId = :targetDeviceId")
     suspend fun deleteByTarget(targetDeviceId: String)
+
+    // Legacy: rows cached for the `<author>~via~<holder>` pseudo-devices an earlier build created; nothing ever collects them.
+    @Query("DELETE FROM targeted_progress WHERE targetDeviceId LIKE '%~via~%'")
+    suspend fun deleteViaTargets()
 }

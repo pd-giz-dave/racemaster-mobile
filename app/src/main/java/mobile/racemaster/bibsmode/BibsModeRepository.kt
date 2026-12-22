@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.entrylog.CLOCK_SPLIT_NUMBER
 import mobile.racemaster.entrylog.EntryLogModeEngine
+import mobile.racemaster.entrylog.GoTarget
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryLineDao
 import mobile.racemaster.entrylog.HistoryLineEntity
@@ -89,6 +90,12 @@ class BibsModeRepository(
 
     /** Sets entry [id]'s time to now (or [timestampMillis]) — see [EntryLogModeEngine.restampEntry]. */
     suspend fun restampEntry(id: Long, timestampMillis: Long = System.currentTimeMillis()) = engine.restampEntry(id, timestampMillis)
+
+    /** GO pressed for [target] — see [EntryLogModeEngine.recordGo]. */
+    suspend fun go(raceId: Long, target: GoTarget, restampId: Long, atMillis: Long = System.currentTimeMillis()) =
+        engine.recordGo(raceId, target, restampId, atMillis)
+
+    fun observeGoTargets(raceId: Long): Flow<Set<GoTarget>> = engine.observeGoTargets(raceId)
 
     suspend fun getEntry(id: Long): HistoryLineEntity? = engine.getEntry(id)
 

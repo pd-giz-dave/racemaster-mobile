@@ -373,17 +373,16 @@ fun CountModeScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = rowColor,
                         )
-                        // Shown for a peer-sourced entry too (same-mode peer-sync feature, Phase
-                        // 4 — see SeenBeaconUi's own doc) — TODO.md "a bib must be ejectable no
-                        // matter what phone did the initial detection": CountModeViewModel.ejectBeacon
-                        // already accepts a peer-only-seen beacon (allowWithoutLocalRecord), so
-                        // withholding this link for one would only hide a working action.
-                        Text(
-                            "Eject",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable(onClick = withClickSound { pendingEjectBeaconNumber = seen.beaconNumber }),
-                        )
+                        // Only for a beacon this phone counted itself: a peer-only entry (originDeviceName set) is reflected, read-only —
+                        // the operator asks that phone's author to eject it.
+                        if (seen.originDeviceName == null) {
+                            Text(
+                                "Eject",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable(onClick = withClickSound { pendingEjectBeaconNumber = seen.beaconNumber }),
+                            )
+                        }
                     }
                 }
             }
@@ -448,8 +447,8 @@ private fun OutstandingBeaconRow(outstanding: OutstandingBeaconUi, onUneject: ()
             CountBeaconStatus.EJECTED -> Text(
                 "ejected",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable(onClick = withClickSound(onUneject)),
+                color = if (outstanding.ownStatus) MaterialTheme.colorScheme.primary else rowColor,
+                modifier = if (outstanding.ownStatus) Modifier.clickable(onClick = withClickSound(onUneject)) else Modifier,
             )
             // Also a link (TODO.md) — tap to re-eject, behind the same eject confirm the "Seen"
             // list's own Eject link uses (CountModeViewModel.ejectBeacon accepts either a
@@ -458,8 +457,8 @@ private fun OutstandingBeaconRow(outstanding: OutstandingBeaconUi, onUneject: ()
             CountBeaconStatus.WAS_EJECTED -> Text(
                 "was-ejected",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable(onClick = withClickSound(onReeject)),
+                color = if (outstanding.ownStatus) MaterialTheme.colorScheme.primary else rowColor,
+                modifier = if (outstanding.ownStatus) Modifier.clickable(onClick = withClickSound(onReeject)) else Modifier,
             )
             null -> {}
         }

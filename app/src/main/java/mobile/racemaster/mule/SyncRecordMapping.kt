@@ -11,7 +11,7 @@ import mobile.racemaster.util.elapsedSeconds
 // a real timed crossing.
 private val NON_SPLIT_TIME_ACTIONS = setOf(
     HistoryAction.MODE_START, HistoryAction.PING, HistoryAction.LOCATION,
-    HistoryAction.RESET, HistoryAction.NEW_RACE,
+    HistoryAction.RESET, HistoryAction.NEW_RACE, HistoryAction.GO,
 )
 
 /**
@@ -90,6 +90,8 @@ internal fun HistoryAction.toServerAction(): String = when (this) {
     HistoryAction.UNDO -> "Undo"
     // See HistoryAction.PING's own doc — a periodic heartbeat, not a real logged event.
     HistoryAction.PING -> "Ping"
+    // See HistoryAction.GO's own doc.
+    HistoryAction.GO -> "Go"
     // Deliberately distinct from "Start" on the wire — the whole point is letting the web app
     // tell this boundary marker apart from a mode's own real Start/Clock row (see
     // HistoryAction.MODE_START's own doc), even though both show as "Start" in this app's UI.
@@ -150,6 +152,7 @@ private fun wireActionToHistoryAction(action: String): HistoryAction = when (act
     "Location" -> HistoryAction.LOCATION
     "NewRace" -> HistoryAction.NEW_RACE
     "Ping" -> HistoryAction.PING
+    "Go" -> HistoryAction.GO
     "Close" -> HistoryAction.CLOSE
     "CloseReopened" -> HistoryAction.CLOSE_REOPENED
     "CountSeen" -> HistoryAction.COUNT_SEEN

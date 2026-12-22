@@ -20,6 +20,8 @@ fun HistoryAction.displayName(): String = when (this) {
     // Race History's full chronology is the only place this is ever shown (see
     // HistoryAction.PING's own doc) — a pure heartbeat, never operator-interactive.
     HistoryAction.PING -> "Ping"
+    // Race History only (see HistoryAction.GO's own doc).
+    HistoryAction.GO -> "GO"
     // Race History is the only place this is ever shown (see HistoryAction.MODE_START's own
     // doc) — same "Start" text its own real Start/Clock marker already shows there, just on
     // its own separate boundary-marker row.

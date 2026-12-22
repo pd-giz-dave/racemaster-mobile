@@ -587,6 +587,8 @@ In outline the 'beacon plan' consists of:
       (`seen.originDeviceName != null`), on the stale assumption that `ejectBeacon` would silently
       no-op against one — it doesn't any more, so that gate just hid a working action. Removed;
       the link now shows for every seen beacon regardless of which phone first detected it.
+      **Superseded** (peer-sync simplification, "Peer sync" section above): peer sync is feedback only, so Eject / un-eject now
+      act only on this phone's own counts; to eject a beacon the peer counted, ask the peer's author.
 - [x] detect and rectify two count phones going out of sync with each other about beacons
       seen/ejected (eg. after one wanders out of BLE range and back), keeping the normal
       inter-change delta based — **done**: `DeviceInfo.countStatusDigest` carries a cheap content
@@ -767,6 +769,24 @@ In outline the 'beacon plan' consists of:
       `bibByBeaconNumber` being non-empty — the actual common case (no beacons issued for this
       race yet means no expectation list, i.e. no race actively being counted, so there's nothing
       to have walked away from, regardless of any leftover history's age).
+
+## Bibs mode at the start line
+
+- [x] implement the 2 nearby peer sync system for bibs mode at any location
+- [x] bibs mode at the start location can only record starts, remove the finish option
+- [x] when using beacon timing and a bib number is entered that bibs beacon must be present,
+      if not the start should be refused, some sort of feedback mechanism is required so the
+      user is aware of nearby beacons and their bib numbers, beacon 000 (sweep) can be ignored
+- [x] at the start location all that is recorded is either individual start times or mass
+      start times, there is room for a 2 column list - column 2 shows nearby bibs that have not
+      yet started (in range order) and column 1 shows start events (as now)
+- [x] to allow more room for the list, move the divider up such that when top part is scrolled
+      to its limit just the keypad and button/prompt line is visible
+- [x] remove the backspace function (its not necessary, the user can just press C and retype 3
+      digits), replace the <x] (backspace) button with one that says "GO" and when selected it
+      updates the time of the last entry to 'now', this allows a start event to be 'staged' and
+      then the real time set when 'Go' is selected, the go button should also be triggerable by
+      vol up/down, et al, just like the time mode stopwatch function.
 
 ## Tweaks/Bugs
 
@@ -1441,28 +1461,44 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       to perform its function, any phone starting in any mode with a nearby peer must either
       do the pairing rig-ma-role or abandon the mode start and tell the user why
 
+## Peer sync
+
+The objective of peer-sync needs to be clarified.
+The issue that initially raised the requirement was to cope with BT congestion in the start pen
+when counting. Another issue is finish line accuracy when more than one runner crosses in close 
+time proximity. What was not considered initially was compensating for phone un-reliability or 
+connectivity problems. That requirement has crept in 'under-the-radar'. I think its wrong.
+When phones are peer-paired they will be nearby so the operators can shout at each other to
+give instructions rather than automating it via BT instructions.
+So simplify peer-sync to this:
+- [ ] 2 peers can pair, more than 2 are refused - as now
+- [ ] the author of an action is merely reflected in its peer so that operator can see it
+- [ ] if the user of a peer phone wants to eject a runner logged by the author they just shout
+      at the author to do it (it will be reflected on the peers phone in due course)
+- [ ] both peers sync to a mule or the web-app over wifi or the server independently
+- [ ] the web-app de-dups which includes dealing with ambiguities
+- [ ] a count mode ambiguity is if both phones have seen a beacon at a similar time but it was 
+      ejected by one, it must not be counted by the other, it may be re-counted at a later time
+      if it gets un-ejected 
+- [ ] a similar ambiguity could arise at CPs if one phone retires a bib but the other, which
+      has recorded it as a pass at a similar time, does not, that must be resolved as a retire
+- [ ] remove all author-via-peer file handling rig-ma-role in the mobile-app and the web-app
+
 ## Mule mode
+
+- [ ] mule mode needs to differentiate between device pull complete and device push to sink
+      complete - red not up to date, orange pull complete, green push complete, the objective
+      is to tell the user when they are near another phone that they have grabbed everything
+      and to tell them when they are online or near the web-app wifi that all data has gone
+      upstream, so the user knows when to move to and from a CP to ferry data
 
 ## Count mode
 
-
 ## Bibs mode at the start line
 
-- [ ] implement the 2 nearby peer sync system for bibs mode at any location
-- [x] bibs mode at the start location can only record starts, remove the finish option
-- [x] when using beacon timing and a bib number is entered that bibs beacon must be present,
-      if not the start should be refused, some sort of feedback mechanism is required so the
-      user is aware of nearby beacons and their bib numbers, beacon 000 (sweep) can be ignored
-- [x] at the start location all that is recorded is either individual start times or mass
-      start times, there is room for a 2 column list - column 2 shows nearby bibs that have not
-      yet started (in range order) and column 1 shows start events (as now)
-- [x] to allow more room for the list, move the divider up such that when top part is scrolled
-      to its limit just the keypad and button/prompt line is visible
-- [x] remove the backspace function (its not necessary, the user can just press C and retype 3
-      digits), replace the <x] (backspace) button with one that says "GO" and when selected it
-      updates the time of the last entry to 'now', this allows a start event to be 'staged' and
-      then the real time set when 'Go' is selected, the go button should also be triggerable by
-      vol up/down, et al, just like the time mode stopwatch function.
+- [ ] the GO option should be available against a peer-sync'd staged start as well as self
+- [ ] there needs to be feedback that a staged start has been GO'd
+- [ ] undo last should also be do-able on a peer-sync'd line
 
 ## Bibs mode at a CP
 
@@ -1530,6 +1566,13 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 Need a script/checklist of everything that can be turned off to 'lock-down' the phone to be as
 specific as possible to just running this app. In particular to minimise network and BLE traffic
 and minimise battery drain from 'irrelevant' services. Turn off NFC and beaming.
+
+The cleanest, most reliable way to block everything except your bespoke timing app is to combine 
+Android's built-in Data Saver (restrict-background) with per-app background data blocks and 
+disabling bloat/update packages.
+
+I also want to disable/uninstall all non-essential services.
+Also, clear all icons from the home screen except this app.
 
 ## Do a range calibration test
 

@@ -72,6 +72,11 @@ interface HistoryLineDao {
     @Query("SELECT * FROM history_lines WHERE raceId = :raceId AND lineNumber > :sinceLineNumber AND action != 'PING' ORDER BY lineNumber")
     suspend fun getSinceLineNumberExcludingPings(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity>
 
+    // Rows at or below [sinceLineNumber] (so already sent to a peer) that were confirmed synced after [syncedSinceMillis]: what
+    // lets a paired phone bring its copy's sync state up to date (see PeerHello.syncedSinceMillis).
+    @Query("SELECT * FROM history_lines WHERE raceId = :raceId AND lineNumber <= :sinceLineNumber AND action != 'PING' AND syncedAtMillis > :syncedSinceMillis ORDER BY lineNumber")
+    suspend fun getSyncedAfterExcludingPings(raceId: Long, sinceLineNumber: Long, syncedSinceMillis: Long): List<HistoryLineEntity>
+
     // The highest line number this race has written, re-emitted on every insert. What the web app's
     // long-held "wait" request (LocalHttpServer's /api/local/{raceLabel}/wait) wakes on, so a bib closed
     // on a Close phone reaches the laptop the moment it is written rather than at its next poll. Null

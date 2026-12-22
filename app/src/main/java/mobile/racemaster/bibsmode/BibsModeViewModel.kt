@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -31,13 +32,17 @@ import mobile.racemaster.entrylog.BIBS_DEFAULT_ACTION_OPTIONS
 import mobile.racemaster.entrylog.BIBS_STANDALONE_OPTIONS
 import mobile.racemaster.entrylog.BIB_REQUIRED_ACTIONS
 import mobile.racemaster.entrylog.EVENT_PICKER_OPTIONS
+import mobile.racemaster.entrylog.GO_TARGET_ACTIONS
+import mobile.racemaster.entrylog.GoTarget
 import mobile.racemaster.entrylog.EntryLogUi
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryLineEntity
 import mobile.racemaster.entrylog.HistoryMode
+import mobile.racemaster.entrylog.NON_ENTRY_ACTIONS
 import mobile.racemaster.entrylog.displayName
 import mobile.racemaster.entrylog.lineSyncState
 import mobile.racemaster.entrylog.linesWithAnySync
+import mobile.racemaster.entrylog.parseGoNote
 import mobile.racemaster.mule.ProgressEntry
 import mobile.racemaster.mule.toHistoryAction
 import mobile.racemaster.beacons.BeaconScanDecoder
@@ -144,6 +149,11 @@ data class BibsModeUiState(
     val nextSplitNumber: Int = 1,
     val dupCount: Int = 0,
     val entries: List<EntryLogUi> = emptyList(),
+    // [entries] (this phone's own, which every decision above reads) with the paired phone's entries interleaved by time, each tagged
+    // with its origin and read-only — what the list shows (see peerEntries). Equal to [entries] when no peer has anything here.
+    val displayEntries: List<EntryLogUi> = emptyList(),
+    // What "N bibs so far" counts: this phone's entries plus the paired phone's (see combinedEntryCount).
+    val entryCount: Int = 0,
     val canUndo: Boolean = false,
     val raceInProgress: Boolean = false,
     val unsyncedCount: Int = 0,
@@ -179,15 +189,15 @@ data class BibsModeUiState(
     // range whose runner has not started yet, nearest first.
     val beaconTiming: Boolean = false,
     val nearbyUnstarted: List<NearbyStartUi> = emptyList(),
-    // The entry GO would re-stamp to "now" (see [BibsModeViewModel.onGo]): the top entry when it is a start or a start-type
-    // marker that GO has not already been pressed for. Null disables GO. [goVisible] is true at the Start location only.
+    // The entry GO would act on (see [BibsModeViewModel.onGo]): this phone's own newest entry when it is a start or a start-type
+    // marker that GO has not already been pressed for — never the paired phone's reflected entries. Null disables GO. [goVisible] is true at the Start location only.
     val goTarget: GoTargetUi? = null,
     val goVisible: Boolean = false,
 )
 
-/** [id] is the row to re-stamp; [rootLineNumber] identifies the logical entry across its edit echoes, so GO is spent once per
- *  entry even after the re-stamp (or a retag) gives it a new row. */
-data class GoTargetUi(val id: Long, val rootLineNumber: Long)
+/** The entry GO acts on, always this phone's own. [target] names it across its edit echoes (this phone and its root line), so GO is
+ *  spent once per entry even after the re-stamp (or a retag) gives it a new row; [id] is the row to re-stamp. */
+data class GoTargetUi(val id: Long, val target: GoTarget)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BibsModeViewModel(
@@ -428,9 +438,16 @@ class BibsModeViewModel(
     private val startBeaconFlow: Flow<Pair<Boolean, List<NearbyBeacon>>> =
         combine(beaconTimingActive, nearbyBeaconsFlow) { active, nearby -> active to nearby }
 
-    // The entry whose GO has already been used (by logical entry, see GoTargetUi): GO re-stamps once per entry, so a key bounce
-    // or a second press cannot move a time that was just fixed. A new entry (or an undo exposing an older one) re-arms it.
-    private val goSpentRootFlow = MutableStateFlow<Long?>(null)
+    // This phone's id and the entries it has pressed GO for (its GO rows). The paired phone's come in with its rows (peerGroupRows).
+    // GO acts once per entry: a GO row names it, so a key bounce or a second press cannot move a time that was just fixed. A new
+    // entry (or an undo exposing an older one) is not named, so GO is armed for it.
+    private val goStateFlow: Flow<Pair<String, Set<GoTarget>>> = combine(
+        flow { emit(settingsRepository.getOrCreateDeviceId()) },
+        raceIdFlow.flatMapLatest { raceId -> if (raceId == null) flowOf(emptySet()) else bibsModeRepository.observeGoTargets(raceId) },
+    ) { ownDeviceId, ownGoTargets -> ownDeviceId to ownGoTargets }
+
+    // The entry the last GO press acted on, so a second press before its GO row has come back through the database is ignored.
+    private var lastGoPressed: GoTarget? = null
 
     // Started here, below the properties it reads, and not in the main init block above: a property declared after an init block
     // is still null while that block runs, and the watch reads [beaconTimingActive] the moment it starts (it crashed the screen).
@@ -442,15 +459,23 @@ class BibsModeViewModel(
         digitsFlow,
         canRetagFlow,
         defaultBibsActionFlow,
-        combine(peerSyncFlow, startBeaconFlow, goSpentRootFlow) { peerSync, startBeacon, goSpentRoot -> Triple(peerSync, startBeacon, goSpentRoot) },
-    ) { context, digits, canRetag, defaultBibsAction, (peerSync, startBeacon, goSpentRoot) ->
+        combine(peerSyncFlow, startBeaconFlow, goStateFlow) { peerSync, startBeacon, goState -> Triple(peerSync, startBeacon, goState) },
+    ) { context, digits, canRetag, defaultBibsAction, (peerSync, startBeacon, goState) ->
         val (peerSeenBibs, peerGroupRows) = peerSync
         val (beaconTiming, nearbyBeacons) = startBeacon
         val (race, entries, unsyncedCount, lastSyncedAtMillis, linesWithAnySync, serverStatus, progressEntries, openLocations) = context
         val dupRefs = findDuplicateSplitRefs(entries)
         val raceLocation = race?.location.orEmpty()
         val expectedBibs = expectedBibsAtLocation(progressEntries, raceLocation)
-        val outstanding = outstandingAtLocation(entries, progressEntries, raceLocation)
+        val (ownDeviceId, ownGoTargets) = goState
+        val showGo = race?.location.orEmpty().equals("Start", ignoreCase = true)
+        // Every entry GO has been pressed for, by this phone or by its pair (whose GO rows arrive with its other rows).
+        val goTargets = ownGoTargets + peerGroupRows.filter { it.toHistoryAction() == HistoryAction.GO }.mapNotNull { parseGoNote(it.note) }
+        val peerShown = peerEntries(peerGroupRows, goTargets, showGo)
+        val outstanding = outstandingAtLocation(
+            entries, progressEntries, raceLocation,
+            peerAccountedFor = peerAccountedForBibs(peerShown.map { it.uiRow.bibNumber to it.uiRow.type }),
+        )
         // Phase 5: cross-device duplicate detection over the local+peer union — see
         // UnionBibEntry's own doc for the composite key, and BibValidation.findCanonicalDuplicates
         // for the rule this mirrors from findDuplicateSplitRefs above (unchanged, local-only,
@@ -467,6 +492,51 @@ class BibsModeViewModel(
             actionOf = { it.action },
             comparator = strongestSignalFirst(rssiOf = { it.rssi }, timestampOf = { it.timestampMillis }),
         )
+        // This phone's own rows for the list, each with its time (see mergeNewestFirst).
+        // LOCATION rows are deliberately left out of the rendered list — the race's own
+        // current location is already echoed on its own line in EntryModeHeaderInfo right
+        // above, so listing it again here too was just confusing noise. Still fully present
+        // in (and undoable via) the underlying `entries` list this is filtered from —
+        // eventOptions/dupCount/canUndo above are all computed from that unfiltered list,
+        // not this one, so undoing a relocate the operator can't see listed still works
+        // exactly as before.
+        val ownRows = entries.filterNot { it.action == HistoryAction.LOCATION }.map {
+            val duplicate = canonicalDuplicates[null to it.lineNumber]
+            val peerConflicts = duplicate?.othersInGroup.orEmpty().filter { other -> other.originDeviceId != null }
+            // Only a genuine same-slot conflict (two Starts, or two crossings, for this bib —
+            // see findCanonicalDuplicates' own rule) gets this specific message; a duplicate
+            // that's entirely local (every other entry in the group also has originDeviceId
+            // null) is already covered by dupSplitRefs below, so this stays null for it.
+            val crossDeviceDuplicateWarning = if (peerConflicts.isEmpty()) {
+                null
+            } else if (duplicate!!.canonical.originDeviceId == null && duplicate.canonical.lineNumber == it.lineNumber) {
+                "duplicate ${it.action.displayName()} — also recorded by " +
+                    peerConflicts.joinToString { conflict -> conflict.originDeviceName.orEmpty() } + "; this one is canonical"
+            } else {
+                "duplicate ${it.action.displayName()} — superseded by ${duplicate.canonical.originDeviceName}'s record"
+            }
+            EntryLogUi(
+                id = it.id,
+                bibNumber = it.bibNumber,
+                splitNumber = it.splitNumber,
+                type = it.action,
+                note = it.note,
+                dupSplitRefs = dupRefs[it.id].orEmpty(),
+                syncState = lineSyncState(it.syncedAtMillis, it.lineNumber in linesWithAnySync),
+                go = goStateOf(it.action, GoTarget(ownDeviceId, it.refLineNumber ?: it.lineNumber), goTargets, showGo),
+                // "Not expected at this location" takes priority when it applies — the
+                // established warning an operator already knows this slot can show. Next, a
+                // genuine cross-device duplicate (Phase 5) — more specific and more actionable
+                // than the plain "also recorded by" mention below it falls back to, which
+                // still covers a peer merely mentioning this bib without an actual slot
+                // conflict (e.g. a peer's Start alongside this device's own Finish — legitimate,
+                // not a duplicate at all). Always warn, never block — same posture
+                // unexpectedBibWarning's own doc describes.
+                expectationWarning = unexpectedBibWarning(it.bibNumber, expectedBibs)
+                    ?: crossDeviceDuplicateWarning
+                    ?: it.bibNumber?.let { bib -> peerSeenBibs[bib]?.let { origin -> "also recorded by $origin" } },
+            ) to it.timestampMillis
+        }
         BibsModeUiState(
             raceId = race?.id,
             raceLabel = race?.label.orEmpty(),
@@ -484,11 +554,10 @@ class BibsModeViewModel(
                 .filter { isBibsActionAllowedAtLocation(it, raceLocation) },
             defaultBibsAction = defaultBibsAction,
             defaultActionOptions = BIBS_DEFAULT_ACTION_OPTIONS.filter { isBibsActionAllowedAtLocation(it, raceLocation) },
-            goVisible = raceLocation.equals("Start", ignoreCase = true),
-            goTarget = entries.firstOrNull { it.action != HistoryAction.LOCATION }
-                ?.takeIf { it.action in GO_TARGET_ACTIONS }
-                ?.let { GoTargetUi(it.id, it.refLineNumber ?: it.lineNumber) }
-                ?.takeIf { it.rootLineNumber != goSpentRoot },
+            goVisible = showGo,
+            // This phone's own entries and its own GO rows only: the paired phone's reflected starts (and its GO rows, which name its own
+            // device id) can neither retarget nor spend this phone's GO.
+            goTarget = ownGoCandidate(entries.firstOrNull { it.action != HistoryAction.LOCATION }, ownDeviceId, ownGoTargets),
             beaconTiming = beaconTiming,
             nearbyUnstarted = if (beaconTiming) {
                 // Started = this phone's own visible Starts plus the paired phone's (folded) ones.
@@ -504,49 +573,9 @@ class BibsModeViewModel(
             },
             nextSplitNumber = race?.bibsModeNextSplit ?: 1,
             dupCount = countDuplicateExtras(entries),
-            // LOCATION rows are deliberately left out of the rendered list — the race's own
-            // current location is already echoed on its own line in EntryModeHeaderInfo right
-            // above, so listing it again here too was just confusing noise. Still fully present
-            // in (and undoable via) the underlying `entries` list this is filtered from —
-            // eventOptions/dupCount/canUndo above are all computed from that unfiltered list,
-            // not this one, so undoing a relocate the operator can't see listed still works
-            // exactly as before.
-            entries = entries.filterNot { it.action == HistoryAction.LOCATION }.map {
-                val duplicate = canonicalDuplicates[null to it.lineNumber]
-                val peerConflicts = duplicate?.othersInGroup.orEmpty().filter { other -> other.originDeviceId != null }
-                // Only a genuine same-slot conflict (two Starts, or two crossings, for this bib —
-                // see findCanonicalDuplicates' own rule) gets this specific message; a duplicate
-                // that's entirely local (every other entry in the group also has originDeviceId
-                // null) is already covered by dupSplitRefs below, so this stays null for it.
-                val crossDeviceDuplicateWarning = if (peerConflicts.isEmpty()) {
-                    null
-                } else if (duplicate!!.canonical.originDeviceId == null && duplicate.canonical.lineNumber == it.lineNumber) {
-                    "duplicate ${it.action.displayName()} — also recorded by " +
-                        peerConflicts.joinToString { conflict -> conflict.originDeviceName.orEmpty() } + "; this one is canonical"
-                } else {
-                    "duplicate ${it.action.displayName()} — superseded by ${duplicate.canonical.originDeviceName}'s record"
-                }
-                EntryLogUi(
-                    id = it.id,
-                    bibNumber = it.bibNumber,
-                    splitNumber = it.splitNumber,
-                    type = it.action,
-                    note = it.note,
-                    dupSplitRefs = dupRefs[it.id].orEmpty(),
-                    syncState = lineSyncState(it.syncedAtMillis, it.lineNumber in linesWithAnySync),
-                    // "Not expected at this location" takes priority when it applies — the
-                    // established warning an operator already knows this slot can show. Next, a
-                    // genuine cross-device duplicate (Phase 5) — more specific and more actionable
-                    // than the plain "also recorded by" mention below it falls back to, which
-                    // still covers a peer merely mentioning this bib without an actual slot
-                    // conflict (e.g. a peer's Start alongside this device's own Finish — legitimate,
-                    // not a duplicate at all). Always warn, never block — same posture
-                    // unexpectedBibWarning's own doc describes.
-                    expectationWarning = unexpectedBibWarning(it.bibNumber, expectedBibs)
-                        ?: crossDeviceDuplicateWarning
-                        ?: it.bibNumber?.let { bib -> peerSeenBibs[bib]?.let { origin -> "also recorded by $origin" } },
-                )
-            },
+            entries = ownRows.map { it.first },
+            displayEntries = mergeNewestFirst(ownRows, peerShown),
+            entryCount = combinedEntryCount(ownRows.map { it.first }, peerShown) { it !in NON_ENTRY_ACTIONS },
             canUndo = entries.hasRealEntries(),
             raceInProgress = isRaceActive(race?.timeModeStartedAtMillis, race?.bibsModeStartedAtMillis, race?.mode, race?.location),
             unsyncedCount = unsyncedCount,
@@ -697,14 +726,17 @@ class BibsModeViewModel(
         viewModelScope.launch { settingsRepository.setBibsAutoSaveAction(action) }
     }
 
-    /** GO (TODO.md: replaces backspace; also fired by the volume and clicker keys): sets the time of the last entry to now, so a
+    /** GO (TODO.md: replaces backspace; also fired by the volume and clicker keys): sets the time of this phone's last entry to now, so a
      *  start can be staged — the bib typed (or the mass-start event picked) and saved — and its real time fixed at the instant
-     *  GO is pressed. Only the top entry, only a start or a start-type marker, once per entry (see [GoTargetUi]). */
+     *  GO is pressed. Only this phone's own top entry, only a start or a start-type marker, once per entry (see [GoTargetUi]). */
     fun onGo() {
-        val target = uiState.value.takeIf { it.goVisible }?.goTarget ?: return
-        goSpentRootFlow.value = target.rootLineNumber
+        val state = uiState.value
+        val target = state.takeIf { it.goVisible }?.goTarget ?: return
+        val raceId = state.raceId ?: return
+        if (target.target == lastGoPressed) return
+        lastGoPressed = target.target
         viewModelScope.launch {
-            bibsModeRepository.restampEntry(target.id)
+            bibsModeRepository.go(raceId, target.target, target.id)
             beeper.beep()
         }
     }
@@ -797,11 +829,6 @@ class BibsModeViewModel(
 
         private const val MAX_BIB_DIGITS = 3
 
-        // What GO may re-stamp: a start, or one of the markers an operator picks to stage a mass start (Event).
-        private val GO_TARGET_ACTIONS = setOf(
-            HistoryAction.START, HistoryAction.SENIORS, HistoryAction.JUNIORS, HistoryAction.MALE, HistoryAction.FEMALE,
-        )
-
         // This screen's name in MuleRepository.setLowLatencyScanning's registry of who wants the scan at full duty.
         private const val LOW_LATENCY_OWNER = "bibs-start"
 
@@ -831,3 +858,11 @@ class BibsModeViewModel(
         }
     }
 }
+
+/** The entry GO acts on: this phone's own newest entry ([ownTop]) when it is a start or start-type marker (see [GO_TARGET_ACTIONS]) that
+ *  none of this phone's own GO rows ([ownGoTargets]) names yet, else null. Deliberately takes no paired-phone input, so a reflected peer
+ *  start (or the peer's GO) can never mask, retarget or spend the staged start of this phone. */
+internal fun ownGoCandidate(ownTop: HistoryLineEntity?, ownDeviceId: String, ownGoTargets: Set<GoTarget>): GoTargetUi? =
+    ownTop?.takeIf { it.action in GO_TARGET_ACTIONS }
+        ?.let { GoTargetUi(it.id, GoTarget(ownDeviceId, it.refLineNumber ?: it.lineNumber)) }
+        ?.takeIf { it.target !in ownGoTargets }

@@ -225,23 +225,19 @@ data class PeerChunk(val seq: Int, val totalChunks: Int, val payload: ByteArray)
  *  [mobile.racemaster.peersync.PeerGroupDetector]), so the peripheral's own already-known
  *  serving race/mode and the dialer's own already-known one are enough — nothing about the group
  *  needs to travel again. [deviceId] is all the peripheral needs to look up what it's already
- *  merged from this exact device (the same
- *  [mobile.racemaster.peersync.PeerSyncRepository.lastMergedLineNumber]/
- *  `lastMergedCountStatusLineNumber` calls the dialing side itself already makes for the
- *  mirror-image direction) and reply with [PeerSince]. [sinceLineNumber]/[sinceCountStatusLineNumber]
- *  are the dialing side's own already-merged cursor against *this* peripheral's deviceId — the
- *  mirror image of what [PeerSince] carries back — since the peripheral has no other way to know
- *  where to resume the dialing side's own pull-direction stream from; which of the two the
- *  peripheral actually uses is decided locally by its own currently-serving mode, the same way
- *  [PullRequest.countStatusOnly] already is for an ordinary Mule pull. */
+ *  merged from this exact device ([mobile.racemaster.peersync.PeerSyncRepository.lastMergedLineNumber],
+ *  the same call the dialing side itself already makes for the mirror-image direction) and reply with
+ *  [PeerSince]. [sinceLineNumber] is the dialing side's own already-merged cursor against *this*
+ *  peripheral's deviceId — the mirror image of what [PeerSince] carries back — since the peripheral
+ *  has no other way to know where to resume the dialing side's own pull-direction stream from. Every
+ *  mode uses it the same way (older builds also sent separate Count-status cursors, now ignored). */
 @Serializable
 data class PeerHello(
     val deviceId: String,
     val deviceName: String = "",
     val sinceLineNumber: Long = 0,
-    val sinceCountStatusLineNumber: Long = 0,
     // This device's own cursor for every OTHER origin it's ever relayed/merged (never the
-    // peripheral's own [deviceId] — [sinceLineNumber]/[sinceCountStatusLineNumber] above already
+    // peripheral's own [deviceId] — [sinceLineNumber] above already
     // cover that one), keyed by that origin's own deviceId — lets the peripheral's own push-side
     // relay records it merged from a THIRD device straight into this device's push payload, not
     // just its own directly-authored ones. See PeerSyncRepository's own doc on why same-mode
@@ -252,7 +248,6 @@ data class PeerHello(
     // still decodes fine (and simply never receives any relayed records, same as before this
     // field existed).
     val sinceByOrigin: Map<String, Long> = emptyMap(),
-    val sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
     // The latest SyncRecord.syncedAtMillis this device already holds for any row that originated
     // on the peripheral ([PeerSyncRepository.maxSyncedAtMillis]) — 0 if it holds none. The cursor
     // above only ever says which *lines* this device has, and a row is merged once, at whatever
@@ -267,21 +262,15 @@ data class PeerHello(
 
 /** The peripheral's reply to a [PeerHello], read from [MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID]
  *  right after writing it — the cursor the dialing side should push its own new records from.
- *  Mirrors [DeviceInfo.lastLineNumber]/[DeviceInfo.lastCountStatusLineNumber]'s own
- *  general-vs-Count-Mode split, just in the opposite (inbound-to-the-peripheral) direction; which
- *  one the dialing side's own push actually uses is decided the same way
- *  [PullRequest.countStatusOnly] already is, by the shared mode both sides are already known to be
- *  running. */
+ *  Mirrors [PeerHello.sinceLineNumber], in the opposite (inbound-to-the-peripheral) direction. */
 @Serializable
 data class PeerSince(
     val sinceLineNumber: Long,
-    val sinceCountStatusLineNumber: Long = 0,
     // The peripheral's own per-origin cursors — see [PeerHello.sinceByOrigin]'s own doc for what
     // this unlocks, just in the opposite (peripheral-knows-about-a-third-device) direction: lets
     // the dialing side's own push include records it relayed/merged from a third device the
     // peripheral hasn't directly talked to yet, not just its own directly-authored ones.
     val sinceByOrigin: Map<String, Long> = emptyMap(),
-    val sinceCountStatusByOrigin: Map<String, Long> = emptyMap(),
     // [PeerHello.syncedSinceMillis]'s mirror image: the latest syncedAtMillis the peripheral holds
     // for any row that originated on the dialing side, so the dialing side's own push can include
     // its rows confirmed synced since, not only its newly-recorded ones.

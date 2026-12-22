@@ -52,7 +52,6 @@ import mobile.racemaster.entrylog.ActionPickerDialog
 import mobile.racemaster.entrylog.EntryLogList
 import mobile.racemaster.entrylog.EntryModeHeaderInfo
 import mobile.racemaster.entrylog.HistoryAction
-import mobile.racemaster.entrylog.NON_ENTRY_ACTIONS
 import mobile.racemaster.entrylog.displayName
 import mobile.racemaster.help.HelpTopics
 import mobile.racemaster.peersync.PeerSyncEngine
@@ -367,7 +366,7 @@ private fun BibsModeContent(
                     dupCount = uiState.dupCount,
                     unsyncedCount = uiState.unsyncedCount,
                     lastSyncedAtMillis = uiState.lastSyncedAtMillis,
-                    soFarText = formatBibsSoFarText(uiState.entries.count { it.type !in NON_ENTRY_ACTIONS }),
+                    soFarText = formatBibsSoFarText(uiState.entryCount),
                     expectedCount = uiState.expectedCount,
                     outstandingCount = uiState.outstandingCount,
                     duplicateBibNumbers = uiState.duplicateBibNumbers,
@@ -482,17 +481,18 @@ private fun BibsModeContent(
                     // Column 1 is the start events as ever; column 2 is who is in range and has not started, nearest first.
                     Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         EntryLogList(
-                            entries = uiState.entries,
+                            entries = uiState.displayEntries,
                             onEntryClick = { onEditEntry(it.id) },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             clickGuard = listClickGuard,
+                            compact = true,
                         )
                         VerticalDivider(modifier = Modifier.padding(horizontal = 4.dp))
                         NearbyUnstartedColumn(uiState.nearbyUnstarted, modifier = Modifier.weight(0.8f).fillMaxHeight())
                     }
                 } else {
                     EntryLogList(
-                        entries = uiState.entries,
+                        entries = uiState.displayEntries,
                         onEntryClick = { onEditEntry(it.id) },
                         modifier = Modifier.weight(1f),
                         clickGuard = listClickGuard,

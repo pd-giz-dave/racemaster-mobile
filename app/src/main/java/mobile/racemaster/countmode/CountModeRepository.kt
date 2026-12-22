@@ -149,20 +149,11 @@ class CountModeRepository(
      *  (CountModeViewModel.ejectBeacon) only ever offers this from the seen list or a
      *  WAS_EJECTED tag, but this stays safe to call either way, mirroring undoMostRecent's own
      *  defensive `?: return@withTransaction`.
-     *
-     *  TODO.md "a bib must be ejectable no matter what phone did the initial detection": a beacon
-     *  only ever counted by a same-group peer, never locally, has no local COUNT_SEEN [target]
-     *  row for this device to point refLineNumber at — [allowWithoutLocalRecord] is the caller's
-     *  (CountModeViewModel) own assurance, already verified against the peer-merged union/status,
-     *  that ejecting it anyway is legitimate; this device then writes a plain, non-fold-targeting
-     *  COUNT_EJECTED row (same shape the WAS_EJECTED re-eject case already uses) with [fallbackBibNumber]
-     *  (the race-wide beacon→bib mapping, not scoped to any one device) standing in for the bib
-     *  number a local [target] row would otherwise have supplied. */
+     */
     suspend fun recordEject(
         raceId: Long,
         beaconNumber: Int,
         fallbackBibNumber: Int? = null,
-        allowWithoutLocalRecord: Boolean = false,
         timestampMillis: Long = System.currentTimeMillis(),
     ) {
         db.withTransaction {
@@ -171,10 +162,7 @@ class CountModeRepository(
                 it.action == HistoryAction.COUNT_SEEN && parseBeaconCount(it.note) == beaconNumber
             }
             val race = raceDao.getById(raceId) ?: return@withTransaction
-            if (target == null &&
-                statusByBeacon(currentSegmentRaw(raw))[beaconNumber] != CountBeaconStatus.WAS_EJECTED &&
-                !allowWithoutLocalRecord
-            ) {
+            if (target == null && statusByBeacon(currentSegmentRaw(raw))[beaconNumber] != CountBeaconStatus.WAS_EJECTED) {
                 return@withTransaction
             }
             historyLineDao.insert(
@@ -202,29 +190,24 @@ class CountModeRepository(
      *  one exists; its [refLineNumber] and bib number are carried onto this row exactly the way
      *  [recordEject] already carries its own target's bib number, which Race History already
      *  renders generically as "Edited from L{n}" (see RaceHistoryDetailViewModel's own
-     *  `editedFromLineNumber = it.refLineNumber`) with no further UI wiring needed. A beacon
-     *  un-ejected from a peer's own report (no local ejection row at all — TODO.md's "flagged as
-     *  such on all phones" cuts both ways, see [allowWithoutLocalRecord]) has no [target] to
-     *  reference; [fallbackBibNumber] (the race-wide beacon->bib mapping, mirroring [recordEject]'s
-     *  own parameter) stands in for the bib number a local target would otherwise have supplied.
+     *  `editedFromLineNumber = it.refLineNumber`) with no further UI wiring needed. If there is
+     *  no [target] to reference, [fallbackBibNumber] (the race-wide beacon->bib mapping, mirroring [recordEject]'s own parameter)
+     *  stands in for the bib number a local target would otherwise have supplied.
      *
      *  A no-op unless [beaconNumber]'s current [statusByBeacon] status is actually EJECTED — the
      *  caller (CountModeViewModel.unejectBeacon) only ever offers this for an ejected beacon, but
-     *  this stays safe to call either way. [allowWithoutLocalRecord] mirrors [recordEject]'s own
-     *  parameter — a beacon ejected only by a same-group peer has no local COUNT_EJECTED row for
-     *  this device's own [statusByBeacon] to see, so without it this device could never un-eject
-     *  a peer's own ejection. */
+     *  this stays safe to call either way. It sees only this phone's own rows, so an eject a
+     *  paired phone made cannot be undone from here (peer sync is feedback only). */
     suspend fun recordUneject(
         raceId: Long,
         beaconNumber: Int,
         fallbackBibNumber: Int? = null,
-        allowWithoutLocalRecord: Boolean = false,
         timestampMillis: Long = System.currentTimeMillis(),
     ) {
         db.withTransaction {
             val raw = historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT)
             val currentRaw = currentSegmentRaw(raw)
-            if (statusByBeacon(currentRaw)[beaconNumber] != CountBeaconStatus.EJECTED && !allowWithoutLocalRecord) {
+            if (statusByBeacon(currentRaw)[beaconNumber] != CountBeaconStatus.EJECTED) {
                 return@withTransaction
             }
             // The most recent local ejection for this beacon, if any — a re-eject cycle can
@@ -314,9 +297,8 @@ class CountModeRepository(
         raceId: Long,
         sinceLineNumber: Long,
         maxRecords: Int?,
-        syncedSinceMillis: Long? = null,
     ): List<HistoryLineEntity> =
-        countStatusEventsFrom(currentSegmentRaw(historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT)), sinceLineNumber, maxRecords, syncedSinceMillis)
+        countStatusEventsFrom(currentSegmentRaw(historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT)), sinceLineNumber, maxRecords)
 
     /** The highest lineNumber among [countStatusEventsSince]'s own filtered rows (0 if none) —
      *  what a Count Mode peer-sync pull compares its own cursor against instead of the race's raw

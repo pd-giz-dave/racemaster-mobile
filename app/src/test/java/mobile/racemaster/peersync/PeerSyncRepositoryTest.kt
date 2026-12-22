@@ -41,10 +41,6 @@ private class FakePeerSeenRecordDao : PeerSeenRecordDao {
     override suspend fun getLastMergedLineNumber(originDeviceId: String): Long? =
         rows.filter { it.originDeviceId == originDeviceId }.maxOfOrNull { it.lineNumber }
 
-    override suspend fun getLastMergedCountStatusLineNumber(originDeviceId: String): Long? =
-        rows.filter { it.originDeviceId == originDeviceId && it.action in setOf("COUNT_SEEN", "COUNT_EJECTED", "COUNT_UNEJECTED") }
-            .maxOfOrNull { it.lineNumber }
-
     override suspend fun getRelayableOrigins(raceGroupId: String, mode: HistoryMode, excludeOriginDeviceId: String): List<String> =
         rows.filter { it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId != excludeOriginDeviceId }
             .map { it.originDeviceId }.distinct()
@@ -52,12 +48,6 @@ private class FakePeerSeenRecordDao : PeerSeenRecordDao {
     override suspend fun getLastMergedLineNumberInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long? =
         rows.filter { it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId }
             .maxOfOrNull { it.lineNumber }
-
-    override suspend fun getLastMergedCountStatusLineNumberInGroup(raceGroupId: String, mode: HistoryMode, originDeviceId: String): Long? =
-        rows.filter {
-            it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId &&
-                it.action in setOf("COUNT_SEEN", "COUNT_EJECTED", "COUNT_UNEJECTED")
-        }.maxOfOrNull { it.lineNumber }
 
     override suspend fun getForOriginSince(raceGroupId: String, mode: HistoryMode, originDeviceId: String, sinceLineNumber: Long): List<PeerSeenRecordEntity> =
         rows.filter { it.raceGroupId == raceGroupId && it.mode == mode && it.originDeviceId == originDeviceId && it.lineNumber > sinceLineNumber }
@@ -399,7 +389,7 @@ class PeerSyncRepositoryTest {
         // itself, even though it has a merged row in this group too.
         val relayed = repository.relayedRecordsSince(
             "group-1", HistoryMode.COUNT, excludeOriginDeviceId = "device-a",
-            countStatusOnly = false, sinceByOrigin = mapOf("device-b" to 1L),
+            sinceByOrigin = mapOf("device-b" to 1L),
         )
         assertEquals(1, relayed.size)
         assertEquals(2L, relayed.single().lineNumber)
@@ -427,7 +417,21 @@ class PeerSyncRepositoryTest {
             "group-1", HistoryMode.BIBS, "device-a", "brave-reef", "this-device",
             listOf(syncRecord("Start", 805, 9L, null, 2_000L, refLineNumber = 7L)),
         )
-        val relayed = repository.relayedRecordsSince("group-1", HistoryMode.BIBS, "device-b", false, emptyMap())
+        val relayed = repository.relayedRecordsSince("group-1", HistoryMode.BIBS, "device-b", emptyMap())
         assertEquals(listOf(7L), relayed.map { it.refLineNumber })
+    }
+
+    // One exchange for every mode: a Count group relays a non-status row (here a Location) as readily as a status one.
+    @Test
+    fun relayedRecordsAreNotNarrowedToCountStatusRowsInACountGroup() = runTest {
+        repository.mergeRecords(
+            "group-1", HistoryMode.COUNT, "device-a", "brave-reef", "this-device",
+            listOf(
+                syncRecord("COUNT_SEEN", null, 1L, "beacon=7", timestampMillis = 1_000L),
+                syncRecord("Location", null, 2L, null, 2_000L),
+            ),
+        )
+        val relayed = repository.relayedRecordsSince("group-1", HistoryMode.COUNT, "device-b", emptyMap())
+        assertEquals(listOf(1L, 2L), relayed.map { it.lineNumber })
     }
 }

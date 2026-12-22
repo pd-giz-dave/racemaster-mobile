@@ -40,7 +40,7 @@ class RaceRepository(
         val resetTargetLineNumbers = resetTargets(raw, { it.refLineNumber }, { it.action == HistoryAction.RESET })
         val displayFiltered = raw.filterNot {
             it.action == HistoryAction.MODE_START || it.action == HistoryAction.NEW_RACE ||
-                it.action == HistoryAction.RESET || it.action == HistoryAction.PING
+                it.action == HistoryAction.RESET || it.action == HistoryAction.PING || it.action == HistoryAction.GO
         }
         val folded = foldLatestVisible(displayFiltered, { it.lineNumber }, { it.refLineNumber }, { it.action == HistoryAction.UNDO })
             .sortedBy { it.lineNumber }
@@ -602,8 +602,14 @@ class RaceRepository(
     // [getHistorySinceLineNumber] minus the PING rows — what a peer-sync pair exchanges (see
     // HistoryLineDao.getSinceLineNumberExcludingPings for why). Peers advance their cursor by the lineNumbers they
     // actually merged, so a skipped PING is never missed.
-    suspend fun getPeerHistorySinceLineNumber(raceId: Long, sinceLineNumber: Long): List<HistoryLineEntity> =
-        historyLineDao.getSinceLineNumberExcludingPings(raceId, sinceLineNumber)
+    //
+    // [syncedSinceMillis] (the partner's newest sync time for our rows, PeerHello/PeerSince.syncedSinceMillis) also brings in rows it
+    // already holds that a sink has confirmed since, so its copy goes green too; null leaves the query as it was.
+    suspend fun getPeerHistorySinceLineNumber(raceId: Long, sinceLineNumber: Long, syncedSinceMillis: Long? = null): List<HistoryLineEntity> {
+        val fresh = historyLineDao.getSinceLineNumberExcludingPings(raceId, sinceLineNumber)
+        if (syncedSinceMillis == null) return fresh
+        return (historyLineDao.getSyncedAfterExcludingPings(raceId, sinceLineNumber, syncedSinceMillis) + fresh).sortedBy { it.lineNumber }
+    }
 
     // The highest line number this race has written, re-emitted on every insert — see
     // HistoryLineDao.observeMaxLineNumber (what the WiFi server's "wait" route wakes on).

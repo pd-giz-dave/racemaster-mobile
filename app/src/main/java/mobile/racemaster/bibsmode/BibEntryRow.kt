@@ -10,7 +10,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import mobile.racemaster.entrylog.GoState
 import mobile.racemaster.entrylog.HistoryRowTrailingLines
 import mobile.racemaster.entrylog.LineSyncState
 import mobile.racemaster.entrylog.formatSplitRef
@@ -36,19 +38,33 @@ fun BibEntryRow(
     syncedToLabel: String? = null,
     editedFromLineNumber: Long? = null,
     expectationWarning: String? = null,
+    go: GoState? = null,
+    compact: Boolean = false,
 ) {
     val rowColor = rowColorFor(syncState)
+    val mainStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
     Column(modifier = modifier.historyRowModifier(onClick)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(formatSplitRef(splitNumber), style = MaterialTheme.typography.bodyLarge, color = rowColor, modifier = Modifier.width(40.dp))
-            Text(bibNumber?.toString() ?: "–", style = MaterialTheme.typography.bodyLarge, color = rowColor, modifier = Modifier.width(48.dp))
-            Text(typeLabel, style = MaterialTheme.typography.bodyLarge, color = rowColor, modifier = Modifier.weight(1f))
-            if (!note.isNullOrBlank()) {
-                Text(note, style = MaterialTheme.typography.bodySmall, color = rowColor, modifier = Modifier.weight(1f))
+            Text(formatSplitRef(splitNumber), style = mainStyle, color = rowColor, modifier = Modifier.width(if (compact) 32.dp else 40.dp))
+            Text(bibNumber?.toString() ?: "–", style = mainStyle, color = rowColor, modifier = Modifier.width(if (compact) 40.dp else 48.dp))
+            if (compact) {
+                // The narrow half of a two-column list: the type is never wrapped (it was breaking "Start" over two lines once a
+                // note sat beside it); the note takes what is left and is cut short instead.
+                Text(typeLabel, style = mainStyle, color = rowColor, maxLines = 1, softWrap = false)
+                GoLabel(go, rowColor)
+                if (!note.isNullOrBlank()) {
+                    Text(note, style = MaterialTheme.typography.labelSmall, color = rowColor, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                }
+            } else {
+                Text(typeLabel, style = mainStyle, color = rowColor, modifier = Modifier.weight(1f))
+                GoLabel(go, rowColor)
+                if (!note.isNullOrBlank()) {
+                    Text(note, style = MaterialTheme.typography.bodySmall, color = rowColor, modifier = Modifier.weight(1f))
+                }
             }
         }
         HistoryRowTrailingLines(
@@ -58,5 +74,15 @@ fun BibEntryRow(
             editedFromLineNumber = editedFromLineNumber,
             syncedToLabel = syncedToLabel,
         )
+    }
+}
+
+// Whether GO has landed on a start: "GO" once pressed (by this phone or its pair), "staged" until then. Nothing for any other row.
+@Composable
+private fun GoLabel(go: GoState?, color: androidx.compose.ui.graphics.Color) {
+    when (go) {
+        GoState.GOED -> Text("GO ✓", style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, softWrap = false)
+        GoState.STAGED -> Text("staged", style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1, softWrap = false)
+        null -> Unit
     }
 }

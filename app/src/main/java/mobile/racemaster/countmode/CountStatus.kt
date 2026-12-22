@@ -313,15 +313,10 @@ fun countStatusEventsFrom(
     rawCurrentSegmentRows: List<HistoryLineEntity>,
     sinceLineNumber: Long,
     maxRecords: Int?,
-    // Peer-sync only (see PeerHello.syncedSinceMillis): also include rows at or below
-    // [sinceLineNumber] that were confirmed synced after this time, so the peer can bring its own
-    // copy's sync state up to date. Null (every other caller) leaves the query exactly as it was.
-    syncedSinceMillis: Long? = null,
 ): List<HistoryLineEntity> {
     val relevant = rawCurrentSegmentRows.filter {
         (it.action == HistoryAction.COUNT_SEEN || it.action == HistoryAction.COUNT_EJECTED || it.action == HistoryAction.COUNT_UNEJECTED) &&
-            (it.lineNumber > sinceLineNumber ||
-                (syncedSinceMillis != null && it.syncedAtMillis != null && it.syncedAtMillis > syncedSinceMillis))
+            it.lineNumber > sinceLineNumber
     }.sortedBy { it.lineNumber }
     return if (maxRecords != null) relevant.take(maxRecords) else relevant
 }

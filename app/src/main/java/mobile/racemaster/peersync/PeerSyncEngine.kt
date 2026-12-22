@@ -23,12 +23,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import mobile.racemaster.ble.AdvertisementDto
 import mobile.racemaster.ble.BleTuning
-import mobile.racemaster.countmode.CountModeRepository
 import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.mule.MuleGattProfile
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.collectScanResiliently
-import mobile.racemaster.mule.toSyncRecord
 import mobile.racemaster.platformstatus.BleConnectionLog
 import mobile.racemaster.platformstatus.BluetoothStateRepository
 import mobile.racemaster.race.RaceRepository
@@ -91,10 +89,8 @@ class PeerSyncEngine(
     private val peerSyncRepository: PeerSyncRepository,
     private val bluetoothStateRepository: BluetoothStateRepository,
     private val bleConnectionLog: BleConnectionLog,
-    // Only needed for the Part 3 push direction's own countStatusOnly query (mirrors
-    // PeripheralSyncService.computeCountStatusEventsPayload's identical use) — every other
-    // dependency here predates that and is unchanged.
-    private val countModeRepository: CountModeRepository,
+    // What is sent and what is done with what arrives, shared with PeripheralSyncService and every mode.
+    private val recordExchange: PeerRecordExchange,
 ) {
     // Same reasoning as MuleSyncEngine's own identically-named field: a background engine that
     // talks to arbitrary other phones over BLE must never let a stray uncaught exception take
@@ -107,7 +103,7 @@ class PeerSyncEngine(
     // raceId/raceStartedAtMillis are fetched once here (reusing computeOwnContextFlow's own
     // observeRace call) rather than separately per peer per tick in pullFromPeerIfNeeded's own
     // Part 3 push-direction query — both are needed there (raceId to query
-    // raceRepository/countModeRepository against, raceStartedAtMillis for toSyncRecord).
+    // raceRepository against, raceStartedAtMillis for toSyncRecord).
     private data class OwnContext(val raceId: Long?, val groupKey: String?, val mode: HistoryMode?, val raceStartedAtMillis: Long?)
 
     private val nearbyPeersFlow = MutableStateFlow<Map<String, NearbyPeer>>(emptyMap())
@@ -794,17 +790,7 @@ class PeerSyncEngine(
         // (PeripheralSyncService.mergePeerPushPayload) is what lets this device's own new records
         // still reach it over this same connection, with no second dial needed.
         //
-        // Count Mode alone pulls/pushes through the countStatusOnly cursor pair
-        // (lastMergedCountStatusLineNumber/DeviceInfo.lastCountStatusLineNumber), instead of the
-        // general lastMergedLineNumber/DeviceInfo.lastLineNumber pair every other mode (today,
-        // just Bibs) still uses — see PullRequest.countStatusOnly's own doc for why: confirmed
-        // live that the general path transfers every routine Ping/etc. line alongside the real
-        // seen/ejected events, and a plain MAX(lineNumber) cursor with no action filter can get
-        // stuck past a real, still-unmerged COUNT_EJECTED row the moment any later, irrelevant
-        // row's lineNumber gets merged first.
-        val countStatusOnly = mode == HistoryMode.COUNT
         val myLastLineNumber = peerSyncRepository.lastMergedLineNumber(info.deviceId)
-        val myLastCountStatusLineNumber = peerSyncRepository.lastMergedCountStatusLineNumber(info.deviceId)
         // Always true now — no longer gated on whether THIS peer's own local data looks newer.
         // The peripheral's own pull-direction payload (PeripheralSyncService.computePeerPullPayload)
         // can carry records it merged from a THIRD device even when its own local data hasn't
@@ -815,8 +801,7 @@ class PeerSyncEngine(
         // skipping the subscribe here would silently drop whatever the peripheral still sent.
         val expectPeerPullData = true
         val ownDeviceId = settingsRepository.getOrCreateDeviceId()
-        val sinceByOrigin = peerSyncRepository.knownOriginCursors(groupKey, mode, info.deviceId, countStatusOnly = false)
-        val sinceCountStatusByOrigin = peerSyncRepository.knownOriginCursors(groupKey, mode, info.deviceId, countStatusOnly = true)
+        val sinceByOrigin = peerSyncRepository.knownOriginCursors(groupKey, mode, info.deviceId)
         // See PeerHello.syncedSinceMillis — what lets the peer refresh the sync state of rows we
         // already hold from it, not just send new ones.
         val mySyncedSinceMillis = peerSyncRepository.maxSyncedAtMillis(groupKey, mode, info.deviceId)
@@ -827,45 +812,28 @@ class PeerSyncEngine(
         bleConnectionLog.log(
             "peer-sync",
             "exchange starting: shortDeviceId=${peer.decoded.shortDeviceId} deviceId=${info.deviceId} " +
-                "countStatusOnly=$countStatusOnly myLastLineNumber=$myLastLineNumber peerLastLineNumber=${info.lastLineNumber} " +
-                "myLastCountStatusLineNumber=$myLastCountStatusLineNumber peerLastCountStatusLineNumber=${info.lastCountStatusLineNumber} " +
-                "relayableOrigins=${sinceByOrigin.keys + sinceCountStatusByOrigin.keys}",
+                "myLastLineNumber=$myLastLineNumber peerLastLineNumber=${info.lastLineNumber} relayableOrigins=${sinceByOrigin.keys}",
         )
         var myRecordsCount = -1
         var peerRecordsCount = -1
         runCatching {
             muleRepository.exchangePeerData(
                 dialed,
-                countStatusOnly = countStatusOnly,
                 expectPeerPullData = expectPeerPullData,
                 myLastLineNumber = myLastLineNumber,
-                myLastCountStatusLineNumber = myLastCountStatusLineNumber,
                 sinceByOrigin = sinceByOrigin,
-                sinceCountStatusByOrigin = sinceCountStatusByOrigin,
                 mySyncedSinceMillis = mySyncedSinceMillis,
                 myRecordsSince = { since, peerSince ->
-                    val localRecords = if (countStatusOnly) {
-                        countModeRepository.countStatusEventsSince(raceId, since, maxRecords = null, syncedSinceMillis = peerSince.syncedSinceMillis)
-                            .map { it.toSyncRecord(raceStartedAtMillis) }
-                    } else {
-                        raceRepository.getPeerHistorySinceLineNumber(raceId, since).map { it.toSyncRecord(raceStartedAtMillis) }
-                    }
-                    val relayed = peerSyncRepository.relayedRecordsSince(
-                        groupKey, mode, excludeOriginDeviceId = info.deviceId, countStatusOnly = countStatusOnly,
-                        sinceByOrigin = if (countStatusOnly) peerSince.sinceCountStatusByOrigin else peerSince.sinceByOrigin,
+                    val outbound = recordExchange.outbound(
+                        raceId, groupKey, mode, info.deviceId, raceStartedAtMillis, since, peerSince.sinceByOrigin, peerSince.syncedSinceMillis,
                     )
-                    val records = localRecords + relayed
-                    myRecordsCount = records.size
-                    bleConnectionLog.log(
-                        "peer-sync",
-                        "push myRecordsSince: since=$since countStatusOnly=$countStatusOnly found=${records.size} " +
-                            "(local=${localRecords.size} relayed=${relayed.size})",
-                    )
-                    records
+                    myRecordsCount = outbound.size
+                    bleConnectionLog.log("peer-sync", "push myRecordsSince: since=$since found=${outbound.size}")
+                    outbound
                 },
                 onPeerRecordsReceived = { records ->
                     peerRecordsCount = records.size
-                    peerSyncRepository.mergeRecords(groupKey, mode, info.deviceId, info.deviceName, ownDeviceId, records)
+                    recordExchange.inbound(groupKey, mode, info.deviceId, info.deviceName, ownDeviceId, records)
                 },
             )
         }.onSuccess {

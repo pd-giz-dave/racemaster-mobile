@@ -15,6 +15,7 @@ interfered with it.
 | `PeerSyncEngine.kt` | Discovery, pairing choice, the dialled exchange with a held partner link, and the pull loop. |
 | `PeerPairing.kt` | The pairing decision on its own: recompute this phone's pick, and resolve the mutual-pick outcome. |
 | `PeerSyncRepository.kt` | Merges a peer's records into this phone's cache. |
+| `PeerRecordExchange.kt` | The one definition of what two paired phones send each other (`outbound`: own new rows, rows already sent whose sync state changed since the partner last heard, relayed third-party rows) and do with what arrives (`inbound`: merge for display, nothing more). Used by both ends of the link and by every mode. |
 | `PeerCrowdCheck.kt` | `awaitCrowdCheck`: what a phone starting a mode learns about the phones already there (proceed, excluded, too crowded). Used by Count and Bibs Mode. |
 | `PeerGroupDetector.kt` | "Is a same-race, same-mode, same-station peer nearby right now?" |
 | `PeerSeenRecordEntity.kt` / `PeerSeenRecordDao.kt` | Cached rows seen from peers, per origin device. A row keeps the `refLineNumber` of the row it edits or undoes. |

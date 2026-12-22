@@ -93,6 +93,10 @@ interface PulledRecordDao {
     @Query("SELECT * FROM pulled_records WHERE sourceDeviceId = :sourceDeviceId AND sourceRaceLabel = :sourceRaceLabel AND lineNumber > :sinceLineNumber ORDER BY lineNumber")
     suspend fun getRecordsSince(sourceDeviceId: String, sourceRaceLabel: String, sinceLineNumber: Long): List<PulledRecordEntity>
 
+    // Legacy: rows an earlier build staged under `<author>~via~<holder>` (a phone's copy of its pair's rows, now not kept); startup cleanup.
+    @Query("DELETE FROM pulled_records WHERE sourceDeviceId LIKE '%~via~%'")
+    suspend fun deleteViaSources()
+
     @Query("SELECT * FROM pulled_records WHERE syncedAtMillis IS NULL ORDER BY pulledAtMillis")
     suspend fun getUnsynced(): List<PulledRecordEntity>
 

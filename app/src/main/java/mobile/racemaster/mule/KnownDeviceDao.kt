@@ -22,4 +22,8 @@ interface KnownDeviceDao {
     // row is a harmless no-op, same convention as PulledRecordDao.deleteForSource.
     @Query("DELETE FROM known_devices WHERE deviceId = :deviceId")
     suspend fun delete(deviceId: String)
+
+    // Legacy: the `<author>~via~<holder>` pseudo-devices an earlier build listed; startup cleanup.
+    @Query("DELETE FROM known_devices WHERE deviceId LIKE '%~via~%'")
+    suspend fun deleteViaDevices()
 }

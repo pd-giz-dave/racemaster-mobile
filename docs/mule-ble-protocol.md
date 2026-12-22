@@ -173,6 +173,8 @@ Added after the relay pull above, each with its own KDoc in `MuleGattProfile.kt`
 
 A peer's `SyncRecord`s keep `refLineNumber` (the row an edit echo or undo refers to): the receiver stores it and folds each origin's rows with it (`peersync/PeerRowFold.kt`), so an edited or undone entry is not counted twice. A phone on an older build sends it too but ignores it on receipt, so it sees edits as separate rows.
 
+Peer sync is feedback only. One class, `peersync/PeerRecordExchange`, decides what is sent and what is done with it, for both ends of the link and every mode: each phone sends its own rows (plus rows already sent whose sync state changed since the partner last heard, so the partner shows the author's red/orange/green, plus rows it relays from a third phone) and the receiver merges them for display, read-only. It is not an upstream route: each phone syncs its own rows to a Mule, the web app or the server independently, and the web app de-duplicates and resolves ambiguities. One phone never acts on the other's entries; to change something the partner logged, the operator asks the author and the change reflects back. (An earlier build staged the partner's rows as a source of its own, `<author>~via~<holder>`; current builds delete any left over at startup.) The Count-only status cursors (`sinceCountStatus*`) are no longer sent or read, and older builds' values are ignored.
+
 The `PEER_*` set belongs to `peersync/` (see its README) and is deliberately separate from the relay
 characteristics so the web app's client, which speaks only the relay ones, is untouched by it.
 `MULE_MODE_MARKER_SERVICE_UUID` is an advertisement-only marker, never a registered service.
