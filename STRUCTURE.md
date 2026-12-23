@@ -118,6 +118,7 @@ Features may depend on each other where the data genuinely crosses (every mode r
 | `docs/tuning-constants.md` | Where every tuning value lives and which depend on each other. |
 | `docs/architecture-diagrams.md`, `docs/architecture/` | Dated diagram snapshots. They predate the by-feature layout; trust the code and READMEs over them. |
 | `docs/beacon-detection-plan.md` | Beacon detection design notes. |
+| `docs/xcover4-setup.md` | Locking an XCover 4 down to this app: what `scripts/lockdown-xcover4.sh` does and why it is safe, what adb cannot do, and the manual steps. |
 | `TODO.md` | Open work and implementation history. |
 
 ## Tests

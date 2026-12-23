@@ -811,6 +811,8 @@ So simplify peer-sync to this:
       then the real time set when 'Go' is selected, the go button should also be triggerable by
       vol up/down, et al, just like the time mode stopwatch function.
 - [x] there needs to be feedback that a staged start has been GO'd
+- [x] a reflected staged start that has been GO'd truncates the note, put the device name
+      part of the note on the line below under the "Start GO /"
 
 ## Tweaks/Bugs
 
@@ -1454,6 +1456,11 @@ This is a public link to that conversation: https://claude.ai/share/9ead4b0f-51f
 
 - [x] the mule count on the devices list in the web-app includes phones it once could see but
       now have been forgotten (forgetting a device now clears its pulled history)
+- [x] mule mode needs to differentiate between device pull complete and device push to sink
+      complete - red=not up to date, orange=pull complete, green=push complete, the objective
+      is to tell the user when they are near another phone that they have grabbed everything
+      and to tell them when they are online or near the web-app wifi that all data has gone
+      upstream, so the user knows when to move to and from a CP to ferry data
 
 ## Network issue question
 
@@ -1489,18 +1496,9 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Mule mode
 
-- [ ] mule mode needs to differentiate between device pull complete and device push to sink
-      complete - red=not up to date, orange=pull complete, green=push complete, the objective
-      is to tell the user when they are near another phone that they have grabbed everything
-      and to tell them when they are online or near the web-app wifi that all data has gone
-      upstream, so the user knows when to move to and from a CP to ferry data
-
 ## Count mode
 
 ## Bibs mode at the start line
-
-- [ ] a reflected staged start that has been GO'd truncates the note, put the device name
-      part of the note on the line below under the "Start GO /"
 
 ## Bibs mode at a CP
 
@@ -1565,16 +1563,21 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 
 ## Samsung XCover 4 setup
 
+_Implemented, not yet field-tested: `scripts/lockdown-xcover4.sh`, described in `docs/xcover4-setup.md`. Applied to all three test phones._
+
 Need a script/checklist of everything that can be turned off to 'lock-down' the phone to be as
 specific as possible to just running this app. In particular to minimise network and BLE traffic
 and minimise battery drain from 'irrelevant' services. Turn off NFC and beaming.
 
-The cleanest, most reliable way to block everything except your bespoke timing app is to combine 
+The cleanest, most reliable way to block everything except this mobile app is to combine 
 Android's built-in Data Saver (restrict-background) with per-app background data blocks and 
 disabling bloat/update packages.
 
 I also want to disable/uninstall all non-essential services.
 Also, clear all icons from the home screen except this app.
+
+Can developer mode be set via adb, if so do it.
+Also, can side-loading APK files be set via adb, if so do it
 
 ## Do a range calibration test
 

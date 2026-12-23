@@ -8,3 +8,6 @@
 .cxx
 .claude/settings.local.json
 local.properties
+
+# Per-phone lock-down snapshots written by scripts/lockdown-xcover4.sh (contain adb serials)
+/lockdown-state/
