@@ -18,8 +18,9 @@
 #
 # Options:
 #   --list    one line per connected phone: serial, adb state, model, the phone's own name
-#             (RM##), whether this app is installed and its own device name (e.g. wily-wren,
-#             read from the debug build's settings), and whether the lock-down is applied. A
+#             (RM##), the version of each app installed (release, debug) and the app's own
+#             device name (e.g. wily-wren, read from the debug build's settings; a release
+#             build cannot be read this way), and whether the lock-down is applied. A
 #             phone whose name is not yet RM## and whose lock-down is not "yes" is the new
 #             one. Changes nothing.
 #   --target  the adb serial of the ONE phone to act on (required; there is deliberately no
@@ -31,17 +32,32 @@
 #             and is not touched.
 #   --rename  allow renaming a phone that is already called RM<some other number> (refused
 #             otherwise: it is usually a wrong --number)
-#   --apk [P] the APK to install; P is optional. Without it the default is used:
-#             app/build/outputs/apk/debug/app-debug.apk, i.e. what `./gradlew assembleDebug`
-#             last built. (--apply installs the app with or without this option.)
+#   --apk-debug [P]    the debug APK to install; P is optional. Default when omitted:
+#                      app/build/outputs/apk/debug/app-debug.apk (`./gradlew assembleDebug`)
+#   --apk-release [P]  the same for the release APK; default app/build/outputs/apk/release/
+#                      app-release.apk (`./gradlew assembleRelease`; only a signed one can
+#                      be installed: needs keystore.properties, docs/release-signing.md)
+#                      (--apply installs both apps with or without these two options.)
 #   --force   run on a model / Android version other than SM-G390F / API 28 (the lists below
 #             were made for that one)
 #
-# The app: --apply also installs this app first (`adb install -r -g`: keeps its data, grants
-# the permissions it declares) when it is missing from the phone or older than the APK. It
-# never downgrades, never uninstalls, and never builds (run ./gradlew assembleDebug first).
-# The APK's version is read from the output-metadata.json Gradle writes beside it. --undo
-# does not uninstall the app.
+# The apps: the release build (mobile.racemaster) and the debug build
+# (mobile.racemaster.debug, orange icon) are two different apps that sit side by side,
+# because a debug-signed APK can never update a release-signed one: each updates itself
+# only to its own kind (see the app's Options > Software update). Launch only ONE of them
+# on a phone at a time (both would use Bluetooth, the local server port and the battery).
+# --apply installs each first (`adb install -r -g`: keeps its data, grants the permissions
+# it declares) when it is missing from the phone or older than its APK. It never
+# downgrades, never uninstalls, and never builds (run ./gradlew assembleDebug
+# assembleRelease first). A missing or unsigned release APK is only noted. Each APK's
+# version is read from the output-metadata.json Gradle writes beside it. --undo does not
+# uninstall either app.
+#
+# One-off, for a phone that still has the OLD debug-signed app under the release name
+# (mobile.racemaster, from before the two were split): Android refuses to install the
+# release build over it, and this script says so rather than uninstalling anything.
+# Uninstall that one by hand (`adb -s SERIAL uninstall mobile.racemaster`), which loses
+# the app's data on that phone (login, device name), then run --apply again.
 #
 # Assumes nothing about the phone: every step READS the current value first and acts only on
 # the difference, a package that is not on this firmware is skipped, and nothing depends on
@@ -57,12 +73,13 @@
 # AFTER --apply, by hand on each phone (adb cannot do these; see docs/xcover4-setup.md):
 #   1. Check it took: run again with --check, then reboot the phone and run --check once
 #      more.
-#   2. Put this app back on the home screen: --apply resets the home screen when it disables
+#   2. Put the app back on the home screen: --apply resets the home screen when it disables
 #      apps, which leaves it empty. Swipe up for the app tray, long-press the app's icon,
 #      tap "Add to Home".
 #   3. Settings > Accounts: remove the Google and Samsung accounts (stops sync traffic).
 #   4. Settings > Software update: switch off automatic download.
 #   5. Set the screen timeout and brightness to taste.
+#      (Both apps' icons are in the tray: add the one you will run, normally release.)
 #   6. Switch Bluetooth on (Settings > Connections > Bluetooth): adb cannot, and --apply
 #      leaves it as it found it, so a phone that came with it off still has it off. Leave
 #      Wi-Fi and Location on too: the app needs them.
@@ -92,11 +109,16 @@
 # e.g. the android-udev package). "offline": unplug, re-plug, toggle USB debugging.
 set -uo pipefail
 
-APP_PKG="${RACEMASTER_APP_PKG:-mobile.racemaster}"
+# Two apps: release is the real application id, debug has ".debug" added (app/build.gradle.kts). Every per-app step below loops over both.
+APP_PKG_RELEASE="${RACEMASTER_APP_PKG:-mobile.racemaster}"
+APP_PKG_DEBUG="$APP_PKG_RELEASE.debug"
+APP_PKGS=("$APP_PKG_DEBUG" "$APP_PKG_RELEASE")
 ADB_TIMEOUT="${ADB_TIMEOUT:-30}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE_DIR="$REPO_DIR/lockdown-state"
-APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
+APK_DEBUG="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
+APK_RELEASE="$REPO_DIR/app/build/outputs/apk/release/app-release.apk"
+apk_of() { if [ "$1" = "$APP_PKG_DEBUG" ]; then echo "$APK_DEBUG"; else echo "$APK_RELEASE"; fi; }
 EXPECT_MODEL="SM-G390F"
 EXPECT_SDK="28"
 
@@ -115,8 +137,12 @@ while [ $# -gt 0 ]; do
     --list) MODE=list; shift ;;
     --force) FORCE=1; shift ;;
     --rename) RENAME=1; shift ;;
-    --apk)   # the path is optional: a bare --apk (last, or followed by another option) means the default APK
-      if [ $# -ge 2 ] && [[ "$2" != -* ]]; then APK="$2"; shift 2; else shift; fi ;;
+    --apk-debug|--apk-release)   # the path is optional: a bare one (last, or followed by another option) means the default APK
+      OPT="$1"
+      if [ $# -ge 2 ] && [[ "$2" != -* ]]; then
+        if [ "$OPT" = --apk-debug ]; then APK_DEBUG="$2"; else APK_RELEASE="$2"; fi
+        shift 2
+      else shift; fi ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; echo >&2; usage >&2; exit 2 ;;
   esac
@@ -159,28 +185,31 @@ except Exception:
 sys.exit(3)
 '
 list_phones() {
-  local ser st model name appv appname ds vend lock out
+  local ser st model name appname ds vend lock out pkg v ver_rel ver_dbg
   P() { timeout 15 adb -s "$ser" shell "$@" </dev/null 2>&1 | tr -d '\r'; }   # (ser is the loop variable below)
-  printf '%-18s %-13s %-9s %-16s %-14s %-14s %s\n' SERIAL "ADB STATE" MODEL "PHONE NAME" APP "APP NAME" "LOCK-DOWN"
+  printf '%-18s %-13s %-9s %-16s %-10s %-10s %-14s %s\n' SERIAL "ADB STATE" MODEL "PHONE NAME" RELEASE DEBUG "APP NAME" "LOCK-DOWN"
   while IFS=$'\t' read -r ser st; do
     [ -n "$ser" ] || continue
     if [ "$st" != device ]; then
       printf '%-18s %-13s %s\n' "$ser" "$st" "(not usable: see --help, FIRST TIME)"; continue
     fi
     model="$(P getprop ro.product.model)"; name="$(P settings get global device_name)"
-    appv="$(P dumpsys package "$APP_PKG" | sed -n 's/.*versionName=\([^ ]*\).*/\1/p' | head -1)"
-    appname="-"
-    if [ -n "$appv" ]; then
-      out="$(timeout 15 adb -s "$ser" exec-out run-as "$APP_PKG" cat files/datastore/app_settings.preferences_pb 2>/dev/null </dev/null \
+    # Each app's installed version ("-" if absent). The app's own device name is read from whichever one is debuggable (run-as): the debug build.
+    ver_rel="-"; ver_dbg="-"; appname="-"
+    for pkg in "$APP_PKG_DEBUG" "$APP_PKG_RELEASE"; do
+      v="$(P dumpsys package "$pkg" | sed -n 's/.*versionName=\([^ ]*\).*/\1/p' | head -1)"
+      [ -n "$v" ] || continue
+      if [ "$pkg" = "$APP_PKG_DEBUG" ]; then ver_dbg="v$v"; else ver_rel="v$v"; fi
+      [ "$appname" = "-" ] || continue
+      out="$(timeout 15 adb -s "$ser" exec-out run-as "$pkg" cat files/datastore/app_settings.preferences_pb 2>/dev/null </dev/null \
              | python3 -I -c "$APP_NAME_PY" 2>/dev/null)"
-      case $? in 0) appname="$out" ;; 3) appname="(not set yet)" ;; *) appname="?" ;; esac
-      appv="v$appv"
-    else appv="not installed"; fi
+      case $? in 0) appname="$out" ;; 3) appname="(not set yet)" ;; esac
+    done
     ds="$(P cmd netpolicy get restrict-background | sed -n 's/^Restrict background status: *//p')"
     vend=0; P pm list packages -d | grep -Fxq package:com.android.vending && vend=1
     if [ "$ds" = enabled ] && [ "$vend" -eq 1 ]; then lock=yes
     elif [ "$ds" != enabled ] && [ "$vend" -eq 0 ]; then lock=no; else lock=partial; fi
-    printf '%-18s %-13s %-9s %-16s %-14s %-14s %s\n' "$ser" "$st" "$model" "$name" "$appv" "$appname" "$lock"
+    printf '%-18s %-13s %-9s %-16s %-10s %-10s %-14s %s\n' "$ser" "$st" "$model" "$name" "$ver_rel" "$ver_dbg" "$appname" "$lock"
   done < <(adb devices | awk 'NR>1 && NF>=2 {s=$1; $1=""; sub(/^ /,""); print s "\t" $0}')
 }
 if [ "$MODE" = list ]; then
@@ -208,7 +237,13 @@ if ! grep -Fxq -- "$TARGET" <<<"$ALL_SERIALS"; then
   MATCHES="$(grep -iF -- "$TARGET" <<<"$ALL_SERIALS")"
   case "$(grep -c . <<<"$MATCHES")" in
     1) TARGET="$MATCHES" ;;
-    0) ;;   # falls through to the "not connected" message below
+    0) # Nothing matched as typed. Typos between look-alike characters (letter i/l/I vs digit 1, letter o/O vs digit 0) are the
+       # usual cause, so retry with those folded together and, if that finds one phone, name it in the message below.
+       fold() { tr 'ILilOo' '111100' <<<"$1"; }
+       FOLDED="$(fold "$TARGET")"
+       while IFS= read -r s; do
+         case "$(fold "$s")" in *"$FOLDED"*) DID_YOU_MEAN="${DID_YOU_MEAN:+$DID_YOU_MEAN, }$s" ;; esac
+       done <<<"$ALL_SERIALS" ;;   # falls through to the "not connected" message below
     *) echo "error: '$TARGET' matches more than one connected phone; give more of the serial:" >&2
        while IFS= read -r m; do echo "  $m" >&2; done <<<"$MATCHES"; exit 2 ;;
   esac
@@ -220,6 +255,7 @@ case "$ADB_STATE" in
   no) die "$TARGET shows 'no permissions' in adb devices: the Android udev rules are missing on this PC (e.g. install the android-udev package), then re-plug (see --help, FIRST TIME)" ;;
   offline) die "$TARGET is 'offline': unplug and re-plug it (or toggle USB debugging), then retry" ;;
   "") echo "error: no connected phone has '$TARGET' in its serial. adb sees:" >&2; connected | sed 's/^/  /' >&2
+      [ -z "${DID_YOU_MEAN:-}" ] || echo "did you mean: $DID_YOU_MEAN ? ('$TARGET' only matches it if i/l are read as 1 and o as 0)" >&2
       echo "(a phone straight from a factory reset will not appear until USB debugging is switched on by hand: see --help, FIRST TIME)" >&2; exit 2 ;;
   *) die "$TARGET is in adb state '$ADB_STATE', not usable" ;;
 esac
@@ -256,6 +292,8 @@ DISABLE=(
   # Microsoft, Facebook, Skype, Hiya (preloaded third-party)
   com.microsoft.office.excel com.microsoft.office.powerpoint com.microsoft.office.word com.microsoft.skydrive
   com.facebook.katana com.facebook.appmanager com.facebook.services com.facebook.system com.skype.raider com.hiya.star
+  # Carrier/regional preloads seen on EE-branded phones (RM04): Instagram and Messenger stubs, the My EE app
+  com.instagram.android com.facebook.orca uk.co.ee.myee
   # Samsung consumer apps
   com.samsung.android.app.notes com.samsung.android.app.reminder com.samsung.android.calendar com.sec.android.app.shealth
   com.sec.android.app.voicenote com.sec.android.gallery3d com.sec.android.app.camera com.samsung.android.app.camera.sticker.stamp.preload
@@ -276,6 +314,9 @@ DISABLE=(
   com.samsung.android.allshare.service.fileshare com.samsung.android.allshare.service.mediashare com.samsung.android.app.simplesharing
   com.samsung.android.beaconmanager com.samsung.android.ipsgeofence com.samsung.android.fmm com.sec.spp.push com.osp.app.signin
   com.samsung.android.rubin.app com.samsung.android.da.daagent com.sec.android.diagmonagent
+  # Device care (Samsung's battery / storage / memory manager, no launcher icon): tried on RM04, it stays disabled and Settings'
+  # Battery, Battery saver, Apps and Storage pages still open without a crash. Its own "Device care" entry in Settings stops working.
+  com.samsung.android.lool
   # Updaters (a race phone must not change under you)
   com.wssyncmldm com.sec.android.soagent com.google.android.configupdater com.google.android.gms.policy_sidecar_aps
   com.samsung.android.timezone.updater com.samsung.android.timezone.autoupdate_O
@@ -284,9 +325,10 @@ DISABLE=(
 )
 
 # (com.google.android.webview below: Android insists on one WebView provider and re-enables this one by itself once Chrome is disabled.)
-# Never disabled, and never background-restricted. Also guards the DISABLE list above: a listed package that matches here aborts the run.
+# Never disabled, and never background-restricted (this includes everything GPS and network location need: com.android.location.fused,
+# com.samsung.android.location, com.sec.location.nsflp2 and Google Play services). Also guards the DISABLE list above: a listed package that matches here aborts the run.
 PROTECT_EXACT=(
-  "$APP_PKG" android com.android.phone com.android.server.telecom com.samsung.android.incallui com.samsung.android.app.telephonyui
+  "$APP_PKG_RELEASE" "$APP_PKG_DEBUG" android com.android.phone com.android.server.telecom com.samsung.android.incallui com.samsung.android.app.telephonyui
   com.android.mms.service com.android.carrierconfig com.android.carrierdefaultapp com.android.bluetooth com.android.location.fused
   com.samsung.android.location com.sec.location.nsflp2 com.google.android.gms com.google.android.gsf com.google.android.ext.services
   com.google.android.ext.shared com.android.settings com.android.settings.intelligence com.sec.android.app.launcher
@@ -297,7 +339,7 @@ PROTECT_EXACT=(
   com.sec.android.provider.badge com.sec.ims com.sec.imsservice com.sec.epdg com.sec.unifiedwfc com.sec.phone com.sec.modem.settings
   com.sec.android.RilServiceModeApp com.sec.app.RilErrorNotifier com.samsung.android.mdm com.samsung.android.kgclient
   com.samsung.klmsagent com.skms.android.agent com.sec.android.providers.security com.samsung.android.securitylogagent
-  com.sec.android.sdhms com.samsung.android.lool com.wsomacp com.gd.mobicore.pa
+  com.sec.android.sdhms com.wsomacp com.gd.mobicore.pa
 )
 PROTECT_PREFIX=(
   com.android.providers. com.android.systemui com.samsung.android.knox. com.sec.enterprise. com.knox. com.sec.factory android.auto_generated_rro com.android.internal. com.android.cts.
@@ -305,10 +347,12 @@ PROTECT_PREFIX=(
 # Switched on for installing an APK from the phone itself. adb install needs none of this; it is here so a phone re-enabling a file
 # manager or browser can still side-load.
 SIDELOAD_INSTALLERS=( com.sec.android.app.myfiles com.android.chrome com.sec.android.app.sbrowser )
-# The one other launcher icon that is allowed to remain.
-ALLOWED_ICONS=( "$APP_PKG" com.android.settings )
+# The launcher icons that are allowed to remain: both apps, and Settings.
+ALLOWED_ICONS=( "$APP_PKG_RELEASE" "$APP_PKG_DEBUG" com.android.settings )
 
 in_disable_list() { local x; for x in "${DISABLE[@]}"; do [ "$1" = "$x" ] && return 0; done; return 1; }
+# (com.samsung.android.knox.containeragent, "Workspace" in Settings > Apps, is under the Knox prefix below on purpose: Android switches it
+# back on within a fraction of a second whenever it is disabled, so it cannot be removed. It has no launcher icon.)
 is_protected() {
   local p="$1" x
   for x in "${PROTECT_EXACT[@]}"; do [ "$p" = "$x" ] && return 0; done
@@ -322,18 +366,21 @@ done
 # ---- bookkeeping --------------------------------------------------------------------------------------------------------------
 CHANGED=0 ALREADY=0 ABSENT=0 FAILED=0 WOULD=0 DISABLED_NOW=0
 say() { printf '  %-8s %s\n' "$1" "$2"; }
+# Every failure goes through here: counted, shown where it happened, and listed again in the summary so none is lost in a long run.
+FAILS=()
+fail() { FAILED=$((FAILED+1)); FAILS+=("$1"); say FAIL "$1"; }
 snap() { [ "$MODE" = apply ] && { mkdir -p "$STATE_DIR"; printf '%s\n' "$*" >>"$SNAPSHOT"; }; }
 ok_already() { ALREADY=$((ALREADY+1)); [ "$MODE" = check ] && say PASS "$1" || say already "$1"; }
 absent() { ABSENT=$((ABSENT+1)); say absent "$1"; }
 need_change() {   # $1 = description; returns 0 if the caller should now act (apply mode), else records the dry-run / check outcome
   case "$MODE" in
     apply) return 0 ;;
-    check) FAILED=$((FAILED+1)); say FAIL "$1"; return 1 ;;
+    check) fail "$1"; return 1 ;;
     *) WOULD=$((WOULD+1)); say would "$1"; return 1 ;;
   esac
 }
 done_change() { CHANGED=$((CHANGED+1)); say changed "$1"; }
-fail_change() { FAILED=$((FAILED+1)); say FAIL "$1 -- $2"; }
+fail_change() { fail "$1 -- $2"; }
 
 if [ "$MODE" = apply ]; then
   mkdir -p "$STATE_DIR"
@@ -366,8 +413,9 @@ ensure_disabled() {
   need_change "disable $p" || return
   snap "pkg $p"
   local out; out="$(SH pm disable-user --user 0 "$p")"
-  if grep -q "disabled-user" <<<"$out"; then DISABLED_NOW=$((DISABLED_NOW+1)); done_change "disabled $p"; else fail_change "disable $p" "$out"; fi
+  if grep -q "disabled-user" <<<"$out"; then DISABLED_NOW=$((DISABLED_NOW+1)); JUST_DISABLED+=("$p"); done_change "disabled $p"; else fail_change "disable $p" "$out"; fi
 }
+JUST_DISABLED=()
 
 appop_mode() {   # pkg op -> current explicit mode, or "default"
   local line; line="$(SH cmd appops get "$1" "$2" | head -1)"
@@ -399,6 +447,7 @@ if [ "$MODE" = undo ]; then
       datasaver) SH cmd netpolicy set restrict-background "$2" >/dev/null; say restored "Data Saver -> $2" ;;
       bgwhitelist) SH cmd netpolicy remove restrict-background-whitelist "$2" >/dev/null; say restored "uid $2 removed from Data Saver whitelist" ;;
       idle) SH dumpsys deviceidle whitelist "-$2" >/dev/null; say restored "$2 removed from the Doze whitelist" ;;
+      locprov) SH settings put secure location_providers_allowed "-$2" >/dev/null; say restored "location provider $2 removed again" ;;
       nfc) [ "$2" = on ] && SH svc nfc enable >/dev/null; say restored "NFC -> $2" ;;
     esac
   done < <(grep -v '^#' "$SNAPSHOT" | tac)
@@ -412,32 +461,43 @@ fi
 if [ "$MODE" = apply ] && ! SH dumpsys power | grep -q "mWakefulness=Awake"; then SH input keyevent KEYCODE_WAKEUP >/dev/null; fi
 refresh_packages
 
-echo "== app"
-# Version of the APK on disk (Gradle's output-metadata.json beside it) and of the copy on the phone; empty if unknown.
-apk_version() { sed -n 's/.*"versionCode": *\([0-9]*\).*/\1/p' "$(dirname "$APK")/output-metadata.json" 2>/dev/null | head -1; }
-installed_version() { SH dumpsys package "$APP_PKG" | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
-install_apk() {   # $1 = description
-  need_change "$1" || return
-  local out; out="$(timeout 300 adb -s "$TARGET" install -r -g "$APK" </dev/null 2>&1 | tr -d '\r' | tail -3)"
+echo "== apps"
+# Version of an APK on disk (Gradle's output-metadata.json beside it) and of the copy on the phone; empty if unknown.
+apk_version() { sed -n 's/.*"versionCode": *\([0-9]*\).*/\1/p' "$(dirname "$1")/output-metadata.json" 2>/dev/null | head -1; }
+installed_version() { SH dumpsys package "$1" | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
+install_apk() {   # $1 = package, $2 = its APK, $3 = description
+  need_change "$3" || return
+  local out; out="$(timeout 300 adb -s "$TARGET" install -r -g "$2" </dev/null 2>&1 | tr -d '\r' | tail -3)"
   refresh_packages
-  if grep -q Success <<<"$out" && has_pkg "$APP_PKG"; then done_change "$1 (now version $(installed_version))"; else fail_change "$1" "$out"; fi
+  if grep -q Success <<<"$out" && has_pkg "$1"; then done_change "$3 (now version $(installed_version "$1"))"
+  elif grep -q INSTALL_FAILED_UPDATE_INCOMPATIBLE <<<"$out"; then
+    fail_change "$3" "signed with a different key from the copy on the phone, so Android refuses to replace it. If this is the old debug-signed app under the release name, uninstall it once by hand (loses its data on this phone): adb -s $TARGET uninstall $1"
+  else fail_change "$3" "$out"; fi
 }
-if [ ! -f "$APK" ]; then
-  if has_pkg "$APP_PKG"; then say note "no APK at $APK, so the installed app (version $(installed_version)) is left as it is"
-  else FAILED=$((FAILED+1)); say FAIL "$APP_PKG is not installed and there is no APK at $APK (run ./gradlew assembleDebug, or pass --apk)"; fi
-else
-  APKV="$(apk_version)"
-  if ! has_pkg "$APP_PKG"; then install_apk "install $APP_PKG (APK version ${APKV:-unknown}) from $APK"
-  else
-    HAVEV="$(installed_version)"
-    if [ -z "$APKV" ]; then ok_already "$APP_PKG installed (version $HAVEV; the APK's version is unreadable, so not reinstalled)"
-    elif [ "$HAVEV" = "$APKV" ]; then ok_already "$APP_PKG installed, version $HAVEV = the APK"
-    elif [ "${HAVEV:-0}" -gt "$APKV" ]; then say note "$APP_PKG on the phone (version $HAVEV) is newer than the APK ($APKV); not downgrading"; ok_already "$APP_PKG installed"
-    else install_apk "update $APP_PKG from version $HAVEV to $APKV"; fi
+install_app() {   # $1 = package
+  local pkg="$1" apk apkv havev; apk="$(apk_of "$1")"
+  if [ ! -f "$apk" ]; then
+    if has_pkg "$pkg"; then say note "no APK at $apk, so the installed $pkg (version $(installed_version "$pkg")) is left as it is"
+    elif [ "$pkg" = "$APP_PKG_RELEASE" ]; then
+      if [ -f "$(dirname "$apk")/app-release-unsigned.apk" ]; then say note "$pkg is not installed and only an UNSIGNED release APK exists (it cannot be installed): add keystore.properties, see docs/release-signing.md"
+      else say note "$pkg is not installed and there is no APK at $apk (./gradlew assembleRelease, needs keystore.properties)"; fi
+    else fail "$pkg is not installed and there is no APK at $apk (run ./gradlew assembleDebug, or pass --apk-debug)"; fi
+    return
   fi
-fi
-APP_INSTALLED=0; has_pkg "$APP_PKG" && APP_INSTALLED=1
-[ "$APP_INSTALLED" -eq 1 ] || echo "  warning: $APP_PKG is not installed on this phone; the steps that name it are skipped$([ "$MODE" = dry ] && echo " (in a dry run; --apply installs it first, then runs them)")"
+  apkv="$(apk_version "$apk")"
+  if ! has_pkg "$pkg"; then install_apk "$pkg" "$apk" "install $pkg (APK version ${apkv:-unknown}) from $apk"; return; fi
+  havev="$(installed_version "$pkg")"
+  if [ -z "$apkv" ]; then ok_already "$pkg installed (version $havev; the APK's version is unreadable, so not reinstalled)"
+  elif [ "$havev" = "$apkv" ]; then ok_already "$pkg installed, version $havev = the APK"
+  elif [ "${havev:-0}" -gt "$apkv" ]; then say note "$pkg on the phone (version $havev) is newer than the APK ($apkv); not downgrading"; ok_already "$pkg installed"
+  else install_apk "$pkg" "$apk" "update $pkg from version $havev to $apkv"; fi
+}
+for pkg in "${APP_PKGS[@]}"; do install_app "$pkg"; done
+APP_INSTALLED=()
+for pkg in "${APP_PKGS[@]}"; do
+  if has_pkg "$pkg"; then APP_INSTALLED+=("$pkg")
+  else echo "  warning: $pkg is not installed on this phone; the steps that name it are skipped$([ "$MODE" = dry ] && echo " (in a dry run; --apply installs it first, then runs them)")"; fi
+done
 
 echo "== name"
 ensure_setting global device_name "$NEWNAME" "Samsung device name"
@@ -450,7 +510,40 @@ ensure_setting global stay_on_while_plugged_in 3 "stay awake while on USB/AC"
 ensure_setting secure install_non_market_apps 1 "unknown sources (legacy switch)"
 ensure_setting global verifier_verify_adb_installs 0 "Play Protect: don't scan adb installs"
 ensure_setting global package_verifier_enable 0 "package verifier"
-for p in "${SIDELOAD_INSTALLERS[@]}"; do ensure_appop "$p" REQUEST_INSTALL_PACKAGES allow; done
+# The apps themselves too, so a downloaded update (Options > Software update) opens Android's installer without a trip to Settings.
+for p in "${SIDELOAD_INSTALLERS[@]}" "${APP_INSTALLED[@]}"; do ensure_appop "$p" REQUEST_INSTALL_PACKAGES allow; done
+
+echo "== clock"
+# A race phone must keep a time of day that is synced to a time server. Android does that itself (NetworkTimeUpdateService asks an NTP
+# server when the network comes up and once a day, and the carrier's NITZ time also sets it) as long as "Automatic date and time" is
+# on. Nothing this script disables is part of that, but a phone that came with it off keeps whatever its drifting clock says, so it is
+# switched on here. Android only steps the clock when it is MORE than 5 s out (TimeErrorThresholdMs in `dumpsys
+# network_time_update_service`), and adb cannot set the clock (no root), so a few seconds of error is normal and cannot be removed from
+# here. What this step can do honestly is measure: the phone's clock against this PC's, which is itself only trusted when timedatectl
+# says it is NTP-synced, and Android's own NTP cache age.
+ensure_setting global auto_time 1 "automatic date and time (network time)"
+ensure_setting global auto_time_zone 1 "automatic time zone"
+CLOCK_MAX_SKEW_S=5       # Android's own tolerance: more than this means the phone is not syncing at all
+NTP_MAX_AGE_H=48         # Android polls once a day; two days without an NTP fix means it cannot reach a time server
+if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then
+  T0="$(date +%s.%N)"; PHONE_T="$(SH date +%s.%N)"; T1="$(date +%s.%N)"
+  # skew = phone - PC at the midpoint of the adb round trip; the round trip is the measurement's own uncertainty
+  SKEW="$(awk -v a="$T0" -v b="$T1" -v p="$PHONE_T" 'BEGIN { if (p+0 == 0) { print "?"; exit } printf "%.1f %.1f", p-(a+b)/2, (b-a)/2 }')"
+  if [ "$SKEW" = "?" ]; then say NOTE "could not read the phone's clock"
+  else
+    read -r SK RT <<<"$SKEW"
+    if awk -v k="$SK" -v m="$CLOCK_MAX_SKEW_S" 'BEGIN { exit !((k<0?-k:k) <= m) }'; then ok_already "clock within ${CLOCK_MAX_SKEW_S}s of this PC (phone minus PC = ${SK}s, +/-${RT}s)"
+    elif [ "$MODE" = dry ]; then say NOTE "clock is ${SK}s out from this PC (more than ${CLOCK_MAX_SKEW_S}s; --apply cannot set it, see the comment in the script)"
+    else fail "clock is ${SK}s out from this PC (more than ${CLOCK_MAX_SKEW_S}s: it is not syncing; Settings > General management > Date and time, check the network)"; fi
+  fi
+else
+  say NOTE "this PC's clock is not NTP-synced (timedatectl), so the phone's clock was not compared with it"
+fi
+NTP_AGE_MS="$(SH dumpsys network_time_update_service | sed -n 's/^NTP cache age: *\([0-9]*\).*/\1/p' | head -1)"
+if [ -z "$NTP_AGE_MS" ]; then say NOTE "no NTP fix reported since boot (the phone may be offline, or this firmware does not report it)"
+elif [ "$NTP_AGE_MS" -le $((NTP_MAX_AGE_H*3600000)) ]; then ok_already "last NTP time fix $((NTP_AGE_MS/3600000)) h ago"
+elif [ "$MODE" = check ]; then fail "last NTP time fix was $((NTP_AGE_MS/3600000)) h ago (more than ${NTP_MAX_AGE_H} h): no route to a time server?"
+else say NOTE "last NTP time fix was $((NTP_AGE_MS/3600000)) h ago: check the phone can reach the internet"; fi
 
 echo "== radios and scanning"
 NFC_STATE="$(SH dumpsys nfc | sed -n 's/^State: *//p' | head -1)"
@@ -460,6 +553,22 @@ elif need_change "turn NFC off (state '$NFC_STATE')"; then
   [ "$(SH dumpsys nfc | sed -n 's/^State: *//p' | head -1)" = off ] && done_change "NFC off" || fail_change "NFC off" "still on"
 fi
 ensure_setting global wifi_scan_always_enabled 0 "Wi-Fi scanning while Wi-Fi is off"
+# Location must stay usable: BLE scanning on this Android version needs it, and the app is to read a GPS position from time to time. The
+# GPS provider and the network provider must both be allowed (Settings > Location "High accuracy"; "Battery saving" would be network
+# only, which is no GPS fix at all). Unlike Bluetooth, adb can switch a provider on (`settings put secure location_providers_allowed +gps`,
+# tried on a phone, and put back), so this one is fixed rather than just reported. The location packages themselves are on the keep-list.
+LOC="$(get_setting secure location_providers_allowed)"
+for prov in gps network; do
+  case ",$LOC," in
+    *",$prov,"*) ok_already "location provider $prov allowed" ;;
+    *) if need_change "allow location provider $prov (allowed now: '${LOC:-none}')"; then
+         snap "locprov $prov"   # (undo is "-$prov": a plain `settings put` of the old list is ignored for this key)
+         SH settings put secure location_providers_allowed "+$prov" >/dev/null
+         LOC="$(get_setting secure location_providers_allowed)"
+         case ",$LOC," in *",$prov,"*) done_change "location provider $prov allowed" ;; *) fail_change "location provider $prov" "did not stick (allowed: '${LOC:-none}')" ;; esac
+       fi ;;
+  esac
+done
 # Bluetooth, and Android's "Bluetooth scanning while Bluetooth is off" switch, are deliberately NOT changed. Changing that switch makes
 # Android shut Bluetooth down, and adb cannot bring it back: on Android 9 the shell user has no BLUETOOTH_ADMIN permission, so
 # `svc bluetooth enable` quietly does nothing. A phone whose Bluetooth was only on because a Samsung service had asked for it at boot
@@ -468,11 +577,22 @@ ensure_setting global wifi_scan_always_enabled 0 "Wi-Fi scanning while Wi-Fi is 
 bt_state() { SH dumpsys bluetooth_manager | sed -n 's/^  state: *\([A-Z_]*\).*/\1/p' | tr '\n' ' ' | awk '{print $1}'; }
 BT="$(bt_state)"
 if [ "$BT" = ON ]; then ok_already "Bluetooth on"
-elif [ "$MODE" = check ]; then FAILED=$((FAILED+1)); say FAIL "Bluetooth is $BT: switch it on in Settings > Connections (adb cannot)"
+elif [ "$MODE" = check ]; then fail "Bluetooth is $BT: switch it on in Settings > Connections (adb cannot)"
 else say NOTE "Bluetooth is $BT: switch it on in Settings > Connections (adb cannot; the app needs it)"; fi
 
 echo "== disable packages"
 for p in "${DISABLE[@]}"; do ensure_disabled "$p"; done
+# Android accepts the command for some packages and then switches them straight back on (Knox's "Workspace", WebView): look again a
+# few seconds later so "changed" is only ever reported for a package that stayed disabled.
+if [ "$MODE" = apply ] && [ "${#JUST_DISABLED[@]}" -gt 0 ]; then
+  sleep 3; refresh_packages
+  for p in "${JUST_DISABLED[@]}"; do
+    if is_enabled "$p"; then
+      CHANGED=$((CHANGED-1)); DISABLED_NOW=$((DISABLED_NOW-1))
+      fail_change "disable $p" "Android switched it back on within seconds, so it cannot be kept disabled: take it off the DISABLE list"
+    fi
+  done
+fi
 [ "$MODE" = apply ] && refresh_packages
 
 echo "== background restrictions"
@@ -483,7 +603,7 @@ elif need_change "turn Data Saver on (was '$DS')"; then
   SH cmd netpolicy set restrict-background true >/dev/null
   [ "$(SH cmd netpolicy get restrict-background | sed -n 's/^Restrict background status: *//p')" = enabled ] && done_change "Data Saver on" || fail_change "Data Saver" "did not turn on"
 fi
-if [ "$APP_INSTALLED" -eq 1 ]; then
+for APP_PKG in "${APP_INSTALLED[@]}"; do
   UID_APP="$(SH cmd package list packages -U "$APP_PKG" | sed -n "s/^package:$APP_PKG uid:\([0-9]*\).*/\1/p" | head -1)"
   if [ -z "$UID_APP" ]; then fail_change "find the uid of $APP_PKG" "not reported by pm"
   elif SH cmd netpolicy list restrict-background-whitelist | grep -qw "$UID_APP"; then ok_already "$APP_PKG (uid $UID_APP) exempt from Data Saver"
@@ -496,7 +616,7 @@ if [ "$APP_INSTALLED" -eq 1 ]; then
     snap "idle $APP_PKG"; SH dumpsys deviceidle whitelist "+$APP_PKG" >/dev/null
     SH dumpsys deviceidle whitelist | grep -q ",$APP_PKG," && done_change "$APP_PKG on the Doze whitelist" || fail_change "Doze whitelist" "did not stick"
   fi
-fi
+done
 
 # Everything still enabled that is an ordinary app (uid >= 10000) and not protected may not run in the background. System-uid
 # components and the protected list are left alone. Reported in the dry run so the list can be reviewed before --apply.
@@ -533,13 +653,17 @@ for p in $ICONS; do
   in_disable_list "$p" && keep=1   # (dry run: about to be disabled, so its icon is about to go)
   [ "$keep" -eq 0 ] && [ "$p" != com.sec.android.app.launcher ] && STRAGGLERS="$STRAGGLERS $p"
 done
-if [ -z "$STRAGGLERS" ]; then ok_already "no launcher icons other than $APP_PKG and Settings"
-elif [ "$MODE" = check ]; then FAILED=$((FAILED+1)); say FAIL "launcher icons still present:$STRAGGLERS"
-else FAILED=$((FAILED+1)); say FAIL "launcher icons that will still be on the home screen:$STRAGGLERS"; fi
+if [ -z "$STRAGGLERS" ]; then ok_already "no launcher icons other than the app(s) and Settings"
+elif [ "$MODE" = check ]; then fail "launcher icons still present:$STRAGGLERS"
+else fail "launcher icons that will still be on the home screen:$STRAGGLERS"; fi
 
 # ---- summary ------------------------------------------------------------------------------------------------------------------
 echo
 echo "summary for $NEWNAME: changed $CHANGED, already $ALREADY, absent $ABSENT, would $WOULD, failed $FAILED"
+if [ "$FAILED" -gt 0 ]; then
+  echo "failed ($FAILED):"
+  n=0; for f in "${FAILS[@]}"; do n=$((n+1)); printf '  %2d. %s\n' "$n" "$f"; done
+fi
 [ "$MODE" = apply ] && [ "$CHANGED" -gt 0 ] && echo "snapshot: $SNAPSHOT (use --undo to reverse)"
 [ "$MODE" = apply ] && echo "now: re-run with --check, then reboot and --check again; then do the manual steps listed under AFTER --apply in --help (the home screen needs this app added back)."
 [ "$FAILED" -eq 0 ]
