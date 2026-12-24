@@ -2,6 +2,7 @@ package mobile.racemaster.bibsmode
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.entrylog.CLOCK_SPLIT_NUMBER
 import mobile.racemaster.entrylog.EntryLogModeEngine
@@ -62,7 +63,7 @@ class BibsModeRepository(
     // MODE_START boundary marker (see that action's own doc) is written earlier, up front, by
     // RaceRepository.recordModeStart (Setup Race / Relocate) — this only writes the real Clock
     // marker itself.
-    suspend fun startBibsMode(raceId: Long, startedAtMillis: Long = System.currentTimeMillis()) {
+    suspend fun startBibsMode(raceId: Long, startedAtMillis: Long = AppClock.nowMillis()) {
         engine.ensureOpenSegment(raceId)
         db.withTransaction {
             val race = raceDao.getById(raceId) ?: return@withTransaction
@@ -83,16 +84,16 @@ class BibsModeRepository(
         }
     }
 
-    suspend fun recordEntry(raceId: Long, action: HistoryAction, bibNumber: Int?, note: String?, timestampMillis: Long = System.currentTimeMillis()) =
+    suspend fun recordEntry(raceId: Long, action: HistoryAction, bibNumber: Int?, note: String?, timestampMillis: Long = AppClock.nowMillis()) =
         engine.recordEntry(raceId, action, bibNumber, note, timestampMillis)
 
     suspend fun updateEntry(id: Long, bibNumber: Int?, action: HistoryAction, note: String?) = engine.updateEntry(id, bibNumber, action, note)
 
     /** Sets entry [id]'s time to now (or [timestampMillis]) — see [EntryLogModeEngine.restampEntry]. */
-    suspend fun restampEntry(id: Long, timestampMillis: Long = System.currentTimeMillis()) = engine.restampEntry(id, timestampMillis)
+    suspend fun restampEntry(id: Long, timestampMillis: Long = AppClock.nowMillis()) = engine.restampEntry(id, timestampMillis)
 
     /** GO pressed for [target] — see [EntryLogModeEngine.recordGo]. */
-    suspend fun go(raceId: Long, target: GoTarget, restampId: Long, atMillis: Long = System.currentTimeMillis()) =
+    suspend fun go(raceId: Long, target: GoTarget, restampId: Long, atMillis: Long = AppClock.nowMillis()) =
         engine.recordGo(raceId, target, restampId, atMillis)
 
     fun observeGoTargets(raceId: Long): Flow<Set<GoTarget>> = engine.observeGoTargets(raceId)
@@ -101,5 +102,5 @@ class BibsModeRepository(
 
     suspend fun undoMostRecent(raceId: Long) = engine.undoMostRecent(raceId)
 
-    suspend fun resetBibsMode(raceId: Long, resetAtMillis: Long = System.currentTimeMillis()) = engine.reset(raceId, resetAtMillis)
+    suspend fun resetBibsMode(raceId: Long, resetAtMillis: Long = AppClock.nowMillis()) = engine.reset(raceId, resetAtMillis)
 }

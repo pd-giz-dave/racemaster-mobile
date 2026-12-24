@@ -3,6 +3,7 @@ package mobile.racemaster
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.di.AppContainer
 import mobile.racemaster.di.DefaultAppContainer
 import mobile.racemaster.localserver.LocalServerService
@@ -22,6 +23,8 @@ class RacemasterApplication : Application() {
         // deliberately minimal process has nothing to do with Room, DataStore, or any other
         // service's lifecycle.
         if (!isMainProcess()) return
+        // Before anything can stamp a record: restores the corrected clock saved by the previous run of this boot (see AppClock).
+        AppClock.init(this)
         container = DefaultAppContainer(this).also { it.warmUpInBackground() }
         // Both of these are real main-thread work (opening a GATT server and starting BLE
         // advertising; binding to the system TextToSpeech service) — cheap on a modern phone

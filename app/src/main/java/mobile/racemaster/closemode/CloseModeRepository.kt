@@ -2,6 +2,7 @@ package mobile.racemaster.closemode
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.countmode.CountModeRepository
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.entrylog.HistoryAction
@@ -51,7 +52,7 @@ class CloseModeRepository(
         beaconNumber: Int,
         bibNumber: Int?,
         batteryPercent: Int,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
     ) {
         db.withTransaction {
             val race = raceDao.getById(raceId) ?: return@withTransaction
@@ -85,7 +86,7 @@ class CloseModeRepository(
         raceId: Long,
         beaconNumber: Int,
         bibNumber: Int?,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
     ) {
         db.withTransaction {
             val latestIsClose = historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.CLOSE)

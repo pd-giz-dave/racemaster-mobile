@@ -3,6 +3,7 @@ package mobile.racemaster.entrylog
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.race.RaceDao
 import mobile.racemaster.race.RaceEntity
@@ -142,7 +143,7 @@ internal class EntryLogModeEngine(
         action: HistoryAction,
         bibNumber: Int?,
         note: String?,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
     ) {
         db.withTransaction {
             val race = raceDao.getById(raceId) ?: return@withTransaction
@@ -296,7 +297,7 @@ internal class EntryLogModeEngine(
                     splitNumber = root.splitNumber,
                     lineNumber = race.nextLineNumber,
                     note = null,
-                    timestampMillis = System.currentTimeMillis(),
+                    timestampMillis = AppClock.nowMillis(),
                     refLineNumber = rootLineNumber,
                 ),
             )
@@ -319,7 +320,7 @@ internal class EntryLogModeEngine(
     // Closes the current segment (see RaceRepository.closeCurrentSegment's own doc — one or more
     // RESET rows, walkable by pressing Reset again) and clears the display counter/started-at
     // back to their pre-start defaults.
-    suspend fun reset(raceId: Long, resetAtMillis: Long = System.currentTimeMillis()) {
+    suspend fun reset(raceId: Long, resetAtMillis: Long = AppClock.nowMillis()) {
         raceRepository.closeCurrentSegment(raceId, mode, resetAtMillis)
     }
 

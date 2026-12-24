@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.battery.BatteryStatusLine
+import mobile.racemaster.clocksync.ClockStatusLine
 import mobile.racemaster.battery.isIgnoringBatteryOptimizations
 import mobile.racemaster.battery.requestIgnoreBatteryOptimizations
 import mobile.racemaster.help.HelpTopics
@@ -150,6 +151,7 @@ fun SetupDeviceScreen(
             ConnectivityStatusText(uiState)
             DeviceFeedbackLines(uiState)
             BatteryStatusLine()
+            ClockStatusLine()
         }
     }
 }

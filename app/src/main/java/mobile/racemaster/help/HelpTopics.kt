@@ -120,6 +120,12 @@ object HelpTopics {
                 "(about 20 MB, so mind the data plan), and installing restarts the app, so " +
                 "never do it mid-race. The Mode Picker shows the same section only when an " +
                 "update is on offer.",
+            "The clock line at the bottom shows how well this phone's time of day agrees " +
+                "with the server's. Every time the phone records is corrected to the server's " +
+                "clock, so all phones agree to well under a second even when their own clocks " +
+                "differ by a few seconds. Red means it is not synced (no contact with the " +
+                "server since the app started, or too long ago): connect it to the server " +
+                "before the race starts.",
         ),
     )
 

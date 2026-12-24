@@ -25,6 +25,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import mobile.racemaster.bibsmode.BibsModeRepository
 import mobile.racemaster.ble.AdvertisementDto
 import mobile.racemaster.ble.BleTuning
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.closemode.CloseModeRepository
 import mobile.racemaster.countmode.CountModeRepository
 import mobile.racemaster.entrylog.HistoryMode
@@ -338,7 +339,7 @@ class MuleSyncEngine(
                     // the restart (unlike the mode-exit branch above) — every already-resolved
                     // device keeps its accumulated state; only the underlying OS/Kable scan
                     // session itself is replaced with a fresh one.
-                    if (scanJob?.isActive == true && System.currentTimeMillis() - scanStartedAtMillis >= BleTuning.SCAN_SESSION_REFRESH_INTERVAL.inWholeMilliseconds) {
+                    if (scanJob?.isActive == true && AppClock.nowMillis() - scanStartedAtMillis >= BleTuning.SCAN_SESSION_REFRESH_INTERVAL.inWholeMilliseconds) {
                         Log.d(TAG, "restarting scan after ${BleTuning.SCAN_SESSION_REFRESH_INTERVAL.inWholeSeconds}s to avoid one unbounded scan session for the whole Mule session")
                         stopScan()
                     }
@@ -366,7 +367,7 @@ class MuleSyncEngine(
         // which never happens (leaving a false "Bluetooth is off" stuck on screen) when
         // scanning is perfectly healthy but simply no peer device happens to be nearby.
         bluetoothWarningFlow.value = null
-        scanStartedAtMillis = System.currentTimeMillis()
+        scanStartedAtMillis = AppClock.nowMillis()
         scanJob = engineScope.launch {
             try {
                 muleRepository.scanForDevices().collect { advertisement ->
@@ -412,7 +413,7 @@ class MuleSyncEngine(
                         // DeviceInfo read, never the scan-response payload.
                         val advertisedBefore = muleRepository.decodeAdvertisedIdentity(tracked.requiredAdvertisement)?.lastLineNumber
                         if (tracked.deviceId != null && decoded != null && advertisedBefore != null && decoded.lastLineNumber != advertisedBefore) {
-                            advertChangedAtMillis[existingKey] = System.currentTimeMillis()
+                            advertChangedAtMillis[existingKey] = AppClock.nowMillis()
                             bleConnectionLog.log("scan", "advert changed: ${tracked.deviceName.ifBlank { tracked.deviceId }} line $advertisedBefore -> ${decoded.lastLineNumber}")
                         }
                         discoveredFlow.value = discoveredFlow.value +
@@ -643,7 +644,7 @@ class MuleSyncEngine(
                 val raceId = settingsRepository.activeRaceId.first() ?: continue
                 val race = raceRepository.getRace(raceId) ?: continue
                 val mode = race.mode?.let { runCatching { AppMode.valueOf(it) }.getOrNull() } ?: continue
-                pingIfQuiet(raceId, mode.toHistoryMode(race.location), intervalSeconds, System.currentTimeMillis())
+                pingIfQuiet(raceId, mode.toHistoryMode(race.location), intervalSeconds, AppClock.nowMillis())
             }
         }
     }
@@ -944,7 +945,7 @@ class MuleSyncEngine(
         val current = discoveredFlow.value
         val base = current[newKey] ?: device
         val outstanding = (info.lastLineNumber - lastPulledLineNumber).coerceAtLeast(0).toInt()
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         val merged = base.copy(
             deviceKey = newKey,
             // The stored entry's advertisement, not [device]'s: [device] is the snapshot this
@@ -993,7 +994,7 @@ class MuleSyncEngine(
      *  surviving entry so its row can show *why*, not just that it failed (see
      *  [DiscoveredDevice.lastFailureReason]'s own doc). */
     private fun markUnreachable(key: String, device: DiscoveredDevice, cause: Throwable? = null) {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         val dropThreshold = if (device.deviceId == null) MuleTuning.UNRESOLVED_DROP_THRESHOLD else MuleTuning.UNREACHABLE_DROP_THRESHOLD
         if (now - device.lastReachableAtMillis >= dropThreshold.inWholeMilliseconds) {
             // Temporary/diagnostic — see refreshDeviceInfo/pullAllVisibleDevices' own matching
@@ -1136,7 +1137,7 @@ class MuleSyncEngine(
         // reported relay rows are carried forward unchanged; only a peer actually reconnected
         // this tick has its rows replaced with what it reports right now.
         val relayRows = relayFlow.value.filterValues { it.relayedViaDeviceKey in discoveredFlow.value.keys }.toMutableMap()
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         for ((key, _) in discoveredFlow.value.toList()) {
             // Re-read the stored entry here rather than trusting the tick-start snapshot: earlier
             // devices in this same tick can take many seconds each (a connect plus settle delays),
@@ -1203,14 +1204,14 @@ class MuleSyncEngine(
                 // the link while this visit is using it.
                 val previousLink = heldLinks.remove(key)
                 val held = if (reason == ConnectReason.CONFIRMATION_DUE && confirmationKicked) {
-                    previousLink?.takeIf { System.currentTimeMillis() - it.atMillis <= MuleTuning.CONFIRMATION_LINK_WINDOW.inWholeMilliseconds }
+                    previousLink?.takeIf { AppClock.nowMillis() - it.atMillis <= MuleTuning.CONFIRMATION_LINK_WINDOW.inWholeMilliseconds }
                 } else {
                     null
                 }
                 // A link this visit is not going to reuse (a normal visit dials the peer's current address) is dropped now.
                 if (held == null && previousLink != null) releaseLink(previousLink, "visit started on a newer address")
                 val visitAdvertisement = held?.advertisement ?: device.requiredAdvertisement
-                val visitNow = System.currentTimeMillis()
+                val visitNow = AppClock.nowMillis()
                 bleConnectionLog.log(
                     "visit",
                     "$peerLabel: reason=${reason.label} advertised=${decoded?.lastLineNumber} confirmed=${device.confirmedLineNumber} " +
@@ -1401,9 +1402,9 @@ class MuleSyncEngine(
                 // open link, and hand the confirmation back now (see MuleTuning.SINK_CONFIRMATION_WAIT).
                 var confirmedInVisit = false
                 if (pulledHere && muleRepository.sinkLikelyToConfirm()) {
-                    val waitStarted = System.currentTimeMillis()
+                    val waitStarted = AppClock.nowMillis()
                     val deadline = waitStarted + MuleTuning.SINK_CONFIRMATION_WAIT.inWholeMilliseconds
-                    while (System.currentTimeMillis() < deadline && !muleRepository.hasSinkConfirmationToRelay(freshInfo.deviceId, freshInfo.raceLabel)) {
+                    while (AppClock.nowMillis() < deadline && !muleRepository.hasSinkConfirmationToRelay(freshInfo.deviceId, freshInfo.raceLabel)) {
                         delay(200.milliseconds)
                     }
                     if (muleRepository.hasSinkConfirmationToRelay(freshInfo.deviceId, freshInfo.raceLabel)) {
@@ -1420,10 +1421,10 @@ class MuleSyncEngine(
                     }
                     bleConnectionLog.log(
                         "visit",
-                        "$peerLabel: waited ${(System.currentTimeMillis() - waitStarted) / 1000.0}s for a sink, confirmation ${if (confirmedInVisit) "delivered in this visit" else "not yet owed"}",
+                        "$peerLabel: waited ${(AppClock.nowMillis() - waitStarted) / 1000.0}s for a sink, confirmation ${if (confirmedInVisit) "delivered in this visit" else "not yet owed"}",
                     )
                 }
-                val link = HeldLink(dialed, System.currentTimeMillis())
+                val link = HeldLink(dialed, AppClock.nowMillis())
                 if (confirmedInVisit || (reason == ConnectReason.CONFIRMATION_DUE && confirmationKicked)) {
                     // The confirmation has gone over this link: nothing left to hold it for.
                     releaseLink(link, "confirmation delivered")

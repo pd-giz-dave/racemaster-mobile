@@ -24,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import mobile.racemaster.beacons.BeaconScanDecoder
 import mobile.racemaster.beacons.DetectionTuning
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryLineEntity
@@ -458,7 +459,7 @@ class CountModeViewModel(
     private fun checkWalkedAwayFromPen() {
         if (bibByBeaconNumber.isEmpty()) return
         if (peerSyncEngine.partnerLastSeenAtMillis.value == null) return
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         val restoredFloor = restoredLastActivityAtMillis?.takeIf { now - it <= CountModeTuning.RESTORED_ACTIVITY_MAX_AGE_MILLIS }
         val lastBeaconAtMillis = maxOf(
             lastDetectedAtMillis.values.maxOrNull() ?: Long.MIN_VALUE,
@@ -502,7 +503,7 @@ class CountModeViewModel(
      *  function's own doc) is asked again after [CountModeTuning.WALKED_AWAY_SNOOZE_MILLIS] if still isolated
      *  and quiet, rather than either nagging every tick or never asking again this episode. */
     fun dismissPresumedLeftPenNotice() {
-        walkedAwaySnoozedUntilMillis = System.currentTimeMillis() + CountModeTuning.WALKED_AWAY_SNOOZE_MILLIS
+        walkedAwaySnoozedUntilMillis = AppClock.nowMillis() + CountModeTuning.WALKED_AWAY_SNOOZE_MILLIS
         bleConnectionLog.log("walked-away", "'Left the pen?' dismissed by the operator (snoozed)")
         _uiState.update { it.copy(presumedLeftPenNotice = false) }
     }
@@ -518,7 +519,7 @@ class CountModeViewModel(
     // deliberate choice, not an oversight: a local row is this device's own append-only ledger
     // entry, independent of whatever any peer has or hasn't reported.
     private fun recomputeOutstanding() {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         val peerSeen = peerSeenOriginByBeacon
         // peerSeen (observeLatestOriginByBeacon) tags a beacon by whichever peer row is most
         // recent for it regardless of action. notYetReseenBeacons (not statusByBeacon — see its
@@ -724,7 +725,7 @@ class CountModeViewModel(
         // until there's an actual expectation list to count against.
         if (bibByBeaconNumber.isEmpty()) return
         if (distanceMeters > DetectionTuning.MAX_DETECTION_DISTANCE_METERS) return
-        lastDetectedAtMillis[beaconNumber] = System.currentTimeMillis()
+        lastDetectedAtMillis[beaconNumber] = AppClock.nowMillis()
         viewModelScope.launch { commitDetection(beaconNumber) }
     }
 

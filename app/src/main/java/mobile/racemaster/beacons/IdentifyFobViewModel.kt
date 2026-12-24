@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.collectScanResiliently
@@ -77,7 +78,7 @@ class IdentifyFobViewModel(
     private suspend fun collectAdvertisements() {
         collectScanResiliently("beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
             val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
-            val now = System.currentTimeMillis()
+            val now = AppClock.nowMillis()
             trackingByAddress.compute(beacon.address) { _, existing ->
                 if (existing == null || now - existing.lastSeenAtMillis > BeaconTuning.RESET_SMOOTHING_AFTER_GAP_MILLIS) {
                     // First sighting ever, or reappearing after a long enough gap that the
@@ -114,7 +115,7 @@ class IdentifyFobViewModel(
     }
 
     private suspend fun recompute() {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         trackingByAddress.entries.removeAll { (_, tracking) -> now - tracking.lastSeenAtMillis > STALE_AFTER_MILLIS }
         val enterDistance = settingsRepository.beaconIdentifyDistanceMeters.first()
         // Exit threshold is deliberately looser than entry — a beacon right at the boundary

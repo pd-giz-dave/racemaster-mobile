@@ -40,6 +40,7 @@ import mobile.racemaster.RacemasterApplication
 import mobile.racemaster.ble.AdvertisingEvent
 import mobile.racemaster.ble.BleSubprocessConnection
 import mobile.racemaster.ble.BleTuning
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.localserver.AnnouncementSource
@@ -105,7 +106,7 @@ class PeripheralSyncService : Service() {
     // been set at all (a fresh service start, or a radio that's been wedged since before this
     // process even began) — without this, "never happened" (null) would otherwise have to be
     // treated as "not stale yet" rather than potentially the most stale case of all.
-    private val serviceStartedAtMillis = System.currentTimeMillis()
+    private val serviceStartedAtMillis = AppClock.nowMillis()
     // encodeDefaults = true — kotlinx.serialization otherwise omits a field entirely from the
     // wire JSON whenever its value equals its Kotlin default. That's harmless for a same-codebase
     // decoder (it just falls back to the identical Kotlin default), but keeping every field on the
@@ -208,7 +209,7 @@ class PeripheralSyncService : Service() {
     // ever compared, so any distinct starting point does; seconds keep a restart within the same
     // second the only way to collide, and stay inside an Int until 2038.
     @Volatile
-    private var relayManifestVersion: Int = (System.currentTimeMillis() / 1000).toInt()
+    private var relayManifestVersion: Int = (AppClock.nowMillis() / 1000).toInt()
 
     // This device's own races awaiting a deletion tombstone's acknowledgement (see
     // RaceRepository.requestDeleteRace). Only the ACTIVE race is served as this device's own race,
@@ -762,7 +763,7 @@ class PeripheralSyncService : Service() {
                 val bluetoothOff = container.settingsRepository.bluetoothOff.first()
                 val shouldBeActive = !bluetoothOff && container.bluetoothStateRepository.isEnabled()
                 if (!shouldBeActive) continue
-                val now = System.currentTimeMillis()
+                val now = AppClock.nowMillis()
                 val lastScanResultAtMillis = container.bluetoothStateRepository.lastScanResultAtMillis.value ?: serviceStartedAtMillis
                 val lastTransactionAtMillis = container.bluetoothStateRepository.lastPolledAtMillis.value ?: serviceStartedAtMillis
                 val lastActivityAtMillis = maxOf(lastScanResultAtMillis, lastTransactionAtMillis)
@@ -848,7 +849,7 @@ class PeripheralSyncService : Service() {
                     }
                 }
                 lastKillKind = kind
-                lastKillAtMillis = System.currentTimeMillis()
+                lastKillAtMillis = AppClock.nowMillis()
                 container.bleSubprocessConnection.selfDestructSubprocess()
                 container.bluetoothStateRepository.resetConnectWedgeStreak()
                 container.bluetoothStateRepository.resetTransferWedgeStreak()
@@ -1110,8 +1111,8 @@ class PeripheralSyncService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun onCharacteristicReadRequest(address: String, requestId: Int, offset: Int, characteristicUuid: UUID, receivedAtMillis: Long = System.currentTimeMillis()) {
-        val handlerStartedAtMillis = System.currentTimeMillis()
+    private fun onCharacteristicReadRequest(address: String, requestId: Int, offset: Int, characteristicUuid: UUID, receivedAtMillis: Long = AppClock.nowMillis()) {
+        val handlerStartedAtMillis = AppClock.nowMillis()
         val bleSubprocessConnection = container.bleSubprocessConnection
         if (characteristicUuid == MuleGattProfile.PEER_SINCE_CHARACTERISTIC_UUID) {
             val bytes = json.encodeToString(peerSinceByAddress[address] ?: PeerSince(0)).toByteArray(Charsets.UTF_8)
@@ -1175,7 +1176,7 @@ class PeripheralSyncService : Service() {
         // One line per DeviceInfo read, so a central's "timed out reading" can be told apart from the
         // read never arriving here (no line at all), arriving late (queued=) or being slow to build
         // (build=). Field-measured: ~125 such timeouts in 4 h cost ~25 min of waiting.
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         container.bleConnectionLog.log(
             "gatt-server",
             "DeviceInfo read answered: address=$address offset=$offset bytes=${bytes.size} queued=${handlerStartedAtMillis - receivedAtMillis}ms build=${now - handlerStartedAtMillis}ms",
@@ -1301,7 +1302,7 @@ class PeripheralSyncService : Service() {
         // reaches here is distinguishable from one that reaches here but decodes wrong or
         // stalls in markSynced (added for the Sony-Mule investigation, where the central side
         // timed out waiting for this write's response with no visibility from this side).
-        val ackReceivedAtMillis = System.currentTimeMillis()
+        val ackReceivedAtMillis = AppClock.nowMillis()
         container.bleConnectionLog.log(
             "gatt-server",
             "ACK write: address=$address decodedOk=${ack != null} rawLen=${value.size} " +
@@ -1318,15 +1319,15 @@ class PeripheralSyncService : Service() {
                 // until the OS tears the connection down. See the same doc entry.
                 try {
                     withTimeout(MuleTuning.MARK_SYNCED_TIMEOUT) { markSynced(ack) }
-                    container.bleConnectionLog.log("gatt-server", "ACK write: markSynced finished for address=$address in ${System.currentTimeMillis() - ackReceivedAtMillis}ms")
+                    container.bleConnectionLog.log("gatt-server", "ACK write: markSynced finished for address=$address in ${AppClock.nowMillis() - ackReceivedAtMillis}ms")
                 } catch (e: Throwable) {
                     // The "simply hangs" case the surrounding try/finally's own doc anticipates:
                     // logging it turns that from a guess into a timeline entry.
-                    Log.w(TAG, "ACK write: markSynced failed/timed out for address=$address after ${System.currentTimeMillis() - ackReceivedAtMillis}ms", e)
+                    Log.w(TAG, "ACK write: markSynced failed/timed out for address=$address after ${AppClock.nowMillis() - ackReceivedAtMillis}ms", e)
                     throw e
                 } finally {
                     if (responseNeeded) {
-                        Log.d(TAG, "ACK write: sending response for address=$address ${System.currentTimeMillis() - ackReceivedAtMillis}ms after receipt")
+                        Log.d(TAG, "ACK write: sending response for address=$address ${AppClock.nowMillis() - ackReceivedAtMillis}ms after receipt")
                         bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
                     }
                 }
@@ -1382,7 +1383,7 @@ class PeripheralSyncService : Service() {
     @SuppressLint("MissingPermission")
     private fun handlePeerHelloWrite(address: String, requestId: Int, responseNeeded: Boolean, value: ByteArray) {
         val bleSubprocessConnection = container.bleSubprocessConnection
-        val helloReceivedAtMillis = System.currentTimeMillis()
+        val helloReceivedAtMillis = AppClock.nowMillis()
         val hello = runCatching { json.decodeFromString<PeerHello>(String(value, Charsets.UTF_8)) }.getOrNull()
         // Persisted trail for "the dialing side timed out sending its hello": did the write
         // ever arrive here, and how long did answering it take?
@@ -1439,7 +1440,7 @@ class PeripheralSyncService : Service() {
             if (responseNeeded) {
                 bleSubprocessConnection.sendGattResponse(address, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
-            container.bleConnectionLog.log("peer-sync", "PEER_HELLO answered after ${System.currentTimeMillis() - helloReceivedAtMillis}ms: address=$address")
+            container.bleConnectionLog.log("peer-sync", "PEER_HELLO answered after ${AppClock.nowMillis() - helloReceivedAtMillis}ms: address=$address")
             // This device's own pull-direction payload for the dialing side. Both sides are already known to share one
             // mode/group (see PeerHello's own doc), so this device's own currentMode is the right source for it.
             runCatching {
@@ -1581,7 +1582,7 @@ class PeripheralSyncService : Service() {
                 recentResponses,
                 requestKey,
                 payloadJson,
-                nowMillis = System.currentTimeMillis(),
+                nowMillis = AppClock.nowMillis(),
                 maxEntries = MuleTuning.MAX_CACHED_RESPONSES,
                 maxAgeMillis = MuleTuning.CACHED_RESPONSE_MAX_AGE_MS,
             )

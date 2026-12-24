@@ -35,6 +35,7 @@ import mobile.racemaster.ble.ConnectResultDto
 import mobile.racemaster.ble.ScanHealthCounter
 import mobile.racemaster.ble.ScanHealthEvent
 import mobile.racemaster.ble.ScanModeDemand
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.platformstatus.BleConnectionLog
 import mobile.racemaster.platformstatus.BluetoothStateRepository
 import mobile.racemaster.progress.HeldProgress
@@ -116,27 +117,27 @@ class MulePullClient(
         // connect, and was logged and counted as a failed connect to its own, perfectly good,
         // address. With the wait on this side the subprocess's permit is always free when we get
         // there, and the "failed after Nms" figures are connect time only.
-        val queuedAtMillis = System.currentTimeMillis()
+        val queuedAtMillis = AppClock.nowMillis()
         connectGate.acquire()
         var slotHeld = true
         try {
-            val waitedMillis = System.currentTimeMillis() - queuedAtMillis
+            val waitedMillis = AppClock.nowMillis() - queuedAtMillis
             if (waitedMillis >= MuleTuning.CONNECT_QUEUE_LOG_THRESHOLD.inWholeMilliseconds) {
                 bleConnectionLog.log("connect", "waited ${waitedMillis}ms for the connect slot: address=${advertisement.address}")
             }
             bleConnectionLog.log("connect", "attempt: address=${advertisement.address} ${describeSighting(advertisement.address)}")
-            val connectStartedAtMillis = System.currentTimeMillis()
+            val connectStartedAtMillis = AppClock.nowMillis()
             val result = try {
                 withTimeout(MuleTuning.CONNECT_OUTER_TIMEOUT) { bleSubprocessConnection.connect(advertisement.address) }
             } catch (e: TimeoutCancellationException) {
-                bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=$e")
+                bleConnectionLog.warn("connect", "failed after ${AppClock.nowMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=$e")
                 throw MulePhaseTimeoutException("connecting", e)
             }
             if (!result.success) {
-                bleConnectionLog.warn("connect", "failed after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=${result.errorDescription}")
+                bleConnectionLog.warn("connect", "failed after ${AppClock.nowMillis() - connectStartedAtMillis}ms: address=${advertisement.address} error=${result.errorDescription}")
                 throw IllegalStateException(result.errorDescription ?: "connect failed: address=${advertisement.address}")
             }
-            bleConnectionLog.log("connect", "connected after ${System.currentTimeMillis() - connectStartedAtMillis}ms: address=${advertisement.address}")
+            bleConnectionLog.log("connect", "connected after ${AppClock.nowMillis() - connectStartedAtMillis}ms: address=${advertisement.address}")
             noteAddressUsed(advertisement.address)
             // The slot now belongs to the connection, like the BLE process's own permit: endConnection
             // releases it, and every caller pairs a successful connectTo with an endConnection.
@@ -172,7 +173,7 @@ class MulePullClient(
     private val lastSightingByAddress = ConcurrentHashMap<String, Sighting>()
 
     private fun noteSighting(advertisement: AdvertisementDto) {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         lastSightingByAddress[advertisement.address] = Sighting(now, advertisement.isConnectable, advertisement.rssi)
         if (lastSightingByAddress.size > MuleTuning.ADDRESS_HISTORY_MAX) {
             lastSightingByAddress.entries.removeIf { now - it.value.atMillis > MuleTuning.ADDRESS_HISTORY_TTL_MILLIS }
@@ -181,11 +182,11 @@ class MulePullClient(
 
     private fun describeSighting(address: String): String {
         val s = lastSightingByAddress[address] ?: return "lastHeard=never"
-        return "lastHeardAgo=${System.currentTimeMillis() - s.atMillis}ms connectable=${s.connectable} rssi=${s.rssi}"
+        return "lastHeardAgo=${AppClock.nowMillis() - s.atMillis}ms connectable=${s.connectable} rssi=${s.rssi}"
     }
 
     private fun noteAddressUsed(address: String) {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         addressLastUsedAtMillis[address] = now
         if (addressLastUsedAtMillis.size > MuleTuning.ADDRESS_HISTORY_MAX) {
             addressLastUsedAtMillis.entries.removeIf { now - it.value > MuleTuning.ADDRESS_HISTORY_TTL_MILLIS }
@@ -199,7 +200,7 @@ class MulePullClient(
     private val addressFailedAtMillis = ConcurrentHashMap<String, Long>()
 
     private fun noteAddressFailed(address: String) {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         addressFailedAtMillis[address] = now
         if (addressFailedAtMillis.size > MuleTuning.ADDRESS_HISTORY_MAX) {
             addressFailedAtMillis.entries.removeIf { now - it.value > MuleTuning.ADDRESS_HISTORY_TTL_MILLIS }
@@ -207,11 +208,11 @@ class MulePullClient(
     }
 
     private fun failedRecently(address: String): Boolean =
-        addressFailedAtMillis[address]?.let { System.currentTimeMillis() - it < MuleTuning.FAILED_ADDRESS_WINDOW.inWholeMilliseconds } == true
+        addressFailedAtMillis[address]?.let { AppClock.nowMillis() - it < MuleTuning.FAILED_ADDRESS_WINDOW.inWholeMilliseconds } == true
 
     private fun isSpent(address: String, reuseWindow: Duration = MuleTuning.SPENT_ADDRESS_REUSE_WINDOW): Boolean =
         address !in addressesKnownStable &&
-            (isAddressSpent(addressLastUsedAtMillis[address], System.currentTimeMillis(), reuseWindow.inWholeMilliseconds) ||
+            (isAddressSpent(addressLastUsedAtMillis[address], AppClock.nowMillis(), reuseWindow.inWholeMilliseconds) ||
                 failedRecently(address))
 
     /** Drops the idle link kept open to [address] (see [endConnection]) — for a caller that has
@@ -324,7 +325,7 @@ class MulePullClient(
             .onEach { advertisement ->
                 noteSighting(advertisement)
                 scanHealth.record(
-                    System.currentTimeMillis(), advertisement.address,
+                    AppClock.nowMillis(), advertisement.address,
                     ParcelUuid(MuleGattProfile.SERVICE_UUID) in advertisement.uuids,
                 )
                 // Dedupe-for-logging only, but BLE private addresses rotate, so left alone this
@@ -380,7 +381,7 @@ class MulePullClient(
             while (true) {
                 delay(MuleTuning.SCAN_HEALTH_LOG_INTERVAL)
                 if (scanUpstreamActive.get()) {
-                    bleConnectionLog.log("scan-health", scanHealth.summarizeAndReset(System.currentTimeMillis()))
+                    bleConnectionLog.log("scan-health", scanHealth.summarizeAndReset(AppClock.nowMillis()))
                 }
             }
         }
@@ -523,7 +524,7 @@ class MulePullClient(
                     "connect",
                     "switching to re-advertised address: ${target.address} -> ${next.address} " +
                         "(attempt $attempt, previous error=$lastError, old address ${describeSighting(target.address)}, " +
-                        "ageSinceLastUse=${addressLastUsedAtMillis[target.address]?.let { System.currentTimeMillis() - it }}ms)",
+                        "ageSinceLastUse=${addressLastUsedAtMillis[target.address]?.let { AppClock.nowMillis() - it }}ms)",
                 )
             }
             target = next
@@ -534,13 +535,13 @@ class MulePullClient(
             if (dialedSpent) {
                 bleConnectionLog.log("connect", "no newer address seen — dialing already-used address anyway: address=${target.address}")
             }
-            val attemptStartedAtMillis = System.currentTimeMillis()
+            val attemptStartedAtMillis = AppClock.nowMillis()
             try {
                 return readDeviceInfoOnce(
                     target, pullerDeviceId, pullerDeviceName, sinkConfirmedOrigins,
                     progressToDeliver, onConfirmationsRelayed, onAckFailure, onProgressDeliveryFailure, peerProgress, onProgressSending,
                 ).also {
-                    val tookMillis = System.currentTimeMillis() - attemptStartedAtMillis
+                    val tookMillis = AppClock.nowMillis() - attemptStartedAtMillis
                     // Only the unusual ones: a healthy read on a held link is ~100ms every few seconds.
                     if (attempt > 1 || tookMillis >= MuleTuning.SLOW_DEVICE_INFO_LOG_THRESHOLD.inWholeMilliseconds) {
                         bleConnectionLog.log("connect", "device info read ok: attempt=$attempt took=${tookMillis}ms address=${target.address}")
@@ -566,7 +567,7 @@ class MulePullClient(
                 // for a newer address, dropping the link.
                 bleConnectionLog.log(
                     "connect",
-                    "device info read failed: attempt=$attempt/${MuleTuning.READ_DEVICE_INFO_ATTEMPTS} took=${System.currentTimeMillis() - attemptStartedAtMillis}ms " +
+                    "device info read failed: attempt=$attempt/${MuleTuning.READ_DEVICE_INFO_ATTEMPTS} took=${AppClock.nowMillis() - attemptStartedAtMillis}ms " +
                         "address=${target.address} error=$e",
                 )
                 if (attempt < MuleTuning.READ_DEVICE_INFO_ATTEMPTS) {
@@ -992,7 +993,7 @@ class MulePullClient(
             // notification subscription (CCCD write) time to land before PEER_HELLO below.
             if (pullObserveDeferred != null) delay(300.milliseconds)
 
-            val helloIssuedAtMillis = System.currentTimeMillis()
+            val helloIssuedAtMillis = AppClock.nowMillis()
             val sinceConnectMillis = addressLastUsedAtMillis[advertisement.address]?.let { helloIssuedAtMillis - it }
             bleConnectionLog.log(
                 "peer-sync",
@@ -1013,10 +1014,10 @@ class MulePullClient(
                     )
                 }
             } catch (e: TimeoutCancellationException) {
-                bleConnectionLog.log("peer-sync", "hello write timed out after ${System.currentTimeMillis() - helloIssuedAtMillis}ms: address=${advertisement.address}")
+                bleConnectionLog.log("peer-sync", "hello write timed out after ${AppClock.nowMillis() - helloIssuedAtMillis}ms: address=${advertisement.address}")
                 throw MulePhaseTimeoutException("sending peer hello", e)
             }
-            bleConnectionLog.log("peer-sync", "hello write returned after ${System.currentTimeMillis() - helloIssuedAtMillis}ms: address=${advertisement.address} success=${helloWrite.success}")
+            bleConnectionLog.log("peer-sync", "hello write returned after ${AppClock.nowMillis() - helloIssuedAtMillis}ms: address=${advertisement.address} success=${helloWrite.success}")
             if (!helloWrite.success) throw IllegalStateException("peer hello write failed: address=${advertisement.address} status=${helloWrite.errorStatus}")
 
             val since = try {

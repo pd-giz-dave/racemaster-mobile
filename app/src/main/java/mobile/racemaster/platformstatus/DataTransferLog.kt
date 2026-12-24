@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import mobile.racemaster.clocksync.AppClock
 
 /** Where a data transfer went over. Bluetooth has its own record (see
  *  [BluetoothStateRepository.lastPolledAtMillis]); these are the other two. */
@@ -49,7 +50,7 @@ fun describeTransfer(transfer: DataTransfer): String = when {
  * Bluetooth timestamp line is separate. Zero-record exchanges (a status check, an empty reply) are
  * not transfers and are not recorded. Safe to call from any thread.
  */
-class DataTransferLog(private val clock: () -> Long = System::currentTimeMillis) {
+class DataTransferLog(private val clock: () -> Long = AppClock::nowMillis) {
     private val _state = MutableStateFlow(DataTransferState())
     val state: StateFlow<DataTransferState> = _state.asStateFlow()
 

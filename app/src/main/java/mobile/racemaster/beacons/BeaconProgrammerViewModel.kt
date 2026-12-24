@@ -22,6 +22,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import mobile.racemaster.ble.BleTuning
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.platformstatus.BluetoothStateRepository
 import mobile.racemaster.settings.SettingsRepository
@@ -271,7 +272,7 @@ class BeaconProgrammerViewModel(
      *  average, so a mid-scan BLE delivery hiccup shows up honestly as a one-off outlier rather
      *  than being smoothed away. Returns null until a second packet of this same kind has
      *  arrived. */
-    private fun recordArrivalAndEstimateInterval(address: String, frameKey: String, atMillis: Long = System.currentTimeMillis()): Long? {
+    private fun recordArrivalAndEstimateInterval(address: String, frameKey: String, atMillis: Long = AppClock.nowMillis()): Long? {
         val history = frameArrivalTimestamps.getOrPut(address) { mutableMapOf() }.getOrPut(frameKey) { mutableListOf() }
         history.add(atMillis)
         if (history.size > 2) history.removeAt(0)

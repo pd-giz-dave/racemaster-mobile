@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import mobile.racemaster.ble.AdvertisementDto
 import mobile.racemaster.ble.BleTuning
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.entrylog.HistoryMode
 import mobile.racemaster.mule.MuleGattProfile
 import mobile.racemaster.mule.MuleRepository
@@ -394,7 +395,7 @@ class PeerSyncEngine(
             collectScanResiliently("peer-discovery-scan", bleConnectionLog, retryDelay = PeerSyncTuning.DISCOVERY_RETRY_DELAY, source = { muleRepository.scanForDevices() }) { advertisement ->
                 val decoded = muleRepository.decodeAdvertisedIdentity(advertisement) ?: return@collectScanResiliently
                 val key = advertisement.address
-                nearbyPeersFlow.update { it + (key to NearbyPeer(advertisement, decoded, System.currentTimeMillis())) }
+                nearbyPeersFlow.update { it + (key to NearbyPeer(advertisement, decoded, AppClock.nowMillis())) }
             }
         }
     }
@@ -417,7 +418,7 @@ class PeerSyncEngine(
         engineScope.launch {
             while (isActive) {
                 delay(PeerSyncTuning.PRUNE_INTERVAL)
-                val cutoff = System.currentTimeMillis() - PeerSyncTuning.PEER_PRESENCE_TIMEOUT.inWholeMilliseconds
+                val cutoff = AppClock.nowMillis() - PeerSyncTuning.PEER_PRESENCE_TIMEOUT.inWholeMilliseconds
                 nearbyPeersFlow.update { peers -> peers.filterValues { it.lastSeenAtMillis >= cutoff } }
             }
         }
@@ -496,7 +497,7 @@ class PeerSyncEngine(
                     // resolvePairingOutcome's own id-based logic meaningful).
                     val matchingPeerByShortId = matchingKeys.mapNotNull { key -> peers[key]?.decoded }.associateBy { it.shortDeviceId }
                     val nearbyIds = matchingPeerByShortId.keys
-                    val now = System.currentTimeMillis()
+                    val now = AppClock.nowMillis()
                     val pickMissingDurationMillis = if (ownPick != null && ownPick !in nearbyIds) {
                         now - (pickMissingSinceMillis ?: now.also { pickMissingSinceMillis = it })
                     } else {
@@ -664,7 +665,7 @@ class PeerSyncEngine(
     /** Closes links that have sat unused for longer than [PeerSyncTuning.PARTNER_LINK_REUSE_WINDOW] (the pairing
      *  ended, the screen was left, the partner walked off), so none outlives its usefulness. */
     private suspend fun releaseIdleLinks() {
-        val idleBefore = System.currentTimeMillis() - PeerSyncTuning.PARTNER_LINK_REUSE_WINDOW.inWholeMilliseconds
+        val idleBefore = AppClock.nowMillis() - PeerSyncTuning.PARTNER_LINK_REUSE_WINDOW.inWholeMilliseconds
         for ((peerId, link) in heldLinkByPeer) {
             if (link.lastUsedAtMillis < idleBefore && heldLinkByPeer.remove(peerId, link)) {
                 runCatching { muleRepository.releaseHeldLink(link.advertisement.address) }
@@ -718,7 +719,7 @@ class PeerSyncEngine(
                 // doc and pullFromPeerIfNeeded's readDeviceInfo failure branch for why this
                 // exists and where it's set. Residual (non-mutual-dial) contention only now — see
                 // Part 2's own doc above — but still a reasonable backstop.
-                if ((peerBackoffState[peer.decoded.shortDeviceId]?.backoffUntilMillis ?: 0L) > System.currentTimeMillis()) continue
+                if ((peerBackoffState[peer.decoded.shortDeviceId]?.backoffUntilMillis ?: 0L) > AppClock.nowMillis()) continue
                 runCatching {
                     withTimeout(PeerSyncTuning.PULL_PEER_TIMEOUT) { pullFromPeerIfNeeded(peer, groupKey, mode, raceId, context.raceStartedAtMillis) }
                 }.onFailure { Log.w(TAG, "peer-sync pull tick failed: shortDeviceId=${peer.decoded.shortDeviceId}", it) }
@@ -755,7 +756,7 @@ class PeerSyncEngine(
                 val failures = (priorFailures + 1).coerceAtMost(PeerSyncTuning.MAX_BACKOFF_DOUBLINGS)
                 val rangeMs = (PeerSyncTuning.COLLISION_BACKOFF_BASE_MS shl failures).coerceAtMost(PeerSyncTuning.COLLISION_BACKOFF_MAX_MS)
                 val backoffMs = Random.nextLong(rangeMs)
-                val backoffNow = System.currentTimeMillis()
+                val backoffNow = AppClock.nowMillis()
                 peerBackoffState[peer.decoded.shortDeviceId] = PeerBackoffState(backoffNow + backoffMs, failures)
                 // A peer that went away without ever succeeding again would otherwise keep its entry
                 // for the life of the engine; its cooldown is long over, so its failure count no
@@ -768,7 +769,7 @@ class PeerSyncEngine(
                 )
             }
             .getOrNull() ?: return
-        heldLinkByPeer[peer.decoded.shortDeviceId] = HeldLink(dialed, System.currentTimeMillis())
+        heldLinkByPeer[peer.decoded.shortDeviceId] = HeldLink(dialed, AppClock.nowMillis())
         // A successful connect resets this peer's backoff — exponential backoff only makes sense
         // relative to a *run* of consecutive failures; carrying a doubled window over into an
         // otherwise-healthy link would just add needless latency to every future pull.
@@ -837,7 +838,7 @@ class PeerSyncEngine(
                 },
             )
         }.onSuccess {
-            heldLinkByPeer[peer.decoded.shortDeviceId] = HeldLink(dialed, System.currentTimeMillis())
+            heldLinkByPeer[peer.decoded.shortDeviceId] = HeldLink(dialed, AppClock.nowMillis())
             bleConnectionLog.log("peer-sync", "exchange ok: shortDeviceId=${peer.decoded.shortDeviceId} pushed=$myRecordsCount pulled=$peerRecordsCount")
         }.onFailure {
             // A failed exchange ends the connection too, so there is no link left to reuse.

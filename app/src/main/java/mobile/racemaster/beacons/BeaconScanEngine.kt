@@ -11,6 +11,7 @@ import mobile.racemaster.bibsmode.BibSpeaker
 import mobile.racemaster.bibsmode.BibsModeRepository
 import mobile.racemaster.ble.AdvertisementDto
 import mobile.racemaster.ble.BleTuning
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.collectScanResiliently
 import mobile.racemaster.platformstatus.BleConnectionLog
@@ -218,7 +219,7 @@ class BeaconScanEngine(
         // The actual suppression check — see this class's own doc. Already-recorded, whether
         // by an earlier beacon detection or a manual entry, is a no-op, not an error — for a Pass,
         // until the re-sighting gap has passed.
-        if (isSuppressed(recordedBibs, bib, System.currentTimeMillis(), DetectionTuning.RESIGHTING_GAP_MILLIS)) return
+        if (isSuppressed(recordedBibs, bib, AppClock.nowMillis(), DetectionTuning.RESIGHTING_GAP_MILLIS)) return
         // See inFlightCommits' own doc — must run before this function's next suspension point,
         // so it's ordered against any other commitDetection call for this same bib already queued.
         if (!inFlightCommits.add(bib)) return

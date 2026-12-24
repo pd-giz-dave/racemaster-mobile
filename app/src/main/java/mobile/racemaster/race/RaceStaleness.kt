@@ -1,5 +1,6 @@
 package mobile.racemaster.race
 
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.PeripheralSyncService
 import kotlin.time.Duration.Companion.days
@@ -12,7 +13,7 @@ import kotlin.time.Duration.Companion.days
  *  own doc for the setting this reads. null (no activity signal at all — a Mule-pulled label
  *  never seen, or a local race with no history yet) is never stale; only a genuine timestamp
  *  older than the cutoff counts. */
-internal fun isRaceStale(touchedAtMillis: Long?, maxAgeDays: Int, nowMillis: Long = System.currentTimeMillis()): Boolean {
+internal fun isRaceStale(touchedAtMillis: Long?, maxAgeDays: Int, nowMillis: Long = AppClock.nowMillis()): Boolean {
     if (touchedAtMillis == null) return false
     return touchedAtMillis < nowMillis - maxAgeDays.days.inWholeMilliseconds
 }

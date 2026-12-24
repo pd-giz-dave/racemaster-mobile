@@ -26,6 +26,7 @@ import mobile.racemaster.beacons.BeaconScanDecoder
 import mobile.racemaster.beacons.DetectionTuning
 import mobile.racemaster.beacons.DxCp27Protocol
 import mobile.racemaster.ble.AdvertisementDto
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.localserver.WifiWebAppStatusRepository
@@ -337,7 +338,7 @@ class CloseModeViewModel(
     private suspend fun collectAdvertisements() {
         collectScanResiliently("beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
             val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
-            val now = System.currentTimeMillis()
+            val now = AppClock.nowMillis()
             // Just closed: whatever is still arriving from it is its last gasp (or a late-delivered scan burst), not a new sighting.
             if (closedGate.shouldIgnore(beacon.beaconNumber, now)) return@collectScanResiliently
             handleReopenDetection(beacon.beaconNumber)
@@ -387,7 +388,7 @@ class CloseModeViewModel(
     }
 
     private fun recompute() {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         trackingByAddress.entries.removeAll { (_, tracking) -> now - tracking.lastSeenAtMillis > CloseModeTuning.STALE_AFTER_MILLIS }
         val nearby = trackingByAddress.values.mapNotNull { tracking ->
             val distanceMeters = BeaconScanDecoder.estimateDistanceMeters(tracking.measuredPowerDbm, tracking.smoothedRssi)
@@ -434,7 +435,7 @@ class CloseModeViewModel(
         // prints the runner's splits once the beacon is closed, so this takes the power-off round trip out of that latency.
         // The gate goes up first, so adverts arriving while the ledger write runs (and while the beacon shuts down) are
         // already being ignored.
-        closedGate.beaconClosed(beacon.beaconNumber, System.currentTimeMillis())
+        closedGate.beaconClosed(beacon.beaconNumber, AppClock.nowMillis())
         closeModeRepository.recordClose(raceId, beacon.beaconNumber, beacon.bibNumber, batteryPercent)
         beaconRepository.powerOff()
             .onSuccess {

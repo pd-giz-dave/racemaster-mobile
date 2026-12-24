@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.flow
 import mobile.racemaster.ble.BleTuning
 import mobile.racemaster.ble.ScanGapMonitor
 import mobile.racemaster.ble.ScanStallHold
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.mule.AckPayload
 import mobile.racemaster.mule.DiscoveredDevice
 import mobile.racemaster.mule.MulePullClient
@@ -159,7 +160,7 @@ class BluetoothStateRepository(private val context: Context) {
         consecutiveAdvertisingFailures = 0
         advertisingWarningFlow.value = null
         gattServerOpenFailingSinceMillis = null
-        lastAdvertisingSucceededAtMillis = System.currentTimeMillis()
+        lastAdvertisingSucceededAtMillis = AppClock.nowMillis()
     }
 
     /** When advertising last started or refreshed successfully — the watchdog's evidence that a `:ble` restart (or adapter
@@ -179,7 +180,7 @@ class BluetoothStateRepository(private val context: Context) {
 
     @Synchronized
     fun recordGattServerOpenFailure() {
-        if (gattServerOpenFailingSinceMillis == null) gattServerOpenFailingSinceMillis = System.currentTimeMillis()
+        if (gattServerOpenFailingSinceMillis == null) gattServerOpenFailingSinceMillis = AppClock.nowMillis()
     }
 
     /** Called once the watchdog has acted, so the failure run is timed afresh against the rebound subprocess. */
@@ -217,7 +218,7 @@ class BluetoothStateRepository(private val context: Context) {
     /** Called on every successful BT transaction, either direction — see [lastPolledAtMillis]'s
      *  own doc for both call sites this covers. */
     fun recordPolled() {
-        lastPolledAtMillisFlow.value = System.currentTimeMillis()
+        lastPolledAtMillisFlow.value = AppClock.nowMillis()
     }
 
     private val lastScanResultAtMillisFlow = MutableStateFlow<Long?>(null)
@@ -241,18 +242,18 @@ class BluetoothStateRepository(private val context: Context) {
      *  from what the BLE process forwards: with nothing of ours nearby it forwards nothing, and
      *  that must not read as a dead scan. */
     fun recordScanActivity() {
-        lastScanResultAtMillisFlow.value = System.currentTimeMillis()
+        lastScanResultAtMillisFlow.value = AppClock.nowMillis()
     }
 
     private val scanStallHold = ScanStallHold()
 
     /** The BLE process reports the scan went abruptly silent after a dense stream — see
      *  [ScanStallHold]. */
-    fun recordScanStallStarted() = scanStallHold.stallStarted(System.currentTimeMillis())
+    fun recordScanStallStarted() = scanStallHold.stallStarted(AppClock.nowMillis())
 
     /** The BLE process reports results resumed after a silence. */
     fun recordScanSilenceEnded(silentMillis: Long, denseBefore: Boolean) {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         scanStallHold.silenceEnded(now, denseBefore)
         scanGapMonitor.recordSilence(now, silentMillis, denseBefore)
     }
@@ -265,10 +266,10 @@ class BluetoothStateRepository(private val context: Context) {
 
     /** True when scan stalls have stayed long for a whole window — the Bluetooth stack is degrading and only a
      *  reset of the adapter cures it. See [ScanGapMonitor]. */
-    fun isScanGapDegraded(): Boolean = scanGapMonitor.degraded(System.currentTimeMillis())
+    fun isScanGapDegraded(): Boolean = scanGapMonitor.degraded(AppClock.nowMillis())
 
     /** The mean stall length behind [isScanGapDegraded], for the log. */
-    fun scanGapMeanMillis(): Long? = scanGapMonitor.meanMillis(System.currentTimeMillis())
+    fun scanGapMeanMillis(): Long? = scanGapMonitor.meanMillis(AppClock.nowMillis())
 
     /** Forget the stall history — call after the adapter was reset. */
     fun resetScanGapMonitor() = scanGapMonitor.reset()
@@ -279,7 +280,7 @@ class BluetoothStateRepository(private val context: Context) {
     /** True when the shared scan has abruptly gone silent after a dense stream (or only just
      *  resumed) — see [ScanStallHold]. Callers judging "nothing nearby" from scan silence should
      *  hold off while it is: the results are late, not gone. */
-    fun isScanStallSuspected(): Boolean = scanStallHold.suspected(System.currentTimeMillis())
+    fun isScanStallSuspected(): Boolean = scanStallHold.suspected(AppClock.nowMillis())
 
     /** When the shared scan last resumed after a stall (see [ScanStallHold]), or null. "Nothing
      *  heard for N seconds" judgements should only count time from here: results held back during a
@@ -324,7 +325,7 @@ class BluetoothStateRepository(private val context: Context) {
      *  trouble), not this phone's. Measured 2026-12-15: a leaf whose GATT slots were exhausted failed every pull for hours
      *  while the other leaf's pulls kept working, and the mule's watchdog restarted its own healthy `:ble` twice for it. */
     fun recordTransferOutcome(succeeded: Boolean, peer: String) {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         if (succeeded) {
             lastTransferSuccessByPeer[peer] = now
             transferWedgeStreakFlow.value = 0
@@ -409,7 +410,7 @@ class BluetoothStateRepository(private val context: Context) {
      *  own doc for what [peerLabel] itself is used for. */
     @Synchronized
     fun recordConnectAttempt(succeeded: Boolean, peerLabel: String) {
-        connectAttempts = (connectAttempts + ConnectAttemptRecord(System.currentTimeMillis(), succeeded, peerLabel))
+        connectAttempts = (connectAttempts + ConnectAttemptRecord(AppClock.nowMillis(), succeeded, peerLabel))
             .takeLast(PlatformStatusTuning.CONNECT_HEALTH_WINDOW)
         connectHealthFlow.value = ConnectHealth(
             recentAttempts = connectAttempts.size,
@@ -418,7 +419,7 @@ class BluetoothStateRepository(private val context: Context) {
             dominantFailurePeerName = dominantFailurePeer(connectAttempts.filterNot { it.succeeded }.map { it.peerLabel }),
         )
         connectWedgeStreakFlow.value = nextConnectWedgeStreak(connectWedgeStreakFlow.value, succeeded)
-        if (succeeded) lastConnectSucceededAtMillis = System.currentTimeMillis()
+        if (succeeded) lastConnectSucceededAtMillis = AppClock.nowMillis()
     }
 
     private companion object {

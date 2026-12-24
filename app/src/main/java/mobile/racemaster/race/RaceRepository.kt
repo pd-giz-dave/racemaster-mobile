@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.entrylog.DELETED_RACE_NOTE
 import mobile.racemaster.entrylog.HistoryAction
@@ -101,7 +102,7 @@ class RaceRepository(
     // Reset walk-back any more — see ensureOpenSegment below for why pressing Start right back
     // at this same location afterward self-heals into a genuinely fresh segment, counter back at
     // 1, rather than resuming the one just closed).
-    suspend fun closeCurrentSegment(raceId: Long, mode: HistoryMode, closedAtMillis: Long = System.currentTimeMillis()) {
+    suspend fun closeCurrentSegment(raceId: Long, mode: HistoryMode, closedAtMillis: Long = AppClock.nowMillis()) {
         db.withTransaction {
             val open = visitsSnapshot(raceId, mode).openVisits
             if (open.isEmpty()) return@withTransaction
@@ -182,7 +183,7 @@ class RaceRepository(
     suspend fun startNewRace(
         name: String,
         location: String = "Finish",
-        createdAtMillis: Long = System.currentTimeMillis(),
+        createdAtMillis: Long = AppClock.nowMillis(),
         deviceRole: String? = null,
         serverUrl: String? = null,
     ): Long =
@@ -234,7 +235,7 @@ class RaceRepository(
     // reusing an old LOCATION row — so an *interleaved* different location relocated through in
     // between (e.g. Finish -> CP1 -> Finish) is unaffected: its own visit(s) sit untouched, with
     // their own counter progressing independently of whatever Finish resumes to here.
-    suspend fun recordModeStart(raceId: Long, mode: AppMode, location: String, timestampMillis: Long = System.currentTimeMillis()) {
+    suspend fun recordModeStart(raceId: Long, mode: AppMode, location: String, timestampMillis: Long = AppClock.nowMillis()) {
         // Time is never location-aware the way Bibs is (TODO.md's "A rationalisation") — it
         // gets a single fixed value, forced once here, at the single place a LOCATION
         // row/race.location is ever written, rather than overriding every later reader of it.
@@ -465,7 +466,7 @@ class RaceRepository(
     // History shows it as pending delete. Numbering restarts at 1 like any recreated race — the
     // recipients' existing "line count went down" handling picks it up from scratch. Refuses a
     // race still active, same as deleteRace.
-    suspend fun requestDeleteRace(raceId: Long, nowMillis: Long = System.currentTimeMillis()) {
+    suspend fun requestDeleteRace(raceId: Long, nowMillis: Long = AppClock.nowMillis()) {
         if (isRaceCurrentlyActive(raceId, this)) return
         val race = raceDao.getById(raceId) ?: return
         db.withTransaction {
@@ -646,7 +647,7 @@ class RaceRepository(
     suspend fun recordPing(
         raceId: Long,
         mode: HistoryMode,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
         intervalSeconds: Int? = null,
     ) {
         db.withTransaction {
@@ -682,7 +683,7 @@ class RaceRepository(
     // from a genuinely different Mule) and MuleRepository.pushToServer (this device's own
     // self-push, confirmed once the server's own status check reflects it — not merely handed
     // off locally, unlike the old self-mirrored-copy design).
-    suspend fun markHistorySyncedByLineNumber(raceId: Long, lineNumbers: List<Long>, syncedAtMillis: Long = System.currentTimeMillis()) {
+    suspend fun markHistorySyncedByLineNumber(raceId: Long, lineNumbers: List<Long>, syncedAtMillis: Long = AppClock.nowMillis()) {
         if (lineNumbers.isEmpty()) return
         historyLineDao.markSynced(raceId, lineNumbers, syncedAtMillis)
     }
@@ -705,7 +706,7 @@ class RaceRepository(
         targetId: String,
         targetName: String,
         isSink: Boolean,
-        syncedAtMillis: Long = System.currentTimeMillis(),
+        syncedAtMillis: Long = AppClock.nowMillis(),
     ) {
         if (lineNumbers.isEmpty()) return
         lineSyncDao.insertAll(

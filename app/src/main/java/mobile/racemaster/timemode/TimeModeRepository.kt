@@ -2,6 +2,7 @@ package mobile.racemaster.timemode
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.entrylog.EntryLogModeEngine
 import mobile.racemaster.entrylog.HistoryAction
@@ -72,7 +73,7 @@ class TimeModeRepository(
     // ensureOpenSegment is a defensive self-heal, normally a no-op — see its own doc — for the
     // one case where this mode's current location has no open segment left to write into
     // (pressing Start again right after fully Resetting it, without first Relocating away).
-    suspend fun startStopwatch(raceId: Long, startedAtMillis: Long = System.currentTimeMillis()) {
+    suspend fun startStopwatch(raceId: Long, startedAtMillis: Long = AppClock.nowMillis()) {
         engine.ensureOpenSegment(raceId)
         db.withTransaction {
             val race = raceDao.getById(raceId) ?: return@withTransaction
@@ -91,7 +92,7 @@ class TimeModeRepository(
         }
     }
 
-    suspend fun recordSplit(raceId: Long, timestampMillis: Long = System.currentTimeMillis()) =
+    suspend fun recordSplit(raceId: Long, timestampMillis: Long = AppClock.nowMillis()) =
         engine.recordEntry(raceId, HistoryAction.SPLIT, bibNumber = null, note = null, timestampMillis)
 
     // Narrower than EntryLogModeEngine.updateEntry: only the note ever changes here (splitNumber/
@@ -130,7 +131,7 @@ class TimeModeRepository(
     // Closes the current segment (see RaceRepository.closeCurrentSegment's own doc — one or more
     // RESET rows, walkable by pressing Reset again) and clears the display counter/started-at
     // back to their pre-start defaults.
-    suspend fun resetStopwatch(raceId: Long, resetAtMillis: Long = System.currentTimeMillis()) = engine.reset(raceId, resetAtMillis)
+    suspend fun resetStopwatch(raceId: Long, resetAtMillis: Long = AppClock.nowMillis()) = engine.reset(raceId, resetAtMillis)
 
     suspend fun undoMostRecent(raceId: Long) = engine.undoMostRecent(raceId)
 

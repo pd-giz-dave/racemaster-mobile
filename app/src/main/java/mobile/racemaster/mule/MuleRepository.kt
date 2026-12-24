@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import mobile.racemaster.ble.AdvertisementDto
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.entrylog.DELETED_RACE_NOTE
 import mobile.racemaster.entrylog.HistoryAction
 import mobile.racemaster.entrylog.SERVER_TARGET_ID
@@ -224,7 +225,7 @@ class MuleRepository(
             onConfirmationsRelayed = { relayedOrigins ->
                 for (origin in relayedOrigins) {
                     if (origin.originDeviceId == null || origin.originRaceLabel == null) continue
-                    pulledRecordDao.markConfirmationRelayed(origin.originDeviceId, origin.originRaceLabel, origin.lineNumbers, System.currentTimeMillis())
+                    pulledRecordDao.markConfirmationRelayed(origin.originDeviceId, origin.originRaceLabel, origin.lineNumbers, AppClock.nowMillis())
                 }
             },
             onAckFailure = onAckFailure,
@@ -298,7 +299,7 @@ class MuleRepository(
     private fun rememberPeerVector(key: String, vector: String) {
         peerVectorsLoaded
         peerProgressVectors[key] = vector
-        peerVectorTouchedAt[key] = System.currentTimeMillis()
+        peerVectorTouchedAt[key] = AppClock.nowMillis()
     }
 
     // Writes are requested often (every visit) and only the latest state matters, so requests are
@@ -310,7 +311,7 @@ class MuleRepository(
         persistScope.launch {
             for (request in persistRequests) {
                 runCatching {
-                    val now = System.currentTimeMillis()
+                    val now = AppClock.nowMillis()
                     val snapshot = peerProgressVectors.mapValues { (key, vector) -> SavedPeerVector(vector, peerVectorTouchedAt[key] ?: now) }
                     settingsRepository.savePeerProgressVectors(json.encodeToString(snapshot))
                 }.onFailure { Log.w("MuleRepository", "could not save the peer progress vectors", it) }
@@ -385,7 +386,7 @@ class MuleRepository(
     // list with.
     suspend fun recordDeviceSeen(deviceId: String, deviceName: String) {
         if (deviceName.isBlank()) return
-        knownDeviceDao.upsert(KnownDeviceEntity(deviceId, deviceName, System.currentTimeMillis()))
+        knownDeviceDao.upsert(KnownDeviceEntity(deviceId, deviceName, AppClock.nowMillis()))
     }
 
     // "Forget" — see MuleSyncEngine.forgetDevice's own doc for the full picture (the live
@@ -426,8 +427,8 @@ class MuleRepository(
     // why that's always a harmless no-op rather than needing to be filtered out first.
     suspend fun markRelayedRecordsSynced(sourceDeviceId: String, sourceRaceLabel: String, lineNumbers: List<Long>, targetName: String) {
         if (lineNumbers.isEmpty()) return
-        pulledRecordDao.markSynced(sourceDeviceId, sourceRaceLabel, lineNumbers, System.currentTimeMillis(), targetName)
-        lastRelayedAckAtMillis = System.currentTimeMillis()
+        pulledRecordDao.markSynced(sourceDeviceId, sourceRaceLabel, lineNumbers, AppClock.nowMillis(), targetName)
+        lastRelayedAckAtMillis = AppClock.nowMillis()
         _confirmationOwed.tryEmit(Unit)
     }
 
@@ -439,7 +440,7 @@ class MuleRepository(
      *  on and logged in) or a web app that acked in the last 30 s. A visit holds its link for the confirmation
      *  only then (see [MuleTuning.SINK_CONFIRMATION_WAIT]). */
     suspend fun sinkLikelyToConfirm(): Boolean =
-        (!serverSyncOff.first() && isLoggedIn.first()) || System.currentTimeMillis() - lastRelayedAckAtMillis < 30_000L
+        (!serverSyncOff.first() && isLoggedIn.first()) || AppClock.nowMillis() - lastRelayedAckAtMillis < 30_000L
 
     private val _confirmationOwed = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
@@ -542,7 +543,7 @@ class MuleRepository(
                 if (requestOriginDeviceId == null) {
                     for (origin in relayedOrigins) {
                         if (origin.originDeviceId == null || origin.originRaceLabel == null) continue
-                        pulledRecordDao.markConfirmationRelayed(origin.originDeviceId, origin.originRaceLabel, origin.lineNumbers, System.currentTimeMillis())
+                        pulledRecordDao.markConfirmationRelayed(origin.originDeviceId, origin.originRaceLabel, origin.lineNumbers, AppClock.nowMillis())
                     }
                 }
             },
@@ -631,7 +632,7 @@ class MuleRepository(
             val candidates = pulledRecordDao.getAtLineNumberUnderOtherLabels(sourceDeviceId, sourceRaceLabel, newRace.lineNumber)
             for (oldLabel in relabeledSourceLabels(candidates, newRace, json)) pulledRecordDao.deleteForSource(oldLabel, sourceDeviceId)
         }
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         val inserted = pulledRecordDao.insertAll(
             records.map { record ->
                 PulledRecordEntity(
@@ -943,7 +944,7 @@ class MuleRepository(
             // MuleTuning.SERVER_RECONCILE_BACKSTOP (which still notices a server that lost its copy), and
             // a race with anything unconfirmed (a new row, or one sent but not yet seen in a status
             // check) is checked straight away, as before.
-            val checkedAt = System.currentTimeMillis()
+            val checkedAt = AppClock.nowMillis()
             val hasUnconfirmed = pulledForRace.any { it.syncedAtMillis == null } ||
                 (localRace != null && raceRepository.hasUnsyncedHistory(localRace.id))
             if (!serverCheckDue(force, hasUnconfirmed, lastServerCheckAtMillisByLabel[raceLabel], checkedAt)) continue
@@ -1082,7 +1083,7 @@ class MuleRepository(
             // with the device name it actually came from is what SyncRecord's own dropped
             // recordUuid field used to give us for free.
             val justSent = devicesToSend.flatMap { (deviceName, records) -> records.map { deviceName to it.lineNumber } }.toSet()
-            val now = System.currentTimeMillis()
+            val now = AppClock.nowMillis()
 
             val confirmedPulledRows = pulledForRace.filter { (it.deviceName to it.lineNumber) !in justSent }
             if (confirmedPulledRows.isNotEmpty()) {
@@ -1118,7 +1119,7 @@ class MuleRepository(
             }
         }
         // Only a call that actually asked the server proves the round trip works (see lastPushAttemptAtMillisFlow).
-        if (contactedServer) lastPushAttemptAtMillisFlow.value = System.currentTimeMillis()
+        if (contactedServer) lastPushAttemptAtMillisFlow.value = AppClock.nowMillis()
         return added
     }
 }

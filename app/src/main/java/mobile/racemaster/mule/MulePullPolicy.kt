@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import mobile.racemaster.ble.AdvertisementDto
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.progress.ProgressVector
 
 /**
@@ -188,7 +189,7 @@ internal suspend fun awaitUnspentAdvertisement(
     isSpent: (String) -> Boolean,
     graceMillis: Long,
     pollMillis: Long,
-    nowMillis: () -> Long = System::currentTimeMillis,
+    nowMillis: () -> Long = AppClock::nowMillis,
     sleep: suspend (Long) -> Unit = { delay(it) },
 ): AdvertisementDto {
     var candidate = current

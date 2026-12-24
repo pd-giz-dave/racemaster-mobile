@@ -1516,8 +1516,11 @@ Also, can side-loading APK files be set via adb, if so do it
       to perform its function, any phone starting in any mode with a nearby peer must either
       do the pairing rig-ma-role or abandon the mode start and tell the user why
 - [ ] it is critical that the clocks in the phones are accurate, the 5s tolerance for Android
-      clock update is not tolerable, i need all phones to be within 1s of each other, how do i
-      achieve that
+      clock update is not tolerable, i need all phones to be within 1s of each other when a race
+      starts, how do i achieve that?
+- [ ] i want the phones to transmit their GPS location upstream every few minutes so it arrives
+      at the web-app (the web-app will show their location on a map - not yet implemented)
+- [ ] use GPS as a trusted clock source if it can be verified as reliable on an XCover4 
 
 ## Factor out all the BLe stuff so there is a single source of truth
 

@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.appupdate.UpdateControl
 import mobile.racemaster.battery.BatteryStatusLine
+import mobile.racemaster.clocksync.ClockStatusLine
 import mobile.racemaster.platformstatus.BluetoothRadioStatusLine
 import mobile.racemaster.platformstatus.BtPollingStatus
 import mobile.racemaster.platformstatus.BtPollingStatusLine
@@ -257,6 +258,7 @@ fun ModePickerScreen(
                     // "will this phone last the rest of it" belongs on the race card itself,
                     // not buried on Setup Device.
                     BatteryStatusLine(showHealth = false, style = MaterialTheme.typography.labelMedium)
+                    ClockStatusLine(style = MaterialTheme.typography.labelMedium)
                 }
             }
         } else if (hasActiveRace) {
@@ -276,6 +278,7 @@ fun ModePickerScreen(
                         raceLocation = info.raceLocation,
                     )
                     BatteryStatusLine(showHealth = false, style = MaterialTheme.typography.labelMedium)
+                    ClockStatusLine(style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

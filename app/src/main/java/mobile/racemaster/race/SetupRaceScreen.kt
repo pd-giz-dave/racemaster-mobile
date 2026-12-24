@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.help.HelpTopics
 import mobile.racemaster.serversync.AvailableRace
 import mobile.racemaster.settings.AppMode
@@ -106,7 +107,7 @@ fun SetupRaceScreen(
         // suffix keeps them distinguishable (see formatShortDate's own doc). Only applies to
         // this fallback, never to a real name — see buildRaceLabel's own doc for why a typed,
         // server-inherited, or convention-following name is never modified.
-        name = loadedDraft.name.ifBlank { "unknown-${formatShortDate(System.currentTimeMillis())}" }
+        name = loadedDraft.name.ifBlank { "unknown-${formatShortDate(AppClock.nowMillis())}" }
         location = loadedDraft.location.ifBlank { "Finish" }
         mode = loadedDraft.mode?.let { raw -> runCatching { AppMode.valueOf(raw) }.getOrNull() }
         initialName = name

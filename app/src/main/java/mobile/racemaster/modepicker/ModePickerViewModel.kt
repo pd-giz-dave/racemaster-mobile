@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import mobile.racemaster.bibsmode.BibsModeRepository
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.closemode.CloseModeRepository
 import mobile.racemaster.closemode.parseBeaconClose
 import mobile.racemaster.countmode.CountModeRepository
@@ -135,13 +136,13 @@ class ModePickerViewModel(
         collectScanResiliently("mule-visible-scan", bleConnectionLog, source = { muleRepository.scanForMules() }) { advertisement ->
             val name = muleRepository.decodeAdvertisedIdentity(advertisement)?.deviceName?.takeIf { it.isNotBlank() }
                 ?: return@collectScanResiliently
-            muleSightingsByAddress[advertisement.address] = MuleSighting(name, System.currentTimeMillis())
+            muleSightingsByAddress[advertisement.address] = MuleSighting(name, AppClock.nowMillis())
         }
     }
 
     private suspend fun recomputeNearbyMulesLoop() {
         while (viewModelScope.isActive) {
-            val now = System.currentTimeMillis()
+            val now = AppClock.nowMillis()
             muleSightingsByAddress.entries.removeAll { (_, sighting) -> now - sighting.lastSeenAtMillis > ModePickerTuning.MULE_STALE_AFTER_MILLIS }
             nearbyMuleNamesFlow.value = muleSightingsByAddress.values.map { it.name }.distinct().sorted()
             delay(ModePickerTuning.MULE_RECOMPUTE_INTERVAL)

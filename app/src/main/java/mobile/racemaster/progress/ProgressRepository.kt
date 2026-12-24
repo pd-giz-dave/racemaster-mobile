@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.mule.MulePullClient
 import mobile.racemaster.mule.MuleSyncEngine
 import mobile.racemaster.mule.PeripheralSyncService
@@ -175,7 +176,7 @@ class ProgressRepository(
                     generatedAt = view.generatedAt, raceName = view.raceName, raceDate = view.raceDate,
                     course = view.course, timingMethod = view.timingMethod,
                     entriesJson = json.encodeToString(view.entries),
-                    storedAtMillis = System.currentTimeMillis(),
+                    storedAtMillis = AppClock.nowMillis(),
                 ),
             )
         }
@@ -300,7 +301,7 @@ class ProgressRepository(
             TargetedProgressEntity(
                 targetDeviceId = targetDeviceId,
                 payloadJson = json.encodeToString(payload),
-                receivedAtMillis = System.currentTimeMillis(),
+                receivedAtMillis = AppClock.nowMillis(),
             ),
         )
     }

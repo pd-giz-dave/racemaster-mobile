@@ -87,7 +87,8 @@ Each group below gives what changes, then why.
     record is read. `--check` FAILs if the clock is more than 5 s out, or if the last NTP time fix was more than 48 h ago.
   - Why: Android syncs to a time server itself (when the network comes up and once a day) while "Automatic date and time" is on.
     It only steps the clock when it is **more than 5 s out**, and adb cannot set the clock, so a few seconds of error is normal and
-    cannot be fixed from here. The script reports the measured figure rather than calling the clock "synced". (Seen: three phones
+    cannot be fixed from here (the app corrects its own timestamps instead, see `clocksync`: it measures each phone's offset from the
+    server on every ping, so the script's skew figure is the error the app is meant to work around; not yet verified on the phones). The script reports the measured figure rather than calling the clock "synced". (Seen: three phones
     at +2.7 s, +2.5 s and -0.9 s, each with an NTP fix a few hours old.) (A reboot should make Android take a fresh NTP time, going by Android's source; not tried here.)
 - **Packages**
   - Change: an explicit named list is disabled (see `DISABLE` in the script):

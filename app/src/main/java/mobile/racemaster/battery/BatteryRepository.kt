@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import mobile.racemaster.clocksync.AppClock
 
 /** TODO.md's "More Tweaks" battery item: not Android's own battery-health code (unreliable,
  *  almost always "Good"/"Unknown" on real hardware), but a capacity-based estimate — this fleet
@@ -113,7 +114,7 @@ class BatteryRepository(private val context: Context) {
         if (charging || chargeCounterUAh == null) {
             samples = emptyList()
         } else {
-            samples = (samples + BatterySample(System.currentTimeMillis(), chargeCounterUAh)).takeLast(SAMPLE_WINDOW)
+            samples = (samples + BatterySample(AppClock.nowMillis(), chargeCounterUAh)).takeLast(SAMPLE_WINDOW)
         }
         val estimatedHoursRemaining = if (charging) null else estimatedHoursRemaining(samples)
 

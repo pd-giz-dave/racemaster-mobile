@@ -3,6 +3,7 @@ package mobile.racemaster.localserver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import mobile.racemaster.clocksync.AppClock
 
 /**
  * The WiFi-bridge twin of [mobile.racemaster.platformstatus.BluetoothStateRepository]'s own
@@ -25,11 +26,11 @@ class WifiWebAppStatusRepository {
     val lastPushedAtMillis: StateFlow<Long?> = lastPushedAtMillisFlow.asStateFlow()
 
     fun recordSeen() {
-        lastSeenAtMillisFlow.value = System.currentTimeMillis()
+        lastSeenAtMillisFlow.value = AppClock.nowMillis()
     }
 
     fun recordPush() {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         lastSeenAtMillisFlow.value = now
         lastPushedAtMillisFlow.value = now
     }

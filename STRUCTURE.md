@@ -74,6 +74,7 @@ All under `app/src/main/java/mobile/racemaster/`. Each has a `README.md`.
 | `beacons` | DX-CP27 fob protocol, detection, programmer, identify and range tools. |
 | `serversync` | Ktor client for the RaceMaster server; server setup screen. |
 | `serverstatus` | Is the server reachable (banner and status line). |
+| `clocksync` | The app's corrected clock (`AppClock`): every timestamp is the server's time, measured on each ping, so phones agree to well under a second. |
 | `appupdate` | In-app software update: checks the server for a newer build of this same build type, shows what's new, downloads and installs it. |
 | `localserver` | The phone's own WiFi HTTP server for the web app. |
 | `platformstatus` | Bluetooth/Location state and the shared BLE connection log. |
@@ -160,5 +161,6 @@ Features may depend on each other where the data genuinely crosses (every mode r
 | Change the app version | `versionCode`/`versionName` in `app/build.gradle.kts` |
 | Update the in-app help | `help/HelpTopics.kt` |
 | Write the release notes (What's New, also what the updater shows) | `app/src/main/res/raw/whats_new.json` (newest first; `scripts/bump-and-publish.sh` refuses a version without an entry) |
+| Read the time of day / change how phone clocks are kept in step | `clocksync/` (`AppClock.nowMillis()`; never `System.currentTimeMillis()`) |
 | Change how the in-app updater checks, downloads or installs | `appupdate/`; the server calls are in `serversync/MuleSyncClient.kt` |
 | Publish a build for the updater | `scripts/bump-and-publish.sh`, then `scripts/publish-app-releases.sh` |

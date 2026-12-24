@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.milliseconds
+import mobile.racemaster.clocksync.AppClock
 
 enum class BeaconConnectionPhase { IDLE, CONNECTING, CONNECTED, ERROR }
 
@@ -79,7 +80,7 @@ class BeaconRepository(private val client: DxCp27Client) {
     }
 
     private fun log(direction: BeaconLogDirection, note: String) {
-        logFlow.value = (logFlow.value + BeaconLogEntry(nextLogId++, System.currentTimeMillis(), direction, note))
+        logFlow.value = (logFlow.value + BeaconLogEntry(nextLogId++, AppClock.nowMillis(), direction, note))
             .takeLast(BeaconTuning.MAX_LOG_ENTRIES)
     }
 

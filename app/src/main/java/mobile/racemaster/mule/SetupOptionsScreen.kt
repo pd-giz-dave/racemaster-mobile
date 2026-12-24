@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.appupdate.UpdateControl
+import mobile.racemaster.clocksync.ClockStatusLine
 import mobile.racemaster.help.HelpTopics
 import mobile.racemaster.uikit.ScreenTopBar
 import mobile.racemaster.util.withClickSound
@@ -107,6 +108,8 @@ fun SetupOptionsScreen(
             PingIntervalControl(viewModel = viewModel)
             HorizontalDivider()
             UpdateControl(alwaysShow = true)
+            HorizontalDivider()
+            ClockStatusLine(detailed = true)
         }
     }
 }

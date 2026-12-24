@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.mule.MuleRepository
 import java.util.concurrent.ConcurrentHashMap
@@ -85,7 +86,7 @@ class RangeCalibrationViewModel(
         try {
             muleRepository.scanForAdvertisements().collect { advertisement ->
                 val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collect
-                val now = System.currentTimeMillis()
+                val now = AppClock.nowMillis()
                 trackingByAddress.compute(beacon.address) { _, existing ->
                     val tracking = existing ?: Tracking(beacon.beaconNumber, beacon.measuredPowerDbm, lastSeenAtMillis = now)
                     tracking.recentRssi.addLast(beacon.rssi)
@@ -109,7 +110,7 @@ class RangeCalibrationViewModel(
     }
 
     private fun recompute() {
-        val now = System.currentTimeMillis()
+        val now = AppClock.nowMillis()
         trackingByAddress.entries.removeAll { (_, tracking) -> now - tracking.lastSeenAtMillis > STALE_AFTER_MILLIS }
         val visible = trackingByAddress.entries.mapNotNull { (address, tracking) ->
             val rawRssi = tracking.recentRssi.lastOrNull() ?: return@mapNotNull null
@@ -142,7 +143,7 @@ class RangeCalibrationViewModel(
         if (readings.isEmpty()) return
         val sorted = readings.sorted()
         val sample = RangeSample(
-            timestampMillis = System.currentTimeMillis(),
+            timestampMillis = AppClock.nowMillis(),
             context = _uiState.value.context,
             distanceMeters = distanceMeters,
             beaconNumber = tracking.beaconNumber,

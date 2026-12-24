@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.closemode.CloseModeRepository
 import mobile.racemaster.data.db.RacemasterDatabase
 import mobile.racemaster.entrylog.HistoryAction
@@ -89,7 +90,7 @@ class CountModeRepository(
         beaconNumber: Int,
         bibNumber: Int?,
         totalCount: Int,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
         // Beacons a peer's eject has left needing a re-sighting — see [countedBeaconTally]. The
         // caller's own snapshot (this repository has no peer rows); empty when there are none.
         notYetReseenBeacons: Set<Int> = emptySet(),
@@ -154,7 +155,7 @@ class CountModeRepository(
         raceId: Long,
         beaconNumber: Int,
         fallbackBibNumber: Int? = null,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
     ) {
         db.withTransaction {
             val raw = historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT)
@@ -202,7 +203,7 @@ class CountModeRepository(
         raceId: Long,
         beaconNumber: Int,
         fallbackBibNumber: Int? = null,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
     ) {
         db.withTransaction {
             val raw = historyLineDao.getAllForRaceAndMode(raceId, HistoryMode.COUNT)
@@ -239,7 +240,7 @@ class CountModeRepository(
     suspend fun recordStopped(
         raceId: Long,
         outstandingCount: Int,
-        timestampMillis: Long = System.currentTimeMillis(),
+        timestampMillis: Long = AppClock.nowMillis(),
     ) {
         db.withTransaction {
             val race = raceDao.getById(raceId) ?: return@withTransaction

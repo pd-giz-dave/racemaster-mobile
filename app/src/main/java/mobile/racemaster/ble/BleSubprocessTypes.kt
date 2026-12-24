@@ -1,6 +1,7 @@
 package mobile.racemaster.ble
 
 import android.os.ParcelUuid
+import mobile.racemaster.clocksync.AppClock
 
 /** Result of a single [BleSubprocessConnection.readCharacteristic] call. [errorStatus] is 0 on
  *  success, matching `BluetoothGatt.GATT_SUCCESS`. */
@@ -46,7 +47,7 @@ data class GattReadRequestEvent(
     /** When the main process received the request over AIDL, so the handler can report how long it
      *  sat queued behind the collector before being answered (see PeripheralSyncService's DeviceInfo
      *  read log line). */
-    val receivedAtMillis: Long = System.currentTimeMillis(),
+    val receivedAtMillis: Long = AppClock.nowMillis(),
 )
 
 /** A central's connect/disconnect against [BleHardwareService]'s own GATT server — see

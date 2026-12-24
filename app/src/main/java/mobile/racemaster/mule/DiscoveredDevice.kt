@@ -3,6 +3,7 @@ package mobile.racemaster.mule
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import mobile.racemaster.ble.AdvertisementDto
+import mobile.racemaster.clocksync.AppClock
 
 /** A single physical phone Mule has seen — keyed by its stable [deviceId] once known (a
  *  phone can advertise under more than one BLE address over time, e.g. address rotation or
@@ -70,7 +71,7 @@ data class DiscoveredDevice(
     val raceLabel: String = "",
     val unsyncedCount: Int = 0,
     val isSelf: Boolean = false,
-    val lastReachableAtMillis: Long = System.currentTimeMillis(),
+    val lastReachableAtMillis: Long = AppClock.nowMillis(),
     val consecutiveFailures: Int = 0,
     val unreachable: Boolean = false,
     val relayedViaDeviceName: String? = null,

@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.os.Process
+import mobile.racemaster.clocksync.AppClock
 
 /** Schedules this app's own launch Activity to fire a moment after the process dies, then kills
  *  the process outright — the standard Android self-restart pattern, and a deliberate mirror of
@@ -20,7 +21,7 @@ fun Context.restartApp() {
         launchIntent,
         PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-    getSystemService(AlarmManager::class.java).set(AlarmManager.RTC, System.currentTimeMillis() + RESTART_DELAY_MILLIS, pendingIntent)
+    getSystemService(AlarmManager::class.java).set(AlarmManager.RTC, AppClock.nowMillis() + RESTART_DELAY_MILLIS, pendingIntent)
     Process.killProcess(Process.myPid())
 }
 

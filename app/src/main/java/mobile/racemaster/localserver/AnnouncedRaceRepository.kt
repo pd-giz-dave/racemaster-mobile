@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.serversync.AvailableRace
 
 /** A short fingerprint of an announced race list, "" for none: what a phone reports in its DeviceInfo
@@ -72,7 +73,7 @@ data class RaceAnnouncement(
  * tick either way, so surviving a process restart would only ever risk showing a stale race no
  * one's actually announced this session.
  */
-class AnnouncedRaceRepository(private val clock: () -> Long = System::currentTimeMillis) {
+class AnnouncedRaceRepository(private val clock: () -> Long = AppClock::nowMillis) {
     private val _announced = MutableStateFlow<List<AvailableRace>>(emptyList())
     val announced: StateFlow<List<AvailableRace>> = _announced.asStateFlow()
 

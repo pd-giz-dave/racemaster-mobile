@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.di.appContainer
 import mobile.racemaster.di.applicationContext
 import mobile.racemaster.entrylog.BIBS_DEFAULT_ACTION_OPTIONS
@@ -643,7 +644,7 @@ class BibsModeViewModel(
                 // Beacon timing at Start: the bib's own beacon must be in range, else the start is held back for the operator
                 // to cancel or deliberately override (see startAnyway).
                 if (action == HistoryAction.START && beaconTimingActive.value) {
-                    val nearby = startBeaconTracker.snapshot(System.currentTimeMillis(), DetectionTuning.MAX_DETECTION_DISTANCE_METERS)
+                    val nearby = startBeaconTracker.snapshot(AppClock.nowMillis(), DetectionTuning.MAX_DETECTION_DISTANCE_METERS)
                     val refusedBeacon = when (val check = checkStart(bib, beaconByBib.value, nearby)) {
                         StartCheck.Present -> null
                         is StartCheck.Absent -> check.beaconNumber
@@ -707,13 +708,13 @@ class BibsModeViewModel(
                 coroutineScope {
                     launch {
                         while (isActive) {
-                            nearbyBeaconsFlow.value = startBeaconTracker.snapshot(System.currentTimeMillis(), DetectionTuning.MAX_DETECTION_DISTANCE_METERS)
+                            nearbyBeaconsFlow.value = startBeaconTracker.snapshot(AppClock.nowMillis(), DetectionTuning.MAX_DETECTION_DISTANCE_METERS)
                             delay(DetectionTuning.LIVE_LIST_RECOMPUTE_INTERVAL)
                         }
                     }
                     collectScanResiliently("start-beacon-scan", bleConnectionLog, source = { muleRepository.scanForAdvertisements() }) { advertisement ->
                         val beacon = BeaconScanDecoder.decodeFromAdvertisement(advertisement) ?: return@collectScanResiliently
-                        startBeaconTracker.heard(beacon.beaconNumber, beacon.measuredPowerDbm, beacon.rssi, System.currentTimeMillis())
+                        startBeaconTracker.heard(beacon.beaconNumber, beacon.measuredPowerDbm, beacon.rssi, AppClock.nowMillis())
                     }
                 }
             } finally {

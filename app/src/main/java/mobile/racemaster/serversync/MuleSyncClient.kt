@@ -27,6 +27,8 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import mobile.racemaster.appupdate.AppUpdateTuning
+import mobile.racemaster.clocksync.AppClock
+import mobile.racemaster.clocksync.ClockSample
 import mobile.racemaster.help.VersionNotes
 import mobile.racemaster.progress.ProgressPage
 import mobile.racemaster.mule.SyncRecord
@@ -118,7 +120,11 @@ data class MobileSyncResponse(
 )
 
 @Serializable
-data class PingResponseBody(val ok: Boolean = false)
+data class PingResponseBody(
+    val ok: Boolean = false,
+    // The server's clock as it handled the ping, ms since the epoch: the app's time reference (see clocksync/). Absent from an older server.
+    val nowMs: Long? = null,
+)
 
 @Serializable
 private data class ErrorResponseBody(val error: String = "")
@@ -191,7 +197,12 @@ data class AppWhatsNewResponse(val entries: List<VersionNotes> = emptyList(), va
 sealed interface PingOutcome {
     /** Got an HTTP response at all — [statusCode] may still be non-200, and [okField] is
      *  null if the body wasn't 200 or couldn't be parsed as `{"ok": ...}`. */
-    data class Responded(val statusCode: Int, val okField: Boolean?) : PingOutcome
+    data class Responded(
+        val statusCode: Int,
+        val okField: Boolean?,
+        /** A usable measurement of the server's clock from this exchange, or null (older server, or not a clean 200). */
+        val clockSample: ClockSample? = null,
+    ) : PingOutcome
 
     /** No response reached us at all — DNS failure, connection refused, timeout, etc. */
     data object Unreachable : PingOutcome
@@ -320,12 +331,16 @@ class MuleSyncClient {
     // throwing on the non-200 case the way [checkSuccess] deliberately does everywhere else.
     suspend fun ping(baseUrl: String): PingOutcome =
         try {
+            // Monotonic instants either side of the request, for the clock sample (see ClockSample).
+            val sentAt = AppClock.monotonicMillis()
             val response = http().get("${baseUrl.trimEnd('/')}/api/ping") {
                 expectSuccess = false
             }
+            val receivedAt = AppClock.monotonicMillis()
             val statusCode = response.status.value
-            val okField = if (statusCode == 200) runCatching { response.body<PingResponseBody>().ok }.getOrNull() else null
-            PingOutcome.Responded(statusCode, okField)
+            val body = if (statusCode == 200) runCatching { response.body<PingResponseBody>() }.getOrNull() else null
+            val sample = body?.nowMs?.let { ClockSample(it, sentAt, receivedAt) }
+            PingOutcome.Responded(statusCode, body?.ok, sample)
         } catch (_: Exception) {
             PingOutcome.Unreachable
         }

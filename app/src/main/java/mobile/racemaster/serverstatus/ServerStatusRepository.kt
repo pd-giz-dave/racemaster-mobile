@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import mobile.racemaster.serversync.MuleSyncClient
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.serversync.PingOutcome
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -170,22 +171,25 @@ class ServerStatusRepository(private val syncClient: MuleSyncClient) {
                 syncOffFlow.distinctUntilChanged().collectLatest { syncOff ->
                     if (syncOff) {
                         // Keeps lastOnlineAtMillis: "seen 11:20" is still the truth while paused.
-                        _state.value = ServerStatusState(ServerStatus.PAUSED, System.currentTimeMillis(), lastOnlineAtMillis, usernameFlow.first())
+                        _state.value = ServerStatusState(ServerStatus.PAUSED, AppClock.nowMillis(), lastOnlineAtMillis, usernameFlow.first())
                         return@collectLatest
                     }
                     while (isActive) {
                         val token = tokenFlow.first()
-                        val pingStatus = interpretPingOutcome(syncClient.ping(baseUrl))
+                        val pingOutcome = syncClient.ping(baseUrl)
+                        val pingStatus = interpretPingOutcome(pingOutcome)
+                        // Every healthy ping is also a clock measurement: the app's corrected clock (clocksync/) is built from these.
+                        if (pingStatus == ServerStatus.ONLINE) (pingOutcome as? PingOutcome.Responded)?.clockSample?.let(AppClock::offer)
                         val authAccepted = if (pingStatus == ServerStatus.ONLINE && token != null) {
-                            if (authMemory.probeDue(token, System.currentTimeMillis())) {
-                                authMemory = authMemory.after(token, syncClient.checkAuth(baseUrl, token), System.currentTimeMillis())
+                            if (authMemory.probeDue(token, AppClock.nowMillis())) {
+                                authMemory = authMemory.after(token, syncClient.checkAuth(baseUrl, token), AppClock.nowMillis())
                             }
                             authMemory.accepted
                         } else {
                             null
                         }
                         val status = interpretServerStatus(pingStatus, hasToken = token != null, authAccepted = authAccepted)
-                        val now = System.currentTimeMillis()
+                        val now = AppClock.nowMillis()
                         if (status == ServerStatus.ONLINE) lastOnlineAtMillis = now
                         _state.value = ServerStatusState(status, now, lastOnlineAtMillis, usernameFlow.first())
                         delay(ServerStatusTuning.POLL_INTERVAL)

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import mobile.racemaster.clocksync.AppClock
 import mobile.racemaster.mule.MuleRepository
 import mobile.racemaster.mule.RelayManifestEntry
 import mobile.racemaster.mule.SyncRecord
@@ -298,7 +299,7 @@ class LocalHttpServer(
                     if (!call.requireLocalToken(currentToken())) return@post
                     wifiWebAppStatusRepository.recordSeen()
                     val body = call.receive<LocalAnnounceRaceRequest>()
-                    val now = formatServerTimestamp(System.currentTimeMillis())
+                    val now = formatServerTimestamp(AppClock.nowMillis())
                     announcedRaceRepository.replace(
                         body.races.map { AvailableRace(it.raceLabel, it.raceName, it.raceDate, now) },
                         AnnouncementSource.WEB_APP_WIFI,

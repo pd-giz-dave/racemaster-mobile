@@ -31,6 +31,7 @@ Nothing here is a setting: these are compile-time constants. User-visible settin
 | `PlatformStatusTuning` | `platformstatus/PlatformStatusTuning.kt` | Connect-health window and warning thresholds, advertising failure threshold, log size cap. |
 | `ModePickerTuning` | `modepicker/ModePickerTuning.kt` | Mule-presence recompute and staleness. |
 | `AppUpdateTuning` | `appupdate/AppUpdateTuning.kt` | How long after the server is first seen online the one automatic update check runs (20 s), the cap on one APK download (15 min), and how often download progress is redrawn (every 256 KB). |
+| `ClockSyncTuning` | `clocksync/ClockSyncTuning.kt` | The most uncertainty a clock may have and still be called synced (400 ms, which sets how long a sample stays good together with the assumed drift of 50 ppm), the slowest ping round trip still used (3 s) and the smallest correction applied (50 ms). The sample comes from the `ServerStatusTuning.POLL_INTERVAL` ping. |
 | `ServerStatusTuning` | `serverstatus/ServerStatusTuning.kt` | Server ping poll interval (60 s) and how long an accepted login is trusted before the authenticated probe repeats (5 min). |
 
 ## Deliberately not here
