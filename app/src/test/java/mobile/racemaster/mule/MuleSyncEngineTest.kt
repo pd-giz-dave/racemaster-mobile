@@ -616,7 +616,7 @@ class PullInPagesTest {
     @Test
     fun theUnpushedCountComesFromTheSourceSummary() {
         val devices = listOf(DiscoveredDevice(deviceKey = "phone-a", advertisement = null, deviceId = "phone-a", raceLabel = "race-1"))
-        val result = withLastPulledAtMillis(devices, listOf(summary("phone-a").copy(unpushedCount = 4)))
+        val result = withLastPulledAtMillis(devices, listOf(PulledSourceSummary("race-1", "phone-a", deviceName = "device-phone-a", lastPulledAtMillis = 1_000L, lastLineNumber = 5L, unpushedCount = 4)))
         assertEquals(4, result.single().unpushedCount)
     }
 }

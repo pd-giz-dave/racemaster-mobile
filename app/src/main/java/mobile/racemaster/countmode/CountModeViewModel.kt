@@ -489,7 +489,7 @@ class CountModeViewModel(
             val partnerSeenAt = peerSyncEngine.partnerLastSeenAtMillis.value
             bleConnectionLog.log(
                 "walked-away",
-                "asking 'Left the pen?': beaconQuiet=${now - (quietSinceMillis ?: now)}ms " +
+                "asking 'Left the pen?': beaconQuiet=${now - quietSinceMillis}ms " +
                     "partnerLastSeenAgo=${partnerSeenAt?.let { now - it }}ms " +
                     "lastScanStallEndedAgo=${bluetoothStateRepository.lastScanStallEndedAtMillis()?.let { now - it }}ms " +
                     "beaconsDetectedThisVisit=${lastDetectedAtMillis.size} restoredFloorUsed=${restoredFloor != null}",

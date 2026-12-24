@@ -68,26 +68,24 @@ class LocalServerRepository(
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
+        // The request above matches only WiFi networks, and registering it reports every WiFi network already up, so the set of
+        // networks seen available but not yet lost is exactly "connected to any WiFi" (ConnectivityManager.allNetworks, which
+        // this used to ask, is deprecated).
+        val wifiNetworks = mutableSetOf<Network>()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                synchronized(wifiNetworks) { wifiNetworks.add(network) }
                 trySend(true)
             }
 
             override fun onLost(network: Network) {
-                trySend(hasAnyWifiNetwork())
+                trySend(synchronized(wifiNetworks) { wifiNetworks.remove(network); wifiNetworks.isNotEmpty() })
             }
         }
-        trySend(hasAnyWifiNetwork())
+        trySend(false)
         manager.registerNetworkCallback(request, callback)
         awaitClose { manager.unregisterNetworkCallback(callback) }
     }.distinctUntilChanged()
-
-    private fun hasAnyWifiNetwork(): Boolean {
-        val manager = connectivityManager ?: return false
-        return manager.allNetworks.any { network ->
-            manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        }
-    }
 
     /** What [LocalServerService] should drive [start]/[stop] off — see this class's own doc. */
     val shouldRun: Flow<Boolean> = combine(wifiConnected, settingsRepository.localServerOff) { wifi, off -> wifi && !off }

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -194,6 +195,7 @@ class MuleModeViewModel(
 
     // See MuleModeUiState.activeRaceName's own doc — mirrors ModePickerViewModel.raceMode's own
     // flatMapLatest-over-activeRaceId pattern.
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val activeRaceNameFlow: Flow<String?> = settingsRepository.activeRaceId
         .flatMapLatest { raceId ->
             if (raceId == null) flowOf(null) else raceRepository.observeRace(raceId).map { it?.name }
