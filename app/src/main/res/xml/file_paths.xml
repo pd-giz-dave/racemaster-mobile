@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Backs both RangeSampleLogger.shareIntent() and BleConnectionLog.shareIntent()'s
-     FileProvider — the only files this app ever shares off-device, so this grants read access
-     to just the app's internal files directory (where beacon-range-samples.csv and
-     ble-connection-log.txt live), nothing broader. -->
+<!-- Backs the FileProvider for RangeSampleLogger.shareIntent(), BleConnectionLog.shareIntent()
+     and the updater (appupdate/), the only files this app ever hands to another app: read access
+     to the app's internal files directory (where beacon-range-samples.csv and
+     ble-connection-log.txt live) and to cache/updates/ (the downloaded APK), nothing broader. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="beacon-data" path="." />
+    <cache-path name="updates" path="updates/" />
 </paths>

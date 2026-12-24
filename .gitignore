@@ -11,3 +11,8 @@ local.properties
 
 # Per-phone lock-down snapshots written by scripts/lockdown-xcover4.sh (contain adb serials)
 /lockdown-state/
+
+# Release signing secrets (see docs/release-signing.md): never commit these
+/keystore.properties
+*.jks
+*.keystore

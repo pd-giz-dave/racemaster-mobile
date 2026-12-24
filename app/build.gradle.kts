@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -22,8 +24,26 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release signing comes from a git-ignored keystore.properties at the repo root (storeFile,
+    // storePassword, keyAlias, keyPassword), so no secret is ever in the repo. Without that file the
+    // release build is simply left unsigned (Android refuses to install it) and the publish script
+    // says so; it is never silently signed with the debug key. See docs/release-signing.md.
+    val keystoreProps = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val releaseSigning = if (keystoreProps.getProperty("storeFile") != null) {
+        signingConfigs.create("release") {
+            storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+            storePassword = keystoreProps.getProperty("storePassword")
+            keyAlias = keystoreProps.getProperty("keyAlias")
+            keyPassword = keystoreProps.getProperty("keyPassword")
+        }
+    } else null
+
     buildTypes {
         release {
+            signingConfig = releaseSigning
             optimization {
                 enable = false
             }
@@ -35,6 +55,11 @@ android {
             buildConfigField("String", "DEV_SERVER_PASSWORD", "\"\"")
         }
         debug {
+            // A different package from release (mobile.racemaster), so both builds install side by
+            // side on one phone: a debug-signed APK can never update a release-signed one (Android
+            // refuses a different signing key), so each build type updates only to its own kind
+            // (appupdate/). Debug has its own orange launcher icon and "(debug)" label (src/debug/res).
+            applicationIdSuffix = ".debug"
             // Lets a fresh debug install's Setup Server screen self-populate against the local
             // dev server (see scripts/dev-server.sh) instead of typing these in by hand every
             // time — only ever used as a fallback when nothing's been saved yet (see

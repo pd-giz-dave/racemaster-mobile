@@ -14,6 +14,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- Lets the in-app updater (appupdate/) hand the APK it downloaded from the user's own
+         racemaster server to Android's package installer, after the user confirms the download
+         and again in the installer's own prompt. Only ever used for this app's own update. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Android 12+ (API 31+) Bluetooth permissions. neverForLocation on SCAN since Mule
          Mode only needs to find nearby devices advertising our GATT service, not their
          physical location. Harmlessly ignored below API 31 (minSdk 26) rather than an error,
@@ -158,12 +163,13 @@
             android:foregroundServiceType="dataSync"
             android:stopWithTask="true" />
 
-        <!-- Backs RangeSampleLogger.shareIntent() — the app's only file-export path (Beacons >
-             Range Calibration's "Share" button), granting read access to just the internal
-             files directory via res/xml/file_paths.xml. -->
+        <!-- Backs RangeSampleLogger.shareIntent() (Beacons > Range Calibration's "Share" button)
+             and the updater's install hand-off, granting read access to just the internal files
+             directory and cache/updates/ via res/xml/file_paths.xml. The authority follows the
+             applicationId, so the debug and release builds do not clash on one phone. -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="mobile.racemaster.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

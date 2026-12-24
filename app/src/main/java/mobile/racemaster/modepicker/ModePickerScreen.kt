@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import mobile.racemaster.appupdate.UpdateControl
 import mobile.racemaster.battery.BatteryStatusLine
 import mobile.racemaster.platformstatus.BluetoothRadioStatusLine
 import mobile.racemaster.platformstatus.BtPollingStatus
@@ -106,6 +107,9 @@ fun ModePickerScreen(
                 style = MaterialTheme.typography.labelMedium,
             )
         }
+        // Only appears when an update is on offer or being fetched (see appupdate/UpdateControl): this and Options are the
+        // only places its dialog can open, never over a mode's recording screen.
+        UpdateControl(alwaysShow = false)
         // Routes into SetupDeviceScreen — the one hub every mode (Time/Bibs/CP/Mule alike)
         // reaches name/server/connectivity setup through, which used to only be reachable from
         // inside Mule Mode's own screen. That stopped making sense once Time/Bibs/CP phones

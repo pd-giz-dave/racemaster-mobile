@@ -3,6 +3,7 @@ package mobile.racemaster.serversync
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.bearerAuth
@@ -10,8 +11,12 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.plugins.timeout
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import io.ktor.http.ContentType
@@ -21,10 +26,15 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import mobile.racemaster.appupdate.AppUpdateTuning
+import mobile.racemaster.help.VersionNotes
 import mobile.racemaster.progress.ProgressPage
 import mobile.racemaster.mule.SyncRecord
 import mobile.racemaster.serverstatus.ServerStatusRepository
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -163,6 +173,19 @@ data class AvailableRace(
     val generatedAt: String = "",
 )
 
+// One published build from GET /api/app/latest. `builds` has an entry for each of "debug" and "release", null when
+// the server has not published that variant (the server never substitutes the other one).
+@Serializable
+data class AppBuildInfo(val versionName: String, val versionCode: Int, val size: Long, val sha256: String)
+
+@Serializable
+data class AppLatestResponse(val builds: Map<String, AppBuildInfo?> = emptyMap())
+
+// GET /api/app/whats-new: the notes for the versions after the one asked about. fromKnown false means that version has no
+// entry of its own in the server's notes (older than they go back), so the list may not start where this phone left off.
+@Serializable
+data class AppWhatsNewResponse(val entries: List<VersionNotes> = emptyList(), val fromKnown: Boolean = true)
+
 /** Outcome of a [MuleSyncClient.ping] call, kept separate from the interpretation of what it
  *  *means* (see ServerStatusRepository) — this just reports what happened on the wire. */
 sealed interface PingOutcome {
@@ -193,6 +216,8 @@ class MuleSyncClient {
             install(ContentNegotiation) {
                 json(Json { ignoreUnknownKeys = true })
             }
+            // No limits by default (every field null = none); only downloadApk sets a request timeout of its own.
+            install(HttpTimeout)
         }
     }
 
@@ -212,6 +237,79 @@ class MuleSyncClient {
         }
         checkSuccess(response)
         return response.body()
+    }
+
+    /** What the server has published for each build type (GET /api/app/latest). Throws [ServerRequestException] on any failure. */
+    suspend fun getAppLatest(baseUrl: String, token: String): AppLatestResponse {
+        val response = http().get("${baseUrl.trimEnd('/')}/api/app/latest") {
+            expectSuccess = false
+            bearerAuth(token)
+        }
+        checkSuccess(response)
+        return response.body()
+    }
+
+    /** The release notes for the versions after [fromVersion] (up to [toVersion], default the newest), or null when the
+     *  server has published no notes at all (404): the caller then says so rather than showing an empty list as if nothing changed. */
+    suspend fun getAppWhatsNew(baseUrl: String, token: String, fromVersion: String, toVersion: String? = null): AppWhatsNewResponse? {
+        val response = http().get("${baseUrl.trimEnd('/')}/api/app/whats-new") {
+            expectSuccess = false
+            bearerAuth(token)
+            parameter("from", fromVersion)
+            if (toVersion != null) parameter("to", toVersion)
+        }
+        if (response.status.value == 404) return null
+        checkSuccess(response)
+        return response.body()
+    }
+
+    /**
+     * Streams the published [variant] APK to [target], reporting the byte count so far through [onProgress]. It is written to
+     * "<target>.part" and renamed to [target] only once its size and SHA-256 both equal what the server announced in
+     * GET /api/app/latest ([expectedSize], [expectedSha256]); a file that does not match is deleted and an [IOException]
+     * thrown, so [target] only ever exists as a complete, verified download.
+     */
+    suspend fun downloadApk(
+        baseUrl: String, token: String, variant: String, target: File,
+        expectedSize: Long, expectedSha256: String, onProgress: (Long) -> Unit,
+    ) {
+        val part = File(target.parentFile, target.name + ".part")
+        target.parentFile?.mkdirs()
+        part.delete()
+        target.delete()
+        try {
+            http().prepareGet("${baseUrl.trimEnd('/')}/api/app/download/${encodePathSegment(variant)}") {
+                expectSuccess = false
+                bearerAuth(token)
+                timeout { requestTimeoutMillis = AppUpdateTuning.DOWNLOAD_TIMEOUT.inWholeMilliseconds }
+            }.execute { response ->
+                checkSuccess(response)
+                val channel = response.bodyAsChannel()
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                var reported = 0L
+                withContext(Dispatchers.IO) {
+                    part.outputStream().use { out ->
+                        while (true) {
+                            val n = channel.readAvailable(buffer, 0, buffer.size)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            digest.update(buffer, 0, n)
+                            total += n
+                            if (total - reported >= AppUpdateTuning.PROGRESS_STEP_BYTES) { reported = total; onProgress(total) }
+                        }
+                    }
+                }
+                onProgress(total)
+                val sha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (total != expectedSize) throw IOException("Downloaded $total bytes but the server announced $expectedSize")
+                if (!sha.equals(expectedSha256, ignoreCase = true)) throw IOException("Downloaded file's checksum does not match the server's")
+            }
+            if (!part.renameTo(target)) throw IOException("Could not save the download")
+        } finally {
+            part.delete()
+        }
     }
 
     // No auth, and expectSuccess is scoped to just this call the same way every other request in

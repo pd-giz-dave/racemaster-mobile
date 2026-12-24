@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import mobile.racemaster.appupdate.UpdateControl
 import mobile.racemaster.help.HelpTopics
 import mobile.racemaster.uikit.ScreenTopBar
 import mobile.racemaster.util.withClickSound
@@ -104,6 +105,8 @@ fun SetupOptionsScreen(
             RaceStalenessControl(viewModel = viewModel)
             HorizontalDivider()
             PingIntervalControl(viewModel = viewModel)
+            HorizontalDivider()
+            UpdateControl(alwaysShow = true)
         }
     }
 }

@@ -113,6 +113,13 @@ object HelpTopics {
                 "defaults are fine for most races. A longer heartbeat (say 300 seconds) saves " +
                 "mobile data on a SIM phone; the web app judges the phone Offline after three " +
                 "of its own beats, so it does not flag it early.",
+            "Software update asks the server you are logged in to whether a newer build of " +
+                "this same app (debug or release) is published. It also checks once a few " +
+                "seconds after the app starts, but never while Server sync is off. Review " +
+                "update shows what changed; nothing is downloaded until you confirm there " +
+                "(about 20 MB, so mind the data plan), and installing restarts the app, so " +
+                "never do it mid-race. The Mode Picker shows the same section only when an " +
+                "update is on offer.",
         ),
     )
 

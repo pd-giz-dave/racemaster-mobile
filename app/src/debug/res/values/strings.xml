@@ -1,0 +1,4 @@
+<resources>
+    <!-- Debug builds only: see ic_launcher_background.xml beside this. -->
+    <string name="app_name">Racemaster Mobile (debug)</string>
+</resources>

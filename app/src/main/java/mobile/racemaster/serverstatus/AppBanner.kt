@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobile.racemaster.BuildConfig
 import mobile.racemaster.R
+import mobile.racemaster.appupdate.AppUpdateState
 import mobile.racemaster.uikit.RaceMasterGreen
 import mobile.racemaster.uikit.ServerInvalidAmber
 import mobile.racemaster.uikit.ServerOfflineRed
@@ -52,6 +53,7 @@ fun AppBanner(
     viewModel: AppBannerViewModel = viewModel(factory = AppBannerViewModel.Factory),
 ) {
     val serverStatus by viewModel.serverStatus.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     Row(
         modifier = modifier
@@ -82,6 +84,9 @@ fun AppBanner(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        // Passive on purpose (not tappable): it only says an update exists. The dialog opens from Options or the Mode
+        // Picker, never from a banner that sits over a recording screen where a stray tap could cost a race's timing.
+        (updateState as? AppUpdateState.Available)?.let { Text("↑ v${it.build.versionName}", color = Color.White, fontSize = 13.sp, maxLines = 1) }
         ServerStatusIndicator(serverStatus.status, serverStatus.username)
     }
 }

@@ -74,6 +74,7 @@ All under `app/src/main/java/mobile/racemaster/`. Each has a `README.md`.
 | `beacons` | DX-CP27 fob protocol, detection, programmer, identify and range tools. |
 | `serversync` | Ktor client for the RaceMaster server; server setup screen. |
 | `serverstatus` | Is the server reachable (banner and status line). |
+| `appupdate` | In-app software update: checks the server for a newer build of this same build type, shows what's new, downloads and installs it. |
 | `localserver` | The phone's own WiFi HTTP server for the web app. |
 | `platformstatus` | Bluetooth/Location state and the shared BLE connection log. |
 
@@ -118,6 +119,7 @@ Features may depend on each other where the data genuinely crosses (every mode r
 | `docs/tuning-constants.md` | Where every tuning value lives and which depend on each other. |
 | `docs/architecture-diagrams.md`, `docs/architecture/` | Dated diagram snapshots. They predate the by-feature layout; trust the code and READMEs over them. |
 | `docs/beacon-detection-plan.md` | Beacon detection design notes. |
+| `docs/release-signing.md` | Signing a release build (the keystore, `keystore.properties`) and what Play Store distribution would need. |
 | `docs/xcover4-setup.md` | Locking an XCover 4 down to this app: what `scripts/lockdown-xcover4.sh` does and why it is safe, what adb cannot do, and the manual steps. |
 | `TODO.md` | Open work and implementation history. |
 
@@ -156,4 +158,7 @@ Features may depend on each other where the data genuinely crosses (every mode r
 | Wire up a new repository | `di/AppContainer.kt` |
 | Add a dependency | `gradle/libs.versions.toml`, then `libs.*` in `app/build.gradle.kts` |
 | Change the app version | `versionCode`/`versionName` in `app/build.gradle.kts` |
-| Update the in-app help or What's New | `help/HelpTopics.kt`, `help/WhatsNew.kt` |
+| Update the in-app help | `help/HelpTopics.kt` |
+| Write the release notes (What's New, also what the updater shows) | `app/src/main/res/raw/whats_new.json` (newest first; `scripts/bump-and-publish.sh` refuses a version without an entry) |
+| Change how the in-app updater checks, downloads or installs | `appupdate/`; the server calls are in `serversync/MuleSyncClient.kt` |
+| Publish a build for the updater | `scripts/bump-and-publish.sh`, then `scripts/publish-app-releases.sh` |

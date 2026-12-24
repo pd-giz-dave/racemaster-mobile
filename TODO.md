@@ -402,6 +402,22 @@ chipset capability, not an OS one.
       constants in one place
 - [x] if an operator chooses to turn the screen off, the underlying services/modes must continue
       (only true for phones below sdk 35, eg the XCover4, not true for the XCover7)
+- [x] provide a means for the phone to emulate a beacon advert, add as an option from the
+      beacons hub, use a power suffix of +00 to indicate its an emulation, need a way to turn
+      it on and off independent of anything else the phone may be doing, it must not detect
+      itself in other modes (this is intended to allow a sweeper to not have to have a sweep
+      bt beacon) - idea dropped as just feature bloat
+- [x] add an auto update feature, on app startup when there is an internet connection and logged
+      in to a server, probe that server for the existence of the app and check its version against
+      self, if a newer version is detected offer to upgrade self to that and show the what's new
+      between that version and the installed one, this will require new end-points on the server to
+      provide the what's new delta and echo download options (debug or release), also the bump
+      and publish script needs a tweak to publish the what's new as a separate document in such a
+      way that specific versions can be extracted, also publish both debug and release versions,
+      a manual check and update should also be provided in the options UI, the download itself
+      should only be done after a user confirm (as it uses a lot of data)
+      _Implemented, not yet field-tested: see `app/src/main/java/mobile/racemaster/appupdate/README.md`, and
+      `docs/release-signing.md`. Server side in the racemaster repo (`/api/app/*`). Not ticked._
 
 ## Programming the DX-CP27 Bluetooth Beacon
 
@@ -1472,25 +1488,42 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
 - [x] chunking and deltas implemented to minimise message length on both the web-app and the
   mobile app
 
+## Samsung XCover 4 setup
+
+_Implemented, not yet field-tested: `scripts/lockdown-xcover4.sh`, described in `docs/xcover4-setup.md`.
+Applied to all three test phones. (RM01, 02, 03_
+
+Need a script/checklist of everything that can be turned off to 'lock-down' the phone to be as
+specific as possible to just running this app. In particular to minimise network and BLE traffic
+and minimise battery drain from 'irrelevant' services. Turn off NFC and beaming.
+
+The cleanest, most reliable way to block everything except this mobile app is to combine
+Android's built-in Data Saver (restrict-background) with per-app background data blocks and
+disabling bloat/update packages.
+
+I also want to disable/uninstall all non-essential services.
+Also, clear all icons from the home screen except this app.
+
+Can developer mode be set via adb, if so do it.
+Also, can side-loading APK files be set via adb, if so do it
+
 # ToDo
 
 ## More Tweaks
 
-- [ ] resolve the linting issues
-- [ ] provide a means for the phone to emulate a beacon advert, add as an option from the
-      beacons hub, use a power suffix of +00 to indicate its an emulation, need a way to turn
-      it on and off through the UI
+- [ ] resolve any linting issues
+- [ ] any phone starting in any mode must first determine it has no nearby peers before beginning
+      to perform its function, any phone starting in any mode with a nearby peer must either
+      do the pairing rig-ma-role or abandon the mode start and tell the user why
+- [ ] it is critical that the clocks in the phones are accurate, the 5s tolerance for Android
+      clock update is not tolerable, i need all phones to be within 1s of each other, how do i
+      achieve that
 
 ## Factor out all the BLe stuff so there is a single source of truth
 
 - [ ] Mule mode uses BLE to transport data when there is no mobile signal or no wifi,
       Other modes use BLE to detect nearby peers and to update the mule,
       Document how all this hangs together so a niaive code reader can work out what is going on
-- [ ] when not in beacon timing mode only 1 phone is allowed to be active in bibs mode at the
-      start or finish and only 1 in time mode (but see caveat lower down)
-- [ ] any phone starting in any mode must first determine it has no nearby peers before beginning
-      to perform its function, any phone starting in any mode with a nearby peer must either
-      do the pairing rig-ma-role or abandon the mode start and tell the user why
 
 ## Peer sync
 
@@ -1509,6 +1542,8 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       (including the finish), this only applies when the timing method is beacons, so the mobile
       app needs to know the race timing method being used - that is now a field in progress.json 
       put there by the web app, beacons not counted can be determined from the progress.json file
+- [ ] a bib/beacon should not be declared as re-seen unless it has disappeared and re-appeared
+      (to allow for runners hanging about before moving on)
 
 ## Bibs mode at the finish line
 
@@ -1559,25 +1594,6 @@ re-constructed at the destination as pieces arrive? Or is this auto by the TCP/I
       able to run mule mode and sweep mode both at once
 
 ## Close mode
-
-
-## Samsung XCover 4 setup
-
-_Implemented, not yet field-tested: `scripts/lockdown-xcover4.sh`, described in `docs/xcover4-setup.md`. Applied to all three test phones._
-
-Need a script/checklist of everything that can be turned off to 'lock-down' the phone to be as
-specific as possible to just running this app. In particular to minimise network and BLE traffic
-and minimise battery drain from 'irrelevant' services. Turn off NFC and beaming.
-
-The cleanest, most reliable way to block everything except this mobile app is to combine 
-Android's built-in Data Saver (restrict-background) with per-app background data blocks and 
-disabling bloat/update packages.
-
-I also want to disable/uninstall all non-essential services.
-Also, clear all icons from the home screen except this app.
-
-Can developer mode be set via adb, if so do it.
-Also, can side-loading APK files be set via adb, if so do it
 
 ## Do a range calibration test
 

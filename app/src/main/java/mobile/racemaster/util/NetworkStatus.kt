@@ -18,3 +18,8 @@ fun hasInternetConnectivity(context: Context): Boolean {
     val capabilities = manager.getNetworkCapabilities(network) ?: return false
     return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
+
+/** True when the active network is metered (mobile data, or WiFi the user marked metered), i.e. a big
+ *  download may use up a capped data plan. False when there is no active network to ask about. */
+fun isActiveNetworkMetered(context: Context): Boolean =
+    context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true

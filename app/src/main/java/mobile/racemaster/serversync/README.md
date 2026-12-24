@@ -8,7 +8,7 @@ by a mule or over the local WiFi server.
 
 | File | Role |
 |---|---|
-| `MuleSyncClient.kt` | Ktor client for the server's bearer-token API: login and auth check, ping, sync status and generations, record push, progress, race adoption, available races. Also the request/response types and `PingOutcome`. |
+| `MuleSyncClient.kt` | Ktor client for the server's bearer-token API: login and auth check, ping, sync status and generations, record push, progress, race adoption, available races, and the software-update calls (`getAppLatest`, `getAppWhatsNew`, the verified streaming `downloadApk`). Also the request/response types and `PingOutcome`. |
 | `MuleServerSetupScreen.kt` / `MuleServerSetupViewModel.kt` | Device-wide server URL and login form (reached from Setup Server). |
 
 ## Connections

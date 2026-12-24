@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -95,7 +96,8 @@ fun HelpScreen(onBack: () -> Unit, onHome: () -> Unit) {
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
-            WhatsNewCard(WhatsNew.versions)
+            val resources = LocalResources.current
+            WhatsNewCard(remember { WhatsNew.load(resources) })
             HelpTopics.all.forEach { topic -> HelpTopicCard(topic) }
         }
     }

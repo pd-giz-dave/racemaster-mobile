@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Bumps app/build.gradle.kts's versionName/versionCode, then builds and republishes the debug
-# APK for download from the racemaster web app (see the publishApkToWebApp Gradle task).
+# APK for download from the racemaster web app (see the publishApkToWebApp Gradle task), and
+# publishes the debug and (when signed, see docs/release-signing.md) release builds plus the release
+# notes for the in-app updater (see scripts/publish-app-releases.sh).
 # versionCode always increments by 1; versionName bumps by semver part, or can be set exactly.
 #
 # Usage:
@@ -15,6 +17,9 @@
 # answerable at all — see the in-app Help screen's own v-number caption). --no-bump is for when
 # the version was already bumped (or you deliberately want the same version republished, e.g.
 # after a failed publish); it leaves app/build.gradle.kts untouched.
+#
+# Refuses to start (before changing anything) unless app/src/main/res/raw/whats_new.json already
+# has an entry for the version being published: write the release notes first.
 #
 # Leaves the version bump as an uncommitted change in app/build.gradle.kts for you to review
 # and commit yourself — this script never commits.
@@ -55,8 +60,19 @@ if [ -z "$CURRENT_VERSION_NAME" ] || [ -z "$CURRENT_VERSION_CODE" ]; then
     exit 1
 fi
 
+NOTES_FILE="${REPO_ROOT}/app/src/main/res/raw/whats_new.json"
+
+# Decided before anything is touched: the notes must already describe the version about to be published.
+check_notes() {
+    if ! python3 -c 'import json,sys; sys.exit(0 if any(e["version"]==sys.argv[2] for e in json.load(open(sys.argv[1]))) else 1)' "$NOTES_FILE" "$1"; then
+        echo "No v$1 entry in $NOTES_FILE: add the release notes first, then run this again. Nothing was changed." >&2
+        exit 1
+    fi
+}
+
 if [ "$NO_BUMP" = 1 ]; then
     NEW_VERSION_NAME="$CURRENT_VERSION_NAME"
+    check_notes "$NEW_VERSION_NAME"
     echo "versionName ${CURRENT_VERSION_NAME} (versionCode ${CURRENT_VERSION_CODE}) — not bumping"
 else
     if [[ "$BUMP" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -74,6 +90,7 @@ else
         esac
     fi
     NEW_VERSION_CODE=$((CURRENT_VERSION_CODE + 1))
+    check_notes "$NEW_VERSION_NAME"
 
     sed -i \
         -e "s/versionCode = ${CURRENT_VERSION_CODE}/versionCode = ${NEW_VERSION_CODE}/" \
@@ -85,8 +102,15 @@ fi
 
 cd "$REPO_ROOT"
 ./gradlew publishApkToWebApp
-
 echo "Published racemaster-mobile-debug.apk at v${NEW_VERSION_NAME} to ~racemaster/downloads."
+
+# The release build is only signed (so only installable and publishable) with keystore.properties present.
+if [ -f "${REPO_ROOT}/keystore.properties" ]; then
+    ./gradlew assembleRelease
+else
+    echo "No keystore.properties: not building a signed release APK (see docs/release-signing.md); only debug will be offered to phones."
+fi
+"${SCRIPT_DIR}/publish-app-releases.sh"
 if [ "$NO_BUMP" = 0 ]; then
     echo "Review and commit the version bump in app/build.gradle.kts when ready — not committed automatically."
 fi

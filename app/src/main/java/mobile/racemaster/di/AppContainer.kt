@@ -6,8 +6,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import mobile.racemaster.BuildConfig
+import mobile.racemaster.appupdate.AppUpdateRepository
 import mobile.racemaster.battery.BatteryRepository
 import mobile.racemaster.beacons.BeaconRepository
 import mobile.racemaster.beacons.BeaconScanEngine
@@ -40,6 +44,7 @@ import mobile.racemaster.serversync.MuleSyncClient
 import mobile.racemaster.settings.SettingsRepository
 import mobile.racemaster.timemode.TimeModeRepository
 import mobile.racemaster.util.Beeper
+import java.io.File
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "app_settings")
 
@@ -52,6 +57,7 @@ interface AppContainer {
     val muleSyncEngine: MuleSyncEngine
     val beaconScanEngine: BeaconScanEngine
     val serverStatusRepository: ServerStatusRepository
+    val appUpdateRepository: AppUpdateRepository
     val bluetoothStateRepository: BluetoothStateRepository
     val locationStateRepository: LocationStateRepository
     val batteryRepository: BatteryRepository
@@ -165,6 +171,13 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val serverStatusRepository: ServerStatusRepository by lazy {
         ServerStatusRepository(muleSyncClient)
+    }
+
+    override val appUpdateRepository: AppUpdateRepository by lazy {
+        AppUpdateRepository(
+            muleSyncClient, settingsRepository, CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            File(context.cacheDir, "updates"), BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.DEBUG,
+        )
     }
 
     override val bluetoothStateRepository: BluetoothStateRepository by lazy {

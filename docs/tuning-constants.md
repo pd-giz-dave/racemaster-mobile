@@ -30,6 +30,7 @@ Nothing here is a setting: these are compile-time constants. User-visible settin
 | `BibsModeTuning` | `bibsmode/BibsModeTuning.kt` | How long a beacon stays "here" at the Start line (beacon timing). |
 | `PlatformStatusTuning` | `platformstatus/PlatformStatusTuning.kt` | Connect-health window and warning thresholds, advertising failure threshold, log size cap. |
 | `ModePickerTuning` | `modepicker/ModePickerTuning.kt` | Mule-presence recompute and staleness. |
+| `AppUpdateTuning` | `appupdate/AppUpdateTuning.kt` | How long after the server is first seen online the one automatic update check runs (20 s), the cap on one APK download (15 min), and how often download progress is redrawn (every 256 KB). |
 | `ServerStatusTuning` | `serverstatus/ServerStatusTuning.kt` | Server ping poll interval (60 s) and how long an accepted login is trusted before the authenticated probe repeats (5 min). |
 
 ## Deliberately not here
